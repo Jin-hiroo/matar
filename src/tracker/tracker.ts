@@ -493,6 +493,7 @@ class TrackerImpl extends EventTarget implements Tracker {
     const o: WorkerOptions = {
       fovPriorDeg: this.opts.fovPriorDeg ?? 68,
       autoFocal: this.opts.autoFocal ?? true,
+      rollingShutter: this.opts.rollingShutter ?? true,
       debug: this.opts.debug ?? false,
     };
     const d = this.opts.detector;
@@ -564,6 +565,7 @@ class TrackerImpl extends EventTarget implements Tracker {
         exposure: this.exposure,
       },
       focal: { fx: msg.intrinsics.fx, source: this.focal.source, stdDevPct: this.focal.stdDevPct },
+      shutter: { readoutMs: msg.readoutMs ?? [0, 0] },
       worker: this.port?.kind ?? 'inline',
       frame: msg.frame ?? EMPTY_FRAME,
     };

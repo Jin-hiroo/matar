@@ -16,7 +16,8 @@
  * (the lens centre, px from the image centre, set on the saved calibration),
  * `?outline` (each tag's outline drawn on the paper with the pose, like the
  * cube: it stays on the printed squares unless the picture and the pose
- * disagree), `?fresh` (forget the saved calibration). The focal length the tracker
+ * disagree), `?rs=0` (`rollingShutter: false`: poses from the corners as
+ * detected, to compare), `?fresh` (forget the saved calibration). The focal length the tracker
  * measures is saved in `localStorage` with the camera's label; the next
  * Start opens that camera and begins from it (`TrackerOptions.intrinsics`),
  * unless `?fov=` or `?fresh` is given. After
@@ -66,6 +67,8 @@ const fovDeg = Number(params.get('fov'));
 const exposureReqMs = Number(params.get('exposure'));
 /** `?edgeGamma=`: `detector.edgeGamma`, the camera tone curve the detector assumes at tag edges */
 const edgeGamma = Number(params.get('edgeGamma'));
+/** `?rs=0`: no rolling-shutter correction (`rollingShutter: false`) */
+const rollingShutter = params.get('rs') !== '0';
 /**
  * `?centre=dx,dy`: the lens centre to start from, px from the image centre
  * (+ = right, down), set on the saved calibration (the frame size comes from
@@ -191,6 +194,7 @@ async function start(): Promise<void> {
       ...(exposureReqMs > 0 ? { maxExposureMs: exposureReqMs } : {}),
     },
     ...(edgeGamma > 0 ? { detector: { edgeGamma } } : {}),
+    rollingShutter,
   });
   tracker.addEventListener('intrinsics', (e) => {
     const { intrinsics, source } = e as IntrinsicsEvent;
@@ -512,6 +516,7 @@ function reportContext(video: HTMLVideoElement): ReportContext {
     pose: poseKind,
     query: location.search,
     edgeGamma: edgeGamma > 0 ? edgeGamma : null,
+    rollingShutter,
     calibration: calibrationNote + firstEstimateNote,
     history: historyText(),
     device: navigator.userAgent,

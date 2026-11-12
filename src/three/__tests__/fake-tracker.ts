@@ -26,6 +26,7 @@ const STATS: TrackerStats = {
     exposure: { state: 'off', timeMs: null, iso: null },
   },
   focal: { fx: 0, source: 'provided', stdDevPct: null },
+  shutter: { readoutMs: [0, 0] },
   worker: 'inline',
   frame: { path: 'gray', format: null, codedWidth: 0, codedHeight: 0, rotationDeg: 0 },
 };

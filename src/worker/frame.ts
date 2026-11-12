@@ -30,6 +30,8 @@ export interface VideoFrameLike {
   readonly visibleRect: { width: number; height: number } | null;
   /** Chrome 138+; absent elsewhere */
   readonly rotation?: number;
+  /** presentation timestamp, µs: for a camera, the capture clock */
+  readonly timestamp?: number;
   allocationSize(options?: { format?: string }): number;
   copyTo(dest: Uint8Array, options?: { format?: string }): Promise<readonly PlaneLayoutLike[]>;
 }

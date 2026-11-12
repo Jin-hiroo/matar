@@ -697,7 +697,13 @@ describe('tracker', () => {
       type: 'init',
       board: BOARD,
       intrinsics: K,
-      options: { fovPriorDeg: 60, autoFocal: false, debug: true, edgeGamma: 1 },
+      options: {
+        fovPriorDeg: 60,
+        autoFocal: false,
+        rollingShutter: true,
+        debug: true,
+        edgeGamma: 1,
+      },
     });
     const b2: Board = { ...BOARD, tags: [] };
     tracker.setBoard(b2);

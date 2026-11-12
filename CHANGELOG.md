@@ -59,6 +59,18 @@ paper and the video lagged behind the camera.
   orientation or a tracker stop, pause or restart starts a new motion.
 - Demo HUD: per-stage worker timings and the delay since the frame; refreshed 5×
   a second instead of every frame.
+- The focal self-calibration is offered only frames held nearly still, or whose
+  rolling-shutter skew is known to be small (ARCHITECTURE.md §5.7 step 6: under
+  77 px/s at a long side of 1280 px until the readout is measured, about 460 px/s
+  with a 20 ms readout measured). A moving frame's skew reads as another focal
+  length, and the jump rule followed it: in a simulated hand-held session with a
+  20 ms readout the focal length in use went 949 → 1333 → 1002 → … px, and the demo
+  saved whichever value was current for the next session. Now it goes 949 → 1134 px
+  and stays within 1 %, also from a saved value 16 % off. A phone that never holds
+  still calibrates once the readout is measured, after a few seconds of movement
+  (the e2e fake camera, which keeps turning at 65–78 px/s in a 640 px frame: the
+  first estimate after 2.5–3.6 s, was 0.4 s). Frames up to 1 s apart still tell
+  whether the phone holds still; further apart, nothing is offered.
 
 ### Fixed
 
@@ -157,6 +169,25 @@ paper and the video lagged behind the camera.
 - Demo hosting on Vercel: `vercel.json` (build `pnpm demo:build`, serve `demo/dist`,
   immutable hashed assets) and `.vercelignore` (upload only what the build reads).
   `MATAR_DEMO_URL=<url>` points the demo e2e at a deployed copy.
+- Rolling-shutter correction, on by default (`TrackerOptions.rollingShutter`;
+  ARCHITECTURE.md §5.7). A phone sensor reads its rows out over 10–33 ms, so a
+  moving board comes out skewed and the pose pays for it with the camera position:
+  content above the paper slides while the phone moves. The worker measures the
+  readout time from the tags' own motion (one signed value per image axis, kept per
+  frame size and screen angle) and moves each frame's corners to one instant before
+  the pose is solved. `stats.shutter.readoutMs` reports the readout in use, [0, 0]
+  until measured (a new required field of `TrackerStats`, so code that builds stats
+  objects, such as test doubles, needs it); `rollingShutter: false` gives poses from
+  the corners as detected. Simulated on the demo board with a 20 ms readout: found
+  within 1 ms after a few seconds of quick movement, and the top of the demo's 50 mm
+  cube is 0.4 px off the frame instead of 1.4 px when moved slightly (220 px/s) and
+  0.9 px instead of 5.1 px when moved quickly (800 px/s). The cost: content on the
+  paper far from the middle of the tags in view now shifts against the video while
+  moving (the tags' centres round the page 3.1 px instead of 0.9 px in the quick
+  move), where before the paper's outline fitted and the error went into the height.
+  Not measured on a phone yet.
+- Demo: `?rs=0` sets `rollingShutter: false` to compare, and the report has a
+  `readout` line with the readout in use.
 
 ## [0.1.0] - 2026-10-20
 
