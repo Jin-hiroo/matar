@@ -51,6 +51,12 @@ export interface ReplayOptions {
   rollingShutter?: boolean;
   /** which pose drives the drawn camera; default: as recorded */
   pose?: 'raw' | 'smoothed';
+  /**
+   * content is hidden once the camera has been carried on longer than this
+   * without a pose of its own, ms (the demo's `?carry=`); default: as recorded
+   * (no limit for a recording that has none)
+   */
+  carryMs?: number;
   /** the tracker's `smoothing` option; default: the library's */
   smoothing?: PoseFilterOptions | false;
   /** focal self-calibration; default true (the tracker's default) */
@@ -117,7 +123,10 @@ export function replay(rec: Recording, o: ReplayOptions = {}): ReplayedFrame[] {
     },
   );
   const filter = o.smoothing === false ? null : createPoseFilter(o.smoothing ?? {});
-  const display = new Display(o.pose ?? rec.options.pose);
+  const display = new Display(
+    o.pose ?? rec.options.pose,
+    o.carryMs ?? rec.options.carryMs ?? Infinity,
+  );
   const onScreen = shownFrames(rec);
   const seen = new Set<string>([`${first.w}x${first.h}`]);
   const empty = new Uint8Array(0);
@@ -209,7 +218,11 @@ export class Display {
   private size = { width: 1, height: 1 };
   private readonly ar: MatarThree;
 
-  constructor(private readonly kind: 'raw' | 'smoothed') {
+  /** `carryMs`: hidden once carried on longer than this (the demo's `?carry=`) */
+  constructor(
+    private readonly kind: 'raw' | 'smoothed',
+    private readonly carryMs = Infinity,
+  ) {
     const renderer: MatarThreeRenderer = {
       domElement: {
         width: 1,
@@ -245,7 +258,8 @@ export class Display {
     this.size = { width: k.width, height: k.height };
     this.tracker.pose(id, smoothed, k, raw, t, dtMs);
     if (!render) return { kind: 'skipped', boardFromCamera: null };
-    if (!this.ar.update().tracking) return { kind: 'hidden', boardFromCamera: null };
+    const u = this.ar.update();
+    if (!u.tracking || u.carriedMs > this.carryMs) return { kind: 'hidden', boardFromCamera: null };
     const m = Float64Array.from(this.camera.matrixWorld.elements);
     m[12]! /= mmToM; // `!`: 16 entries
     m[13]! /= mmToM;

@@ -486,7 +486,12 @@ describe('tracker', () => {
     ]);
     h.video.tick(100);
     h.worker.result(1, 100, pose(5));
-    expect(poses[0]!.stats.camera.exposure).toEqual({ state: 'short', timeMs: 4, iso: 625 });
+    expect(poses[0]!.stats.camera.exposure).toEqual({
+      state: 'short',
+      timeMs: 4,
+      iso: 625,
+      attempts: 1,
+    });
     tracker.stop();
   });
 
@@ -535,7 +540,7 @@ describe('tracker', () => {
     h.video.tick(100);
     h.worker.result(1, 100, pose(5));
     const exposure = poses[0]!.stats.camera.exposure;
-    expect(exposure).toEqual({ state: 'short', timeMs: 4, iso: 625 });
+    expect(exposure).toEqual({ state: 'short', timeMs: 4, iso: 625, attempts: 1 });
     expect(Object.isFrozen(exposure)).toBe(true);
     tracker.stop();
   });

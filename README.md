@@ -127,7 +127,8 @@ copies the last 5 s of timings for a device-test note. **Save recording** saves 
 rate; no image, nothing uploaded); `pnpm replay <file>` prints what happened in it and
 runs the pose pipeline on it again. `?clip` adds a **Clip** button that saves 10 s of the
 camera picture as a video file, which `pnpm clip <file>` (needs `ffmpeg`) runs through
-the detector. `?inline` runs without a worker,
+the detector. `?carry=80` sets how long the cube stays visible after the last frame with a
+pose of its own (ms). `?inline` runs without a worker,
 `?debug` adds a thumbnail of the analysed frame, `?bg=video` uploads the `<video>`
 instead of the `VideoFrame`.
 

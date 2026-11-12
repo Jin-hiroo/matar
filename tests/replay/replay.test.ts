@@ -207,6 +207,26 @@ describe('what counts as a recording', () => {
     expect(isRecording({ ...rec, frames: [null] })).toBe(false);
     expect(isRecording({ ...rec, format: 'matar-recording/2' })).toBe(false);
     expect(isRecording(null)).toBe(false);
+    // `carryMs` came later: a recording without it is one, with a number too, with anything else not
+    expect(rec.options.carryMs).toBeUndefined();
+    expect(isRecording({ ...rec, options: { ...rec.options, carryMs: 80 } })).toBe(true);
+    for (const carryMs of ['abc', -1, NaN, null]) {
+      expect(isRecording({ ...rec, options: { ...rec.options, carryMs } })).toBe(false);
+    }
+  });
+
+  it('a carry limit hides the frames carried on beyond it, and a recording without one has none', () => {
+    const s = simulateSession({ pose: panPath(520, 33, 10, 1), seconds: 6, blurLossDegS: 50 });
+    const rec = saved(s);
+    const kinds = (carryMs?: number) => replay(rec, { carryMs }).map((f) => f.drawn.kind);
+    const all = kinds();
+    const short = kinds(40);
+    expect(all.filter((k) => k === 'hidden').length).toBe(0);
+    expect(short.filter((k) => k === 'hidden').length).toBeGreaterThan(20);
+    expect(short.filter((k) => k === 'measured').length).toBe(all.filter((k) => k === 'measured').length); // prettier-ignore
+    // as recorded: the limit the session ran with
+    const limited: typeof rec = { ...rec, options: { ...rec.options, carryMs: 40 } };
+    expect(replay(limited).map((f) => f.drawn.kind)).toEqual(short);
   });
 });
 

@@ -181,4 +181,41 @@ describe('a pan across the sheet', { timeout: 180_000 }, () => {
       `pan, tags lost above ${limit.toFixed(0)} °/s: ${a.frames - clear} of ${a.frames} frames without a pose, ${carried.length} of them drawn with a carried-on pose for up to ${a.predicted.longestMs.toFixed(0)} ms, the cube's top off by median ${at(carried, 0.5).toFixed(0)} px, at most ${at(carried, 1).toFixed(0)} px; ${a.drawn.hidden} hidden`,
     );
   });
+
+  it('a quick pan as recorded on a phone: hiding the cube after 80 ms without a pose keeps it from sticking to the screen', () => {
+    // DEVICE-TESTS.md 2026-11-13: ±17° every 0.7 s seen from 35°, 540 mm away, a 10 ms
+    // exposure (the 4 ms asked for wasn't taken), no tag found past about 16 px of blur.
+    // That phone's frames showed a readout of about 7 ms
+    const limit = rateFor(16, 10);
+    const readout: Readout = { axis: 'y', readoutMs: 7 };
+    const pose = panPath(540, 35, 17, 0.7, 1);
+    const s = simulateSession({ pose, seconds: 9, intrinsics: K_TRUE, blurLossDegS: limit, exposureMs: 10, readout }); // prettier-ignore
+    const off = (carryMs: number) => {
+      const frames = replay(s.rec, { carryMs });
+      const px: number[] = [];
+      frames.forEach((f, i) => {
+        const d = f.drawn.boardFromCamera;
+        if (f.drawn.kind !== 'predicted' || !d) return;
+        const shown = projectBoardPoint(f.intrinsics, d, CUBE_TOP)!; // `!`: in front of the camera
+        const real = projectRolling(pose, s.capturedAt(i), readout, K_TRUE, CUBE_TOP);
+        px.push(Math.hypot(shown[0] - real[0], shown[1] - real[1]));
+      });
+      const kinds = frames.map((f) => f.drawn.kind);
+      return {
+        px: px.sort((p, q) => p - q),
+        hidden: kinds.filter((k) => k === 'hidden').length,
+        own: kinds.filter((k) => k === 'measured').length,
+      };
+    };
+    const held = off(300); // as long as the tracker holds on: the demo before
+    const short = off(80); // the demo's default now
+    expect(held.hidden).toBe(0);
+    expect(short.own).toBe(held.own);
+    expect(short.hidden).toBeGreaterThan(60);
+    expect(at(short.px, 0.9)).toBeLessThan(60);
+    expect(at(short.px, 0.9)).toBeLessThan(0.3 * at(held.px, 0.9));
+    console.log(
+      `quick pan, 10 ms exposure: ${held.px.length} frames without a pose; shown throughout, the cube's top is off by median ${at(held.px, 0.5).toFixed(0)}, 90th percentile ${at(held.px, 0.9).toFixed(0)}, at most ${at(held.px, 1).toFixed(0)} px; shown for 80 ms (${short.px.length} frames, ${short.hidden} hidden) ${at(short.px, 0.5).toFixed(0)}, ${at(short.px, 0.9).toFixed(0)}, ${at(short.px, 1).toFixed(0)} px`,
+    );
+  });
 });

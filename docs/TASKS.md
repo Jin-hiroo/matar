@@ -226,6 +226,12 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       Node to the recorded poses within 0.05 mm / 1e-4 rad; the clip is a
       file of ≥ 20 kB listed in the recording; no requests off the page's
       origin, no request bodies; no Clip button without `?clip`.
+- [x] **C8 Exposure asked again** (`src/camera/exposure.ts`, §6.1): up to 4
+      attempts when the camera reports another time than the one asked for;
+      `stats.camera.exposure.attempts`; the demo's HUD line. _Accept_: a track
+      that takes the time on the third request ends `short` with
+      `attempts: 3`; one that never does ends `refused` after 4 and is back
+      on `continuous`.
 - [x] **C7 Replay** (`tests/replay/`, `scripts/replay.ts`,
       `scripts/clip-to-recording.ts`; §9.3). _Accept_: a simulated 10 s
       session saved through JSON replays to the same poses (0.05 mm,
@@ -251,6 +257,13 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       pose N.
 - [x] **T3-3 Taps**: `pointerToNdc`, `raycaster`. _Accept_: tapping the
       projection of a board point gives a ray through it (1e-6 mm).
+- [x] **T3-5 `carriedMs`** (§7.2, Carried poses): `update()` reports how long
+      the drawn camera has gone without a pose of the frame's own; the demo
+      hides the cube after 80 ms (`?carry=`). _Accept_: 0 on frames with
+      their own pose, the capture time since the last one on frames without
+      (also on a pose taken for a spike and on the filter's hold), `Infinity`
+      with nothing to count from; in the simulated phone pan the cube's top
+      is under 60 px off (90th percentile) on the frames still shown.
 - [x] **T3-4 Motion on the capture clock** (§7.2, Timing): velocities, spike
       gate and extrapolation limits over `stats.shutter.dtMs`. _Accept_:
       frames captured 33.3 ms apart and stamped 16.7 / 50 ms apart, moving
@@ -300,7 +313,16 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       a recording saved right after panning, put in `tests/recordings/`, and
       what `pnpm replay` says its losses were (blur or the sheet leaving),
       whether the motion sensor gave samples and matched the poses, and how
-      many correct poses were taken for spikes.
+      many correct poses were taken for spikes. Android: done 2026-11-13
+      (blur at a 10 ms exposure; no rotation rate from the motion sensor).
+      iPhone: open.
+- [ ] **DV4** The same pan on the Android phone on its automatic exposure
+      (no `?exposure=`: the maintainer wants the preview as the phone exposes
+      it, 2026-11-13): a recording, how many frames of the pan have a pose,
+      and how the cube hidden after 80 ms without one (`?carry=`) looks. With
+      `?clip`: a clip of the pan, for the detector under real blur. Only if
+      wanted later: with `?exposure=4`, whether the HUD reports 4 ms and
+      after how many attempts (C8).
 
 ## Later (not v0.1)
 
@@ -310,4 +332,8 @@ principal point and k1 in the focal bundle · per-tile offset estimation for
 tiled boards · gravity to break the planar ambiguity · more families ·
 frame intervals snapped to the camera's frame period where only display times
 exist (§5.7 step 5) · a rolling-shutter-aware overlay for content far from the
-middle of the mat (§5.7).
+middle of the mat (§5.7) · a pose from tags blurred past decoding (their
+outlines, matched to the board by where the last pose puts them), for the
+middle of a quick pan at a 10 ms exposure (DEVICE-TESTS.md 2026-11-13) · poses
+carried through frames without tags by the phone's gyroscope, where it has
+one.

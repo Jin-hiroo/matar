@@ -18,7 +18,11 @@
  * cube: it stays on the printed squares unless the picture and the pose
  * disagree), `?rs=0` (`rollingShutter: false`: poses from the corners as
  * detected, to compare), `?clip` (a **Clip** button that saves 10 s of the
- * camera picture as a video file), `?fresh` (forget the saved calibration). The focal length the tracker
+ * camera picture as a video file), `?carry=80` (the cube stays visible this
+ * long after the last frame with a pose of its own, ms: a frame without one
+ * is drawn with the last poses carried on, which strays as the phone speeds
+ * up; `?carry=300` shows it for as long as the tracker holds on, as before),
+ * `?fresh` (forget the saved calibration). The focal length the tracker
  * measures is saved in `localStorage` with the camera's label; the next
  * Start opens that camera and begins from it (`TrackerOptions.intrinsics`),
  * unless `?fov=` or `?fresh` is given. After
@@ -89,6 +93,24 @@ const rollingShutter = params.get('rs') !== '0';
 const centreOffset = parseCentre(params.get('centre'));
 /** `?outline`: draw the tags' outlines on the paper */
 const outline = params.has('outline');
+/**
+ * `?carry=`: how long content stays visible after the last frame drawn with
+ * its own pose, ms (`MatarThreeUpdate.carriedMs`). The default covers two
+ * frames at 30 fps, as far as a carried pose stays near the paper in a quick
+ * turn (DEVICE-TESTS.md 2026-11-13).
+ */
+const DEFAULT_CARRY_MS = 80;
+/**
+ * `bg=live`: the camera is always carried on to the newest video frame, which
+ * is usually this far ahead of the newest pose (33 ms, 67 ms 90th percentile,
+ * DEVICE-TESTS.md 2026-10-21), so `carriedMs` there starts from about this, ms
+ */
+const LIVE_LEAD_MS = 70;
+const carryParam = params.get('carry');
+const carryMs =
+  carryParam !== null && carryParam !== '' && Number(carryParam) >= 0
+    ? Number(carryParam)
+    : DEFAULT_CARRY_MS;
 /** `?clip`: offer the Clip button (a camera clip saved to a file) */
 const clipFlag = params.has('clip');
 /** how long a clip is, ms */
@@ -371,7 +393,7 @@ async function start(): Promise<void> {
     const exposure = e.stats.camera.exposure;
     if (exposureReqMs > 0 && exposure.state !== exposureStats?.state) {
       logEvent(
-        `exposure ${exposure.state}${exposure.timeMs === null ? '' : ` ${exposure.timeMs.toFixed(1)} ms`}${exposure.iso === null ? '' : ` ISO ${exposure.iso}`}`,
+        `exposure ${exposure.state}${exposure.timeMs === null ? '' : ` ${exposure.timeMs.toFixed(1)} ms`}${exposure.iso === null ? '' : ` ISO ${exposure.iso}`}${exposure.attempts > 1 ? ` (asked ${exposure.attempts} times)` : ''}`,
       );
     }
     exposureStats = exposure;
@@ -434,7 +456,7 @@ async function start(): Promise<void> {
   renderer.setAnimationLoop(() => {
     const t0 = performance.now();
     const u = ar.update();
-    content.visible = u.tracking;
+    content.visible = u.tracking && u.carriedMs <= carryMs + (bg === 'live' ? LIVE_LEAD_MS : 0);
     renderer.render(scene, camera);
     const now = performance.now();
     renderMs += 0.1 * (now - t0 - renderMs);
@@ -442,7 +464,7 @@ async function start(): Promise<void> {
     poseAgeMs = poseT === undefined ? null : t0 - poseT;
     bgAgeMs = bg === 'live' ? (cameraT === null ? null : t0 - cameraT) : poseAgeMs;
     report.addRender({ at: now, renderMs: now - t0, bgAgeMs, poseAgeMs });
-    recorder.addRender(now, u.frameId, u.tracking, camera);
+    recorder.addRender(now, u.frameId, content.visible, camera);
     // the HUD is text layout: refresh it 5× a second, not every frame
     if (last && now - hudAt > 200) {
       hudAt = now;
@@ -598,6 +620,7 @@ function recordingContext(video: HTMLVideoElement, last: PoseEvent | null): Reco
       exposureMs: exposureReqMs > 0 ? exposureReqMs : null,
       edgeGamma: edgeGamma > 0 ? edgeGamma : null,
       inline,
+      carryMs,
     },
     camera: {
       label: last?.stats.camera.label ?? '',
@@ -739,8 +762,18 @@ function hudText(
     `frame   ${f.path} ${f.format ?? '-'} ${f.codedWidth}×${f.codedHeight} rot ${f.rotationDeg}°  analysed ${e.intrinsics.width}×${e.intrinsics.height}`,
     `tags ${e.detections.length}  err ${e.pose ? e.pose.rmsErrPx.toFixed(2) : '-'} px  jitter ${jitter === null ? '-' : jitter.toFixed(2)} mm (hold still)`,
     `f ${s.focal.fx.toFixed(1)} px (${s.focal.source}${s.focal.stdDevPct === null ? '' : ` ±${s.focal.stdDevPct.toFixed(2)} %`})`,
+    ...(exposureReqMs > 0 ? [exposureHud(s.camera.exposure)] : []),
     e.smoothed ? 'tracking' : 'searching…',
   ].join('\n');
+}
+
+/** The HUD's line on `?exposure=`: whether the short exposure is on, so a blur test isn't run without it. */
+function exposureHud(x: CameraExposure): string {
+  const now = `${x.timeMs === null ? '?' : x.timeMs.toFixed(1)} ms${x.iso === null ? '' : ` ISO ${x.iso}`}`;
+  const asked = x.attempts > 1 ? `, asked ${x.attempts} times` : '';
+  if (x.state === 'short' || x.state === 'auto') return `exposure ${now} (short${asked})`;
+  if (x.state === 'pending') return `exposure: asking for ${exposureReqMs} ms…`;
+  return `exposure ${now}: NOT SHORT (${x.state}${asked})${x.state === 'refused' ? '; reload to ask again' : ''}`;
 }
 
 function drawThumb(w: number, h: number, gray: Uint8Array): void {

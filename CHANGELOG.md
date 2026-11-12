@@ -74,6 +74,14 @@ paper and the video lagged behind the camera.
 
 ### Fixed
 
+- `camera.maxExposureMs`: when the camera reports another exposure time than the one
+  asked for, the tracker asks again, up to 4 times, before going back to the automatic
+  exposure. On the Android test phone Chrome sometimes took the ISO and kept 10 ms
+  (2026-10-23, 2026-11-13) and sometimes took the 4 ms too (2026-10-28), with the same
+  request; asked once, the session of 2026-11-13 stayed at 10 ms, and a quick pan there
+  blurred the middle of every swing past the detector (24 px median). Whether a repeat
+  takes on that phone is not measured yet.
+
 - `stats.focal.source` and `stdDevPct` went back to `'prior'` and null right after
   the first estimate, and stayed there until the next one, while the estimated focal
   length was in use (on the Android test phone for 25.7 s after a jump from the
@@ -201,6 +209,21 @@ paper and the video lagged behind the camera.
   Not measured on a phone yet.
 - Demo: `?rs=0` sets `rollingShutter: false` to compare, and the report has a
   `readout` line with the readout in use.
+- `MatarThree.update()` returns `carriedMs`: 0 when the frame on screen is drawn with
+  its own pose, otherwise how long before it the last such frame was captured (the
+  frame had no pose, or its pose was taken for a spike, and the last poses were
+  carried on). A carried camera strays when the phone speeds up or slows down, so an
+  app can hide content beyond a frame or two; `tracking` is unchanged. The demo hides
+  the cube after 80 ms (`?carry=`; `?carry=300` shows it as long as the tracker holds
+  on, as before). In a quick pan recorded on an Android phone with a 10 ms exposure
+  (±17° every 0.7 s), the frames in the middle of each swing found no tag for
+  130–230 ms and the cube stood still on the screen meanwhile, 290–330 px (median)
+  from the next measured pose: "stuck to the edge of the screen". Simulated, hiding
+  after 80 ms leaves it 42 px off (median) for 2 frames per loss, against 138 px shown
+  throughout.
+- `stats.camera.exposure.attempts`: how many times `camera.maxExposureMs` was asked of
+  the camera. A new required field of `CameraExposure`. The demo's HUD says whether
+  the short exposure is on when `?exposure=` is given.
 - `stats.shutter.dtMs` and `stats.shutter.speedPxS`: the interval each frame's motion
   was timed over (the capture clock's where frames carry one; null for the first frame)
   and how fast the tags' corners moved in the image over it. New required fields of
