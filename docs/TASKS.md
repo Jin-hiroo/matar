@@ -219,6 +219,23 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       camera and emits pose events; no requests outside the page origin; no
       request bodies.
 
+- [x] **C6 Session recorder** (`demo/recording.ts`, `demo/record.ts`; §9.3):
+      **Save recording** (the last 60 s as JSON: corners, poses, shutter stats,
+      drawn camera, motion sensor; no image) and `?clip` (**Clip**: 10 s of
+      the camera as a video file). _Accept_ (e2e): the saved file replays in
+      Node to the recorded poses within 0.05 mm / 1e-4 rad; the clip is a
+      file of ≥ 20 kB listed in the recording; no requests off the page's
+      origin, no request bodies; no Clip button without `?clip`.
+- [x] **C7 Replay** (`tests/replay/`, `scripts/replay.ts`,
+      `scripts/clip-to-recording.ts`; §9.3). _Accept_: a simulated 10 s
+      session saved through JSON replays to the same poses (0.05 mm,
+      1e-4 rad), focal length (0.02 px), readout (0.02 ms) and drawn kind on
+      every frame; without the rolling-shutter correction the replayed cube
+      top is ≥ 1.67× further off; in a simulated pan the motion sensor matches
+      the poses' turn rate (r > 0.95, gain within 10 %), losses with ≥ 8 tags
+      in view are told from the sheet leaving (< 2 in view), and the cube's
+      stray on carried-on frames is within 25 % + 3 px of the truth.
+
 ## WS-3 three.js adapter (`src/three/`)
 
 - [x] **T3-1 Camera sync**: `MatarThree.update()`: pose → `camera.matrix` →
@@ -234,6 +251,16 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       pose N.
 - [x] **T3-3 Taps**: `pointerToNdc`, `raycaster`. _Accept_: tapping the
       projection of a board point gives a ray through it (1e-6 mm).
+- [x] **T3-4 Motion on the capture clock** (§7.2, Timing): velocities, spike
+      gate and extrapolation limits over `stats.shutter.dtMs`. _Accept_:
+      frames captured 33.3 ms apart and stamped 16.7 / 50 ms apart, moving
+      12 mm each, are all drawn at their own pose (on timestamps one is
+      replaced by a prediction 24 mm past it); a frame without a pose is
+      carried one capture interval on; `live` reaches ahead by the
+      timestamps with the capture-interval velocity. Simulated pan
+      (`tests/synthetic/pan.test.ts`, 84 °/s, display times on 60 Hz
+      refreshes): every frame has a pose and is drawn with it, cube top
+      within 3 px.
 
 ## Batch 3: integration (lead)
 
@@ -269,6 +296,11 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
 - [ ] **DV2** Rolling shutter (§5.7) on both phones: the `readout` line after
       moving the phone for 10 s, and the cube with and without `?rs=0`
       (DEVICE-TESTS.md, Platform checks).
+- [ ] **DV3** A pan on both phones (DEVICE-TESTS.md, Platform checks, "Pan"):
+      a recording saved right after panning, put in `tests/recordings/`, and
+      what `pnpm replay` says its losses were (blur or the sheet leaving),
+      whether the motion sensor gave samples and matched the poses, and how
+      many correct poses were taken for spikes.
 
 ## Later (not v0.1)
 

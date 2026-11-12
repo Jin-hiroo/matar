@@ -97,6 +97,8 @@ export class FrameProcessor {
   private motionMs = 0;
   private lastTimestampMs = NaN;
   private lastCaptureMs = NaN;
+  /** the last frame's step of the motion clock, ms; null: it had none */
+  private lastDtMs: number | null = null;
   private provided: CameraIntrinsics | null;
   private previous: Mat4 | undefined;
   private previousKey = '';
@@ -162,7 +164,8 @@ export class FrameProcessor {
     const focalSource = state.focal.source;
     const shutter = this.shutterFor(`${key}@${screenAngleDeg}`);
     const readoutMs = shutter.readoutMs;
-    const moved = shutter.correct(detections, this.tick(timestampMs, captureMs), width, height);
+    const motionMs = this.tick(timestampMs, captureMs);
+    const moved = shutter.correct(detections, motionMs, width, height);
     const corrects = this.options.rollingShutter !== false;
     const tags = corrects ? moved : detections;
     const pose = tags.length ? this.stages.estimatePose(tags, this.board, k, this.previous) : null;
@@ -197,6 +200,8 @@ export class FrameProcessor {
       intrinsics: k,
       focalSource,
       readoutMs,
+      motionDtMs: this.lastDtMs,
+      speedPxS: shutter.speedPxS,
       timingsMs: {
         gray: grayMs,
         detect: t1 - t0,
@@ -239,7 +244,8 @@ export class FrameProcessor {
     this.lastCaptureMs = captureMs ?? NaN;
     const dt = captured > 0.4 * shown && captured < 2.5 * shown ? captured : shown;
     // no interval (the first frame, a clock running backwards): further than any motion spans
-    this.motionMs += dt > 0 ? dt : NO_MOTION_MS;
+    this.lastDtMs = dt > 0 ? dt : null;
+    this.motionMs += this.lastDtMs ?? NO_MOTION_MS;
     return this.motionMs;
   }
 

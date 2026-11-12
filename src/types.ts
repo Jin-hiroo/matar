@@ -335,6 +335,10 @@ export type WorkerToMain =
        * with before the pose, if the frame had motion to correct; absent: [0, 0]
        */
       readoutMs?: Vec2;
+      /** the interval to the frame before on the motion clock, ms; null (or absent): none */
+      motionDtMs?: number | null;
+      /** `ShutterEstimator.speedPxS` after this frame; null (or absent): unknown */
+      speedPxS?: number | null;
       timingsMs: FrameTimingsMs;
       /** gray buffer handed back for reuse (fallback path) */
       returned?: ArrayBuffer;
@@ -460,13 +464,17 @@ export interface TrackerStats {
   };
   focal: { fx: number; source: FocalSource; stdDevPct: number | null };
   /**
-   * the sensor readout time in use at the last frame, across the frame along x
-   * and y, ms (signed: + = read out towards +x / +y); [0, 0] until measured,
-   * without a rolling shutter, or with `rollingShutter: false`. Frames with
-   * motion are corrected with it; one without (the first, after a gap) isn't
-   * (§5.7)
+   * `readoutMs`: the sensor readout time in use at the last frame, across the
+   * frame along x and y, ms (signed: + = read out towards +x / +y); [0, 0]
+   * until measured, without a rolling shutter, or with `rollingShutter: false`.
+   * Frames with motion are corrected with it; one without (the first, after a
+   * gap) isn't (§5.7). `dtMs`: the interval to the frame before that motion
+   * was timed over, ms (the capture clock's where the frames carry one, §5.7);
+   * null for the first frame or a clock that didn't advance. `speedPxS`: how
+   * fast the tags' corners moved in the image over it, RMS, px/s
+   * (`ShutterEstimator.speedPxS`); null when unknown
    */
-  shutter: { readoutMs: Vec2 };
+  shutter: { readoutMs: Vec2; dtMs: number | null; speedPxS: number | null };
   worker: 'module' | 'inline';
   frame: FrameInfo;
 }

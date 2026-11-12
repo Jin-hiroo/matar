@@ -565,7 +565,11 @@ class TrackerImpl extends EventTarget implements Tracker {
         exposure: this.exposure,
       },
       focal: { fx: msg.intrinsics.fx, source: this.focal.source, stdDevPct: this.focal.stdDevPct },
-      shutter: { readoutMs: msg.readoutMs ?? [0, 0] },
+      shutter: {
+        readoutMs: msg.readoutMs ?? [0, 0],
+        dtMs: msg.motionDtMs ?? null,
+        speedPxS: msg.speedPxS ?? null,
+      },
       worker: this.port?.kind ?? 'inline',
       frame: msg.frame ?? EMPTY_FRAME,
     };
