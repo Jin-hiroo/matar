@@ -2087,3 +2087,77 @@ history  0.0 s camera camera 0, facing back · 0.0 s exposure pending · 0.0 s f
 corners  -1.5 s, outer corners 114 px/s, tilt 44°, 720×1280 fx 1108.8 fy 1108.8 cx 359.5 cy 639.5; id: TL TR BR BL px (* not used) · 170: 89.7,563.7 150.1,561.7 152.7,604.2 89.4,606.4 · 259: 198.7,698.8 264.4,696.2 271.6,748.7 202.8,752.4 · 287: 88.0,992.2 172.2,984.7 176.3,1065.9 87.7,1075.0 · 319: 192.6,626.0 254.8,624.2 261.0,671.2 196.4,673.7 · 389: 221.2,980.3 301.6,973.0 311.9,1051.6 227.8,1060.5 · 442: 205.1,781.1 275.3,776.5 283.3,836.0 210.0,841.5 · 478: 187.3,560.9 246.2,560.4 251.6,602.0 191.0,603.8 · 523: 212.6,873.8 287.6,868.0 296.8,936.4 218.2,943.2
 (median / 90th percentile; ages count from each frame’s expected display time, so < 0 = not on screen yet)
 ```
+
+### 2026-11-13, Android, Chrome 157: a pan, recorded (Vercel)
+
+The maintainer, the day before: "When I rotate my phone clockwise or
+counterclockwise while keeping it level, as if panning around, the cube can't
+keep up. It is as if the cube is stuck to the edge of the screen." One
+recording of that (**Save recording** on `/v/2026-11-13-0005/` with
+`?exposure=4&edgeGamma=2.6&outline`, file
+`matar-recording-20261113-080939.json`: 53.6 s from Start, 1599 analysed frames
+at 29.8 a second), read with `pnpm replay` and scripts on its frames. It holds
+no image, so what the camera saw on frames without a tag is inferred. The
+focal length was the saved 1121.1 px throughout.
+
+What is in it: slow moves and still stretches to 15 s; a pan at 15.2–22.6 s;
+still; 9.6 s without a single tag from 32.1 s (285 frames; the recording
+can't say why); a second pan at 44.2–53 s.
+
+- **Exposure:** `history` has `1.4 s exposure refused 10.0 ms ISO 624`: the
+  4 ms asked for was not taken, and the session ran at the automatic 10 ms.
+  The same request was taken on 2026-10-28 (`exposure short 4.0 ms ISO 624`).
+- **Motion sensor:** `devicemotion` events came without a rotation rate, so
+  the recording has no turn-rate samples. The rates below are from the poses.
+- **The pans:** the phone 440–460 mm above the paper at 35–41° from straight
+  down, swung ±17–27° about its place, one swing every 0.35 s. Of 220 and 262
+  frames, 154 and 176 had a pose and 66 and 86 found no tag, in 23 and 22 runs
+  of 133 and 200 ms (median; longest 233 ms), each in the middle of a swing.
+  Across a run the camera turned 18° and 21° (median): 123 and 102 °/s, which
+  is 24 and 20 px of blur at 10 ms and 10 and 8 px at 4 ms. The frames next to
+  a run found 3 and 5 tags (median).
+- **Tags found against blur** (frames with a pose, in both pans; blur = image
+  speed × 10 ms; share of the tags in view): 89 % at 0–3 px, 86 % at 3–9 px,
+  80 % at 9–12 px, 68 % at 12–15 px, 37 % at 15–20 px. Rendered frames
+  (tests/synthetic/pan.test.ts) keep all 16 at 12 px and 10 of 16 at 16 px, so
+  the phone loses them a little earlier than the simulation.
+- **What was drawn:** 85 and 105 frames with the last poses carried on, 20
+  and 21 of them frames whose own pose was taken for a spike (poses from 1–6
+  blurred tags; their cube top 26 and 40 px, median, from the drawn one). At
+  the end of a run without tags the cube's top was drawn 286 and 332 px
+  (median; 518 and 520 px 90th percentile; 585 and 641 px at most) from where
+  the next measured pose put it, in a frame 720 px wide: the turn, where the
+  phone is nearly still, gives the carried pose no velocity, so the cube
+  stayed where it was on the screen while the paper swung away. That is the
+  "stuck to the edge of the screen".
+- **While tracked** the cube is steady. Its top against the paper under it,
+  frame to frame beyond steady motion (median / 90th percentile): 0.04 /
+  0.07 px under 50 px/s, 0.10 / 0.35 px at 150–300, 0.13 / 0.50 px at 300–600,
+  0.23 / 0.88 px at 600–1000, 0.60 / 1.79 px above 1000 px/s (a median 9 tags
+  there).
+- **Rolling shutter:** the frames show little. Over the 267 frames at
+  300–1500 px/s with ≥ 8 tags seen in the frames before and after, a fixed
+  readout of 0 ms along x and 5–10 ms along y fits best (pose reprojection
+  0.85 px; 0.87 px with no correction; 1.38 px with 20 ms along x). The
+  estimator reported −8 ms along y and −10 to −4.5 ms along x, and replayed
+  with and without the correction the reprojection error at 600–1000 px/s was
+  0.83 against 0.73 px. The correction moved the cube's top by 0.9 px at
+  300–600 px/s and 2.9 px above 1000 px/s (median). No benefit measured on
+  this phone.
+- **Replay:** the recorded corners through the pipeline again give a pose on
+  the same 1158 frames, within 0.01 mm and 0.001°; 4 frames are drawn another
+  way.
+
+Since then: the short exposure is asked for up to 4 times before the tracker
+gives up, and the HUD says whether it is on; `MatarThree.update()` reports
+how long the camera has been carried on (`carriedMs`), and the demo hides the
+cube after 80 ms of it (`?carry=`). The recording is kept as
+`tests/recordings/matar-recording-20261113-080939.json` and replayed by
+`pnpm test`.
+
+The maintainer, the same day, on the picture with `?exposure=4` in earlier
+sessions: "The current exposure makes it difficult for users to see clearly",
+and it should follow small changes of light; the preview is to be the phone's
+automatic exposure. A track has one exposure for the preview and the tracker
+alike (ARCHITECTURE.md §6.1), so the next test is the same pan without
+`?exposure=` (TASKS.md DV4).

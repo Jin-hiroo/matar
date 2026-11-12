@@ -10,6 +10,7 @@ import {
   MatarError,
   openCamera,
   reopenCamera,
+  EXPOSURE_ATTEMPTS,
   shortenExposure,
   toCameraError,
   toCameraList,
@@ -395,17 +396,27 @@ describe('shortenExposure', () => {
     expect(t.applied).toEqual([
       { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 625 }] },
     ]);
-    expect(got).toEqual({ state: 'short', timeMs: 4, iso: 625 });
+    expect(got).toEqual({ state: 'short', timeMs: 4, iso: 625, attempts: 1 });
   });
 
   it('clamps the ISO to its range (the image is darker then)', async () => {
     const t = track(20, 1000);
-    expect(await shortenExposure(t, 4, now, yes)).toEqual({ state: 'short', timeMs: 4, iso: 3200 });
+    expect(await shortenExposure(t, 4, now, yes)).toEqual({
+      state: 'short',
+      timeMs: 4,
+      iso: 3200,
+      attempts: 1,
+    });
   });
 
   it('leaves an automatic exposure that is already short enough alone', async () => {
     const t = track(3, 100);
-    expect(await shortenExposure(t, 4, now, yes)).toEqual({ state: 'auto', timeMs: 3, iso: 100 });
+    expect(await shortenExposure(t, 4, now, yes)).toEqual({
+      state: 'auto',
+      timeMs: 3,
+      iso: 100,
+      attempts: 0,
+    });
     expect(t.applied).toEqual([]);
   });
 
@@ -429,11 +440,56 @@ describe('shortenExposure', () => {
     }
   });
 
-  it('back to automatic if the camera keeps another time (it took only the ISO once)', async () => {
+  it('asks again when the camera keeps another time, and takes the attempt that holds', async () => {
+    // the phone of DEVICE-TESTS.md 2026-11-13: the ISO taken, the time kept at 10 ms, some of the time
+    const t = track(10, 250, ['exposureMode', 'iso']);
+    const partly = t.onApply!; // `!`: set by track()
+    let asked = 0;
+    t.onApply = (set, tr) => {
+      if (set.exposureMode === 'manual' && ++asked === 3)
+        tr.settings.exposureTime = set.exposureTime;
+      partly(set, tr);
+    };
+    const got = await shortenExposure(t, 4, now, yes);
+    const manual = { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 625 }] };
+    expect(t.applied).toEqual([manual, manual, manual]);
+    expect(got).toEqual({ state: 'short', timeMs: 4, iso: 625, attempts: 3 });
+  });
+
+  it('back to automatic if the camera keeps another time every time', async () => {
     const t = track(10, 250, ['exposureMode', 'iso']);
     const got = await shortenExposure(t, 4, now, yes);
-    expect(t.applied.at(-1)).toEqual({ advanced: [{ exposureMode: 'continuous' }] });
+    expect(
+      t.applied.map((c) => (c.advanced?.[0] as { exposureMode?: string }).exposureMode),
+    ).toEqual([...Array<string>(EXPOSURE_ATTEMPTS).fill('manual'), 'continuous']);
     expect(got?.state).toBe('refused');
+    expect(got?.attempts).toBe(EXPOSURE_ATTEMPTS);
+  });
+
+  it('back to automatic if a later attempt is rejected, and nothing more once the track is gone', async () => {
+    const t = track(10, 250, ['exposureMode', 'iso']);
+    const partly = t.onApply!; // `!`: set by track()
+    let asked = 0;
+    t.onApply = (set, tr) => {
+      if (set.exposureMode === 'manual' && ++asked === 2) throw domError('OverconstrainedError');
+      partly(set, tr);
+    };
+    const got = await shortenExposure(t, 4, now, yes);
+    expect(
+      t.applied.map((c) => (c.advanced?.[0] as { exposureMode?: string }).exposureMode),
+    ).toEqual(['manual', 'manual', 'continuous']);
+    expect(got).toEqual({ state: 'refused', timeMs: 10, iso: 625, attempts: 2 }); // the first attempt's ISO
+
+    // stopped while the second attempt waited for its confirmation
+    const gone = track(10, 250, ['exposureMode', 'iso']);
+    let waits = 0;
+    let live = true;
+    const wait = () => {
+      if (++waits === 2) live = false;
+      return Promise.resolve();
+    };
+    expect(await shortenExposure(gone, 4, wait, () => live)).toBeNull();
+    expect(gone.applied).toHaveLength(2); // two manual sets, no going back
   });
 
   it('back to automatic if applyConstraints rejects', async () => {
@@ -457,7 +513,12 @@ describe('shortenExposure', () => {
     );
     t.onApply = (set, tr) => Object.assign(tr.settings, set);
     // 4 ms → 5 ms (the minimum); ISO 250 × 10 / 5 = 500 → 700 (the minimum)
-    expect(await shortenExposure(t, 4, now, yes)).toEqual({ state: 'short', timeMs: 5, iso: 700 });
+    expect(await shortenExposure(t, 4, now, yes)).toEqual({
+      state: 'short',
+      timeMs: 5,
+      iso: 700,
+      attempts: 1,
+    });
   });
 
   it('back to automatic if the confirmation fails (settings unreadable, wait rejected)', async () => {
@@ -491,6 +552,7 @@ describe('shortenExposure', () => {
       state: 'refused',
       timeMs: 10,
       iso: 625,
+      attempts: EXPOSURE_ATTEMPTS,
     });
   });
 

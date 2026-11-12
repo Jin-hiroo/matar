@@ -384,6 +384,8 @@ test('?exposure= reports what became of it and keeps tracking', async ({
       },
     )
     .toBe('no manual exposure with ISO control here');
+  // and the HUD says so, so a blur test isn't run without the short exposure
+  await expect(page.locator('#hud')).toContainText(/exposure .*: NOT SHORT \(unsupported\)/);
   const report = await copyReport();
   expect(report).toContain('url ?debug&exposure=4&edgeGamma=2.4');
   expect(report).toMatch(/^edges {4}tags .*; edgeGamma 2\.4 \(\?edgeGamma=\)$/m);
@@ -508,7 +510,12 @@ test('Save recording saves the session frame by frame, and it replays to the sam
   expect(rec.fromStart).toBe(true);
   expect(rec.page).toMatch(/^\/\?debug/);
   expect(rec.board.tags.length).toBe(16);
-  expect(rec.options).toMatchObject({ bg: 'frame', pose: 'raw', rollingShutter: true });
+  expect(rec.options).toMatchObject({
+    bg: 'frame',
+    pose: 'raw',
+    rollingShutter: true,
+    carryMs: 80,
+  });
   expect(rec.frames.length).toBeGreaterThanOrEqual(60);
   expect(rec.cameraFrames.length).toBeGreaterThanOrEqual(60);
   // no image and nothing but numbers per frame: a tag row is its ID, 4 corners, 2 quality figures

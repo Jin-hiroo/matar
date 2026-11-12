@@ -39,7 +39,7 @@ for (const variant of Object.keys(TOLERANCE) as Variant[]) {
     let worst = 0;
     for (const s of steps) {
       const where = `${variant}, script op ${s.op}`;
-      expect(s.result, where).toEqual({ tracking: true, frameId: s.expected });
+      expect(s.result, where).toMatchObject({ tracking: true, frameId: s.expected });
       const c = nearestFrame(s.samples.centre);
       expect(c.frame, `${where}: background shows the wrong frame`).toBe(s.expected % 16);
       worst = Math.max(worst, c.diff);

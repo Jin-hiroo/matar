@@ -314,6 +314,116 @@ describe('motion is timed on the capture intervals, not on the timestamps', () =
   });
 });
 
+describe('carriedMs: how long the drawn camera has gone without a pose of its own', () => {
+  const STEP_MS = 1000 / 30;
+
+  it('0 on a frame with its own pose, the time since the last such frame on the ones between', () => {
+    const { tracker, ar } = setup({});
+    expect(ar.update().carriedMs).toBe(Infinity);
+    const got: number[] = [];
+    for (const [id, raw] of [
+      [1, pose(0)],
+      [2, pose(10)],
+      [3, null],
+      [4, null],
+      [5, pose(40)],
+    ] as const) {
+      tracker.grab(id, null);
+      // stamped unevenly: the capture intervals count
+      tracker.pose(id, pose(0), K, raw, id * 40 + (id % 2) * 10, id > 1 ? STEP_MS : null);
+      got.push(ar.update().carriedMs);
+    }
+    expect(got[0]).toBe(0);
+    expect(got[1]).toBe(0);
+    expect(got[2]).toBeCloseTo(STEP_MS, 6);
+    expect(got[3]).toBeCloseTo(2 * STEP_MS, 6);
+    expect(got[4]).toBe(0);
+  });
+
+  it('a pose taken for a spike counts as carried', () => {
+    const { tracker, camera, ar } = setup({});
+    const got: number[] = [];
+    [pose(0), pose(1), pose(2), pose(200), pose(4)].forEach((raw, i) => {
+      tracker.grab(i + 1, null);
+      tracker.pose(i + 1, pose(0), K, raw);
+      got.push(ar.update().carriedMs);
+      if (i === 3) expect(camera.position.x * 1000).toBeCloseTo(3, 6);
+    });
+    expect(got.slice(0, 3)).toEqual([0, 0, 0]);
+    expect(got[3]).toBeCloseTo(STEP_MS, 6);
+    expect(got[4]).toBe(0);
+  });
+
+  it('Infinity on a hold pose with no frame to count from, and after a loss', () => {
+    const { tracker, ar } = setup({});
+    tracker.grab(1, null);
+    tracker.pose(1, pose(10), K, null);
+    expect(ar.update()).toMatchObject({ tracking: true, carriedMs: Infinity });
+    tracker.grab(2, null);
+    tracker.pose(2, pose(10), K, pose(10));
+    expect(ar.update().carriedMs).toBe(0);
+    tracker.grab(3, null);
+    tracker.pose(3, null, K, null); // lost
+    expect(ar.update()).toMatchObject({ tracking: false, carriedMs: Infinity });
+    tracker.grab(4, null);
+    tracker.pose(4, pose(10), K, null);
+    expect(ar.update().carriedMs).toBe(Infinity);
+  });
+
+  it("pose: 'smoothed': a pose the filter rejected as a jump is carried too (its output held)", () => {
+    const { tracker, ar } = setup({ pose: 'smoothed' });
+    const got: number[] = [];
+    // the smoothed pose stays at 0 while the frames' own poses are 100 mm away, then follows
+    for (const [id, smoothed, raw] of [
+      [1, pose(0), pose(0)],
+      [2, pose(0), pose(100)],
+      [3, pose(0), pose(100)],
+      [4, pose(0), null],
+      [5, pose(98), pose(100)],
+    ] as const) {
+      tracker.grab(id, null);
+      tracker.pose(id, smoothed, K, raw);
+      got.push(ar.update().carriedMs);
+    }
+    expect(got[0]).toBe(0);
+    expect(got[1]).toBeCloseTo(STEP_MS, 6);
+    expect(got[2]).toBeCloseTo(2 * STEP_MS, 6);
+    expect(got[3]).toBeCloseTo(3 * STEP_MS, 6);
+    expect(got[4]).toBe(0);
+  });
+
+  it('live: counts to the video frame the camera is carried on to, also when no pose event comes', () => {
+    const { video, tracker, ar } = setup({ background: 'live' });
+    tracker.pose(1, pose(0), K, pose(0), 0);
+    ar.update();
+    tracker.pose(2, pose(1), K, pose(1), STEP_MS, STEP_MS);
+    video.present(50);
+    expect(ar.update().carriedMs).toBeCloseTo(50 - STEP_MS, 6);
+    video.present(150); // the worker stalls: the same pose, an older and older one
+    expect(ar.update().carriedMs).toBeCloseTo(150 - STEP_MS, 6);
+    tracker.pose(3, pose(1), K, null, 166.7, STEP_MS); // a frame without a pose
+    video.present(183.3);
+    expect(ar.update().carriedMs).toBeCloseTo(150, 0);
+  });
+
+  it("pose: 'smoothed': the filter's hold counts as carried", () => {
+    const { tracker, ar } = setup({ pose: 'smoothed' });
+    const got: number[] = [];
+    for (const [id, raw] of [
+      [1, pose(0)],
+      [2, null],
+      [3, pose(2)],
+    ] as const) {
+      tracker.grab(id, null);
+      tracker.pose(id, pose(id), K, raw);
+      got.push(ar.update().carriedMs);
+    }
+    expect(got[0]).toBe(0);
+    expect(got[1]).toBeCloseTo(STEP_MS, 6);
+    expect(got[2]).toBe(0);
+  });
+});
+
 describe("background: 'live'", () => {
   it('shows the video texture and extrapolates the newest pose to the newest frame', () => {
     const { video, tracker, camera, scene, ar } = setup({ background: 'live' });

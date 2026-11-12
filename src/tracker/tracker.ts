@@ -151,11 +151,17 @@ export const EXPOSURE_SETTLE_MS = 1000;
 /** …then read the settings back this long after setting the exposure, ms */
 export const EXPOSURE_CONFIRM_MS = 500;
 
-const EXPOSURE_OFF: CameraExposure = Object.freeze({ state: 'off', timeMs: null, iso: null });
+const EXPOSURE_OFF: CameraExposure = Object.freeze({
+  state: 'off',
+  timeMs: null,
+  iso: null,
+  attempts: 0,
+});
 const EXPOSURE_PENDING: CameraExposure = Object.freeze({
   state: 'pending',
   timeMs: null,
   iso: null,
+  attempts: 0,
 });
 
 const EMPTY_FRAME: FrameInfo = {

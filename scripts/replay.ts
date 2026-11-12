@@ -9,6 +9,7 @@
  *   pnpm replay rec.json --rs off         # replayed without the rolling-shutter correction
  *   pnpm replay rec.json --pose smoothed  # drawn with the One Euro output
  *   pnpm replay rec.json --lost-after 100 # the pose filter's loss hold, ms
+ *   pnpm replay rec.json --carry 80       # the demo's ?carry=: hide content after this long without a pose
  */
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -23,10 +24,11 @@ const { values: args, positionals } = parseArgs({
     rs: { type: 'string' },
     pose: { type: 'string' },
     'lost-after': { type: 'string' },
+    carry: { type: 'string' },
   },
 });
 const file = positionals[0];
-if (!file) throw new Error('usage: pnpm replay <recording.json> [--rs on|off] [--pose raw|smoothed] [--lost-after ms]'); // prettier-ignore
+if (!file) throw new Error('usage: pnpm replay <recording.json> [--rs on|off] [--pose raw|smoothed] [--lost-after ms] [--carry ms]'); // prettier-ignore
 
 const rec: unknown = JSON.parse(readFileSync(file, 'utf8'));
 if (!isRecording(rec)) throw new Error(`${file} is not a matar recording`);
@@ -56,6 +58,12 @@ if (args['lost-after'] !== undefined) {
   if (!(ms >= 0)) throw new Error('--lost-after <ms>');
   o.smoothing = { lostAfterMs: ms };
   changed.push(`loss hold ${ms} ms`);
+}
+if (args.carry !== undefined) {
+  const ms = Number(args.carry);
+  if (!(ms >= 0)) throw new Error('--carry <ms>');
+  o.carryMs = ms;
+  changed.push(`content hidden after ${ms} ms without a pose of its own`);
 }
 
 const replayed = replayedView(rec, replay(rec, o));

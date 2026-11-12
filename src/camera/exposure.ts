@@ -12,17 +12,23 @@
  * 2. leaves an automatic exposure of ≤ `maxMs` alone (`'auto'`);
  * 3. otherwise sets `maxMs` and the ISO × the current over the new time (each
  *    clamped to its range), so the image stays as bright;
- * 4. after `wait()` reads the settings back. Unless the exposure time is the
- *    one asked for (± 100 µs), it asks for `exposureMode: 'continuous'` again
- *    and reports `'refused'` with what the camera reports then (Chrome once
- *    took the ISO but kept 10 ms, DEVICE-TESTS.md 2026-10-23), as it does when
- *    `applyConstraints` or the confirmation fails.
+ * 4. after `wait()` reads the settings back. If the exposure time isn't the
+ *    one asked for (± 100 µs), it asks again, up to EXPOSURE_ATTEMPTS times
+ *    in all: Chrome on one Android phone sometimes took the ISO but kept
+ *    10 ms (DEVICE-TESTS.md 2026-10-23, 2026-11-13) and at other times took
+ *    both, with the same request. After the last attempt, or when
+ *    `applyConstraints` or the confirmation fails, it asks for
+ *    `exposureMode: 'continuous'` again and reports `'refused'` with what the
+ *    camera reports then.
  *
  * The manual exposure stays fixed: it doesn't follow later changes of light.
  * `current()` is checked after every await; once it is false the track was
  * stopped or replaced, nothing more is done to it and the result is null.
  */
 import type { CameraExposure, ExposureState } from '../types.js';
+
+/** How many times the short exposure is asked for before giving up (step 4). */
+export const EXPOSURE_ATTEMPTS = 4;
 
 /** The parts of a `MediaStreamTrack` used here. */
 export interface ExposureTrack {
@@ -73,7 +79,11 @@ export async function shortenExposure(
       return { timeMs: null, iso: null };
     }
   };
-  const report = (state: ExposureState): CameraExposure => ({ state, ...read() });
+  const report = (state: ExposureState, attempts = 0): CameraExposure => ({
+    state,
+    ...read(),
+    attempts,
+  });
   let caps: ExposureCapabilities = {};
   try {
     caps = (track.getCapabilities?.() ?? {}) as ExposureCapabilities;
@@ -97,26 +107,30 @@ export async function shortenExposure(
   const iso = Math.round(clamp((now.iso * now.timeMs * 10) / time, caps.iso));
   const manual = { exposureMode: 'manual', exposureTime: time, iso };
   // asks for the automatic exposure again; the result has what the camera reports then
-  const back = async (): Promise<CameraExposure | null> => {
+  const back = async (attempts: number): Promise<CameraExposure | null> => {
     try {
       const auto = { exposureMode: 'continuous' };
       await track.applyConstraints({ advanced: [auto as MediaTrackConstraintSet] });
     } catch {
       // best effort: nothing else to go back to
     }
-    return current() ? report('refused') : null;
+    return current() ? report('refused', attempts) : null;
   };
+  let attempts = 0;
   try {
-    await track.applyConstraints({ advanced: [manual as MediaTrackConstraintSet] });
-    if (!current()) return null;
-    await wait();
-    if (!current()) return null;
-    const got = readExposure(track);
-    if (got.timeMs !== null && Math.abs(got.timeMs * 10 - time) <= 1) {
-      return { state: 'short', ...got };
+    while (attempts < EXPOSURE_ATTEMPTS) {
+      attempts++;
+      await track.applyConstraints({ advanced: [manual as MediaTrackConstraintSet] });
+      if (!current()) return null;
+      await wait();
+      if (!current()) return null;
+      const got = readExposure(track);
+      if (got.timeMs !== null && Math.abs(got.timeMs * 10 - time) <= 1) {
+        return { state: 'short', ...got, attempts };
+      }
     }
   } catch {
     // rejected, or the confirmation failed: go back below
   }
-  return current() ? back() : null;
+  return current() ? back(attempts) : null;
 }

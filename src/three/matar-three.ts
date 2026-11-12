@@ -84,6 +84,21 @@ export interface MatarThreeUpdate {
   tracking: boolean;
   /** tracker frame ID of the shown pose, −1 before the first */
   frameId: number;
+  /**
+   * 0 when the shown frame is drawn with its own pose. Otherwise the camera
+   * was carried on from earlier frames (the frame had no pose, or its pose was
+   * taken for a spike): how long before it the last frame with its own pose
+   * was captured, ms; `Infinity` if there is none to count from. A carried
+   * camera drifts from the paper as the phone speeds up or slows down, so an
+   * app may hide content once this passes a frame or two (§7.2). With
+   * `background: 'live'` the camera is always carried on to the newest video
+   * frame: this is then how long after the last frame with its own pose that
+   * video frame is (the usual lead of the video over the poses included).
+   * With `pose: 'smoothed'` a frame counts as drawn with its own pose when
+   * the smoothed pose is within the filter's default jump gate (20 mm, 5°) of
+   * it: beyond that the filter held its output (§5.6).
+   */
+  carriedMs: number;
 }
 
 /** One texture of the ring and the frame it holds. */
@@ -136,6 +151,10 @@ export class MatarThree {
   private motionMs = 0;
   /** timestamp of the last pose event, ms */
   private lastStampMs = NaN;
+  /** motion clock of the last frame drawn with its own pose; NaN: none in this motion */
+  private lastOwnMs = NaN;
+  /** `MatarThreeUpdate.carriedMs` of the pose event on screen */
+  private carriedMs = Infinity;
   /** each pose event's time on the motion clock */
   private readonly motionOf = new WeakMap<PoseEvent, number>();
   /** intrinsics of the last pose event (another size = new orientation) */
@@ -208,13 +227,17 @@ export class MatarThree {
       this.current = next;
       this.applyPose(next);
     }
+    let carriedMs = this.carriedMs;
     if (this.liveTex) {
       this.scene.background = this.liveTex;
       // the newest video frame's timestamp, on the motion clock: as far after the
       // newest pose as its timestamp is after that pose's
       const newest = this.samples[this.samples.length - 1];
       if (newest) {
-        this.applyExtrapolated(newest.t + (this.liveFrameT ?? performance.now()) - newest.shown);
+        const target = newest.t + (this.liveFrameT ?? performance.now()) - newest.shown;
+        this.applyExtrapolated(target);
+        // the camera stands for that video frame, however old the last pose event is
+        carriedMs = Number.isNaN(this.lastOwnMs) ? Infinity : Math.max(0, target - this.lastOwnMs);
       }
     }
     const e = this.current;
@@ -224,7 +247,7 @@ export class MatarThree {
         this.tracker.video.videoWidth,
         this.tracker.video.videoHeight,
       );
-      return { tracking: false, frameId: -1 };
+      return { tracking: false, frameId: -1, carriedMs: Infinity };
     }
 
     const el = this.renderer.domElement;
@@ -251,7 +274,7 @@ export class MatarThree {
         tex.offset.set((1 - fit.rx) / 2, (1 - fit.ry) / 2);
       }
     }
-    return { tracking: e.smoothed !== null, frameId: e.frameId };
+    return { tracking: e.smoothed !== null, frameId: e.frameId, carriedMs };
   }
 
   /**
@@ -267,17 +290,25 @@ export class MatarThree {
     if (this.stale.has(e)) {
       const own = m ?? e.smoothed;
       if (own) setPose(this.camera, own);
+      this.carriedMs = e.pose ? 0 : Infinity;
       return;
     }
     const t = this.motionOf.get(e) ?? e.timestampMs; // every event went through onPose
+    let own = false;
     if (m && (this.poseKind === 'smoothed' || !this.isJump(t, m))) {
       this.addSample(t, e.timestampMs, m);
       if (this.mode !== 'live') setPose(this.camera, m);
+      // smoothed mode: the filter holds its output for a frame without a pose and for
+      // one whose pose jumped; a held output is further from the pose than the gate
+      own = e.pose !== null && (this.poseKind === 'raw' || isNear(m, e.pose.boardFromCamera));
     } else if (e.smoothed) {
       // nothing to extrapolate from (e.g. built during a loss hold): the hold pose
       if (!this.samples.length) setPose(this.camera, e.smoothed);
       else if (this.mode !== 'live') this.applyExtrapolated(t);
     }
+    if (own) this.lastOwnMs = t;
+    // NaN (no frame with its own pose in this motion) compares false: Infinity
+    this.carriedMs = own ? 0 : t - this.lastOwnMs >= 0 ? t - this.lastOwnMs : Infinity;
   }
 
   /** Remember a pose (metres) at `t` on the motion clock, of the frame stamped `shown`, for extrapolation. */
@@ -489,6 +520,7 @@ export class MatarThree {
     this.samples.length = 0;
     this.jumps = 0;
     this.checked = false;
+    this.lastOwnMs = NaN;
     if (this.pending) this.stale.add(this.pending);
     for (const s of this.ring) if (s.pose) this.stale.add(s.pose);
   }
@@ -510,6 +542,17 @@ const RAW_P = new Vector3();
 const RAW_Q = new Quaternion();
 const PRED_P = new Vector3();
 const PRED_Q = new Quaternion();
+
+/** Are two poses (`boardFromCamera`, mm) within JUMP_M and JUMP_RAD of each other? Uses RAW_P/Q and PRED_P/Q. */
+function isNear(a: Mat4, b: Mat4): boolean {
+  TMP_M.fromArray(a);
+  RAW_P.setFromMatrixPosition(TMP_M).multiplyScalar(mmToM);
+  RAW_Q.setFromRotationMatrix(TMP_M);
+  TMP_M.fromArray(b);
+  PRED_P.setFromMatrixPosition(TMP_M).multiplyScalar(mmToM);
+  PRED_Q.setFromRotationMatrix(TMP_M);
+  return near(PRED_P, PRED_Q);
+}
 
 /** Raw mode: is the pose in RAW_P, RAW_Q within JUMP_M and JUMP_RAD of `p`, `q`? */
 function near(p: Vector3, q: Quaternion): boolean {

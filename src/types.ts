@@ -393,8 +393,9 @@ export type ExposureState =
   /** set to the maximum, and the camera reports it */
   | 'short'
   /**
-   * refused, or the camera reported another time: automatic exposure asked for
-   * again (`timeMs` and `iso` are what the camera reports after that)
+   * refused, or the camera reported another time after every attempt:
+   * automatic exposure asked for again (`timeMs` and `iso` are what the
+   * camera reports after that)
    */
   | 'refused';
 
@@ -404,6 +405,8 @@ export interface CameraExposure {
   readonly timeMs: number | null;
   /** its ISO then; null if not reported */
   readonly iso: number | null;
+  /** how many times the short exposure was asked of the camera (0: it wasn't) */
+  readonly attempts: number;
 }
 
 export interface TrackerOptions {

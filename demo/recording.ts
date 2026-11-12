@@ -107,6 +107,12 @@ export interface Recording {
     /** `?edgeGamma=`; null: the detector's default */
     edgeGamma: number | null;
     inline: boolean;
+    /**
+     * `?carry=`: content was hidden once the drawn camera had been carried on
+     * longer than this without a pose of its own, ms; absent (recordings
+     * before 2026-11-13): it stayed visible for as long as the tracker held on
+     */
+    carryMs?: number;
   };
   /** `exposure`: what the browser says about it (the report's line); `exposureMs`: the time in use when saved, if reported */
   camera: { label: string; lens: string; exposure: string; exposureMs: number | null };
@@ -219,6 +225,8 @@ export function isRecording(v: unknown): v is Recording {
     Array.isArray(r.motion) &&
     Array.isArray(r.clips) &&
     isObject(r.options) &&
+    (r.options?.carryMs === undefined ||
+      (typeof r.options.carryMs === 'number' && r.options.carryMs >= 0)) &&
     isObject(r.camera) &&
     isObject(r.board) &&
     Array.isArray(r.board?.tags) &&
