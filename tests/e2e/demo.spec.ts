@@ -4,8 +4,11 @@
  * carries its index, so every pose is compared with the ground truth of the
  * frame it was computed from.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { expect, test, type Page, type Request } from '@playwright/test';
+import { isRecording } from '../../demo/recording.js';
+import { analyse, formatSummary, recordedView } from '../replay/analyse.js';
+import { poseDifference, replay } from '../replay/replay.js';
 
 interface DebugEvent {
   frameId: number;
@@ -483,4 +486,104 @@ test('?outline draws the tags’ outlines on the paper', async ({ page, baseURL 
   expect(green).toBeGreaterThan(200);
   expect(errors).toEqual([]);
   checkPrivacy(requests, new URL(baseURL!).origin);
+});
+
+test('Save recording saves the session frame by frame, and it replays to the same poses', async ({
+  page,
+  baseURL,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const requests = await startDemo(page, '');
+  await waitForEvents(page, 60);
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Save recording' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toMatch(/^matar-recording-\d{8}-\d{6}\.json$/);
+  await expect(page.getByRole('button', { name: /^Saved \d+ frames$/ })).toBeVisible();
+  const rec: unknown = JSON.parse(readFileSync(await download.path(), 'utf8'));
+  expect(isRecording(rec)).toBe(true);
+  if (!isRecording(rec)) return;
+  expect(rec.fromStart).toBe(true);
+  expect(rec.page).toMatch(/^\/\?debug/);
+  expect(rec.board.tags.length).toBe(16);
+  expect(rec.options).toMatchObject({ bg: 'frame', pose: 'raw', rollingShutter: true });
+  expect(rec.frames.length).toBeGreaterThanOrEqual(60);
+  expect(rec.cameraFrames.length).toBeGreaterThanOrEqual(60);
+  // no image and nothing but numbers per frame: a tag row is its ID, 4 corners, 2 quality figures
+  const tagged = rec.frames.filter((f) => f.tags.length >= 8);
+  expect(tagged.length).toBeGreaterThan(0.9 * rec.frames.length);
+  expect(tagged[0]!.tags[0]!.length).toBe(11); // `!`: filtered on them
+  expect(rec.frames.filter((f) => f.pose).length).toBeGreaterThan(0.9 * rec.frames.length);
+  // the motion clock's interval went through (33 ms for the 30 fps fake camera)
+  const dts = rec.frames.map((f) => f.dt).filter((d) => d !== null);
+  expect(dts.length).toBeGreaterThan(0.9 * rec.frames.length);
+  expect(Math.min(...dts)).toBeGreaterThan(10);
+  // what was drawn: every rendered frame's camera, at its own pose here
+  const recorded = recordedView(rec);
+  const shown = recorded.filter((f) => f.drawn.kind !== 'skipped');
+  expect(shown.length).toBeGreaterThan(0.5 * rec.frames.length);
+  expect(shown.filter((f) => f.drawn.kind === 'measured').length).toBeGreaterThan(
+    0.9 * shown.length,
+  );
+
+  // the same corners through the pipeline again, in Node: the same poses
+  const replayed = replay(rec);
+  let compared = 0;
+  replayed.forEach((f, i) => {
+    const r = recorded[i]!; // `!`: one per frame
+    expect(f.pose === null).toBe(r.pose === null);
+    expect(Math.abs(f.intrinsics.fx - r.k.fx)).toBeLessThan(0.05);
+    if (!f.pose || !r.pose) return;
+    const d = poseDifference(f.pose.boardFromCamera, r.pose);
+    expect(d.mm).toBeLessThan(0.05);
+    expect(d.rad).toBeLessThan(1e-4);
+    compared++;
+  });
+  expect(compared).toBeGreaterThan(0.9 * rec.frames.length);
+  expect(formatSummary(rec, analyse(rec, recorded), 'e2e')).toMatch(/pose {5}\d+\/\d+ frames/);
+  expect(errors).toEqual([]);
+  checkPrivacy(requests, new URL(baseURL!).origin);
+});
+
+test('?clip saves a camera clip to a file and the recording lists it', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(60_000);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const requests = await startDemo(page, '&clip');
+  await waitForEvents(page, 10);
+  const [clip] = await Promise.all([
+    page.waitForEvent('download', { timeout: 30_000 }),
+    page.getByRole('button', { name: 'Clip' }).click(),
+  ]);
+  expect(clip.suggestedFilename()).toMatch(/^matar-clip-\d{8}-\d{6}\.(webm|mp4)$/);
+  expect(statSync(await clip.path()).size).toBeGreaterThan(20_000);
+  // tracking went on while it recorded
+  const state = await waitForEvents(page, 100);
+  expect(state.events.slice(-10).some((e) => e.pose)).toBe(true);
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Save recording' }).click(),
+  ]);
+  const rec: unknown = JSON.parse(readFileSync(await download.path(), 'utf8'));
+  expect(isRecording(rec)).toBe(true);
+  if (!isRecording(rec)) return;
+  expect(rec.clips.length).toBe(1);
+  expect(rec.clips[0]!.file).toBe(clip.suggestedFilename()); // `!`: length 1
+  const length = rec.clips[0]!.stopAt - rec.clips[0]!.startAt;
+  expect(length).toBeGreaterThan(8000);
+  expect(length).toBeLessThan(14_000);
+  expect(errors).toEqual([]);
+  checkPrivacy(requests, new URL(baseURL!).origin);
+});
+
+test('without ?clip there is no Clip button', async ({ page }) => {
+  await startDemo(page, '');
+  await waitForEvents(page, 5);
+  await expect(page.getByRole('button', { name: 'Save recording' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Clip' })).toBeHidden();
 });

@@ -1,0 +1,234 @@
+/**
+ * The demo's session recording, format `matar-recording/1`: what the tracker
+ * saw and what was drawn, frame by frame, as plain JSON. It holds numbers and
+ * a few strings (browser, camera name, URL flags) and **no image**: the tags'
+ * corners as detected, each frame's pose and intrinsics, the camera pose every
+ * render used, the phone's turn rate. tests/replay/replay.ts runs the pose
+ * pipeline on it again.
+ *
+ * This module is the format only (no DOM): the types, the rows built from a
+ * pose event, and the way back to detections and matrices. Times are ms on
+ * the page's `performance.now()` clock; corners px (pixel centres at
+ * integers) in the analysed frame; poses `boardFromCamera` (GL camera
+ * convention, mm).
+ */
+import type {
+  Board,
+  CameraIntrinsics,
+  FocalSource,
+  Mat4,
+  PoseEvent,
+  TagDetection,
+  Vec2,
+} from '../src/types.js';
+
+export const RECORDING_FORMAT = 'matar-recording/1';
+
+/** One analysed frame (one `pose` event). */
+export interface RecordedFrame {
+  /** the tracker's frame ID */
+  id: number;
+  /** the frame's timestamp (its expected display time), ms */
+  t: number;
+  /** when its pose event arrived, ms */
+  at: number;
+  /** analysed size, px */
+  w: number;
+  h: number;
+  /** `screen.orientation.angle` when the event arrived, degrees */
+  ang: number;
+  /** the intrinsics the frame was solved with: fx, fy, cx, cy, px */
+  k: [number, number, number, number];
+  src: FocalSource;
+  /** `stats.shutter.readoutMs` */
+  ro: Vec2;
+  /** `stats.shutter.dtMs`: the interval the motion was timed over, ms; null: none */
+  dt: number | null;
+  /** `stats.shutter.speedPxS`; null: unknown */
+  sp: number | null;
+  /** worker time, ms */
+  ms: number;
+  /** per tag: id, the 4 corners (x0, y0 … x3, y3), hammingBits, margin */
+  tags: number[][];
+  /** the frame's own pose; null: none */
+  pose: {
+    /** rows 0–2 of the four columns of `boardFromCamera` (column-major; translation last, mm) */
+    m: number[];
+    rms: number;
+    used: number[];
+    rej: number[];
+  } | null;
+  /** the smoothed pose exists (tracking, or held after a loss): 1, else 0 */
+  sm: 0 | 1;
+}
+
+/**
+ * One render whose camera differed from the one before: time (ms), the frame
+ * ID on screen (−1: none), content visible (1/0), the three.js camera's
+ * position (mm) and quaternion (x, y, z, w).
+ */
+export type RecordedRender = number[];
+
+/**
+ * One motion-sensor sample: time (ms), `rotationRate` alpha, beta, gamma
+ * (about the device's z, x, y axes, °/s), `accelerationIncludingGravity`
+ * x, y, z (m/s²; 0 where the sensor gave none).
+ */
+export type RecordedMotion = number[];
+
+/** A camera clip recorded during the session (demo `?clip`). */
+export interface RecordedClip {
+  file: string;
+  mime: string;
+  /** MediaRecorder start and stop, ms */
+  startAt: number;
+  stopAt: number;
+}
+
+export interface Recording {
+  format: typeof RECORDING_FORMAT;
+  /** wall clock when saved, ISO 8601 */
+  saved: string;
+  /** `performance.now()` when saved, ms */
+  savedAt: number;
+  /** page path and query (which build, which flags) */
+  page: string;
+  device: string;
+  screen: string;
+  board: Board;
+  options: {
+    bg: string;
+    pose: 'raw' | 'smoothed';
+    rollingShutter: boolean;
+    /** `?fov=`, degrees; null: the library's prior */
+    fovDeg: number | null;
+    /** `?exposure=`, ms; null: not asked */
+    exposureMs: number | null;
+    /** `?edgeGamma=`; null: the detector's default */
+    edgeGamma: number | null;
+    inline: boolean;
+  };
+  /** `exposure`: what the browser says about it (the report's line); `exposureMs`: the time in use when saved, if reported */
+  camera: { label: string; lens: string; exposure: string; exposureMs: number | null };
+  /** where the focal length came from (the report's `focal` note) */
+  calibration: string;
+  /** camera, focal-length and exposure changes since Start (the report's `history`) */
+  history: string;
+  /** nothing was dropped: the frames start at Start (else the oldest fell out of the window) */
+  fromStart: boolean;
+  /** the motion sensor: 'on', or why there are no samples */
+  motionSensor: string;
+  frames: RecordedFrame[];
+  renders: RecordedRender[];
+  /** the display time of every camera frame, analysed or not, ms */
+  cameraFrames: number[];
+  motion: RecordedMotion[];
+  clips: RecordedClip[];
+}
+
+/** `v` to `digits` decimals (JSON stays short). */
+export function round(v: number, digits: number): number {
+  const s = 10 ** digits;
+  return Math.round(v * s) / s;
+}
+
+/** The row of a pose event that arrived at `at` (ms) with the screen at `angleDeg`. */
+export function frameRow(e: PoseEvent, at: number, angleDeg: number): RecordedFrame {
+  const k = e.intrinsics;
+  const sh = e.stats.shutter;
+  const m = e.pose?.boardFromCamera;
+  return {
+    id: e.frameId,
+    t: round(e.timestampMs, 2),
+    at: round(at, 2),
+    w: k.width,
+    h: k.height,
+    ang: angleDeg,
+    k: [round(k.fx, 3), round(k.fy, 3), round(k.cx, 3), round(k.cy, 3)],
+    src: e.stats.focal.source,
+    ro: [round(sh.readoutMs[0], 3), round(sh.readoutMs[1], 3)],
+    dt: sh.dtMs === null ? null : round(sh.dtMs, 3),
+    sp: sh.speedPxS === null ? null : round(sh.speedPxS, 1),
+    ms: round(e.stats.workerMs, 1),
+    tags: e.detections.map((d) => [
+      d.id,
+      ...d.corners.flatMap((c) => [round(c[0], 3), round(c[1], 3)]),
+      d.hammingBits,
+      round(d.margin, 1),
+    ]),
+    pose:
+      e.pose && m
+        ? {
+            // `!`: Mat4 has 16 entries
+            m: [0, 1, 2, 4, 5, 6, 8, 9, 10]
+              .map((i) => round(m[i]!, 7))
+              .concat(
+                [12, 13, 14].map((i) => round(m[i]!, 3)), // `!`: as above
+              ),
+            rms: round(e.pose.rmsErrPx, 3),
+            used: e.pose.usedTagIds,
+            rej: e.pose.rejectedTagIds,
+          }
+        : null,
+    sm: e.smoothed ? 1 : 0,
+  };
+}
+
+/** A recorded frame's detections. */
+export function detectionsOf(f: RecordedFrame): TagDetection[] {
+  return f.tags.map((r) => ({
+    id: r[0]!, // `!` here and below: a tag row has 11 numbers
+    corners: [
+      [r[1]!, r[2]!],
+      [r[3]!, r[4]!],
+      [r[5]!, r[6]!],
+      [r[7]!, r[8]!],
+    ],
+    hammingBits: r[9]!,
+    margin: r[10]!,
+  }));
+}
+
+/** A recorded frame's intrinsics. */
+export function intrinsicsOf(f: RecordedFrame): CameraIntrinsics {
+  return { width: f.w, height: f.h, fx: f.k[0], fy: f.k[1], cx: f.k[2], cy: f.k[3] };
+}
+
+/** `boardFromCamera` (column-major) from a recorded pose's 12 numbers. */
+export function mat4Of(m: readonly number[]): Mat4 {
+  // `!`: 12 numbers
+  // prettier-ignore
+  return new Float64Array([
+    m[0]!, m[1]!, m[2]!, 0,
+    m[3]!, m[4]!, m[5]!, 0,
+    m[6]!, m[7]!, m[8]!, 0,
+    m[9]!, m[10]!, m[11]!, 1,
+  ]);
+}
+
+/** Is `v` a recording this code reads? (the format tag and every part the replay and its analysis read) */
+export function isRecording(v: unknown): v is Recording {
+  const r = v as Partial<Recording> | null;
+  const isObject = (o: unknown): boolean => typeof o === 'object' && o !== null;
+  return (
+    !!r &&
+    r.format === RECORDING_FORMAT &&
+    Array.isArray(r.frames) &&
+    Array.isArray(r.renders) &&
+    Array.isArray(r.cameraFrames) &&
+    Array.isArray(r.motion) &&
+    Array.isArray(r.clips) &&
+    isObject(r.options) &&
+    isObject(r.camera) &&
+    isObject(r.board) &&
+    Array.isArray(r.board?.tags) &&
+    r.frames.every(
+      (f: Partial<RecordedFrame> | null) =>
+        !!f &&
+        Array.isArray(f.tags) &&
+        Array.isArray(f.k) &&
+        Array.isArray(f.ro) &&
+        (f.pose === null || (isObject(f.pose) && Array.isArray(f.pose?.m))),
+    )
+  );
+}

@@ -114,6 +114,19 @@ paper and the video lagged behind the camera.
   followed too. Accepting still needs 3 viewing directions 10° apart, which needs
   the phone moved round the board; held at one angle, a phone stayed on its prior
   20 % short (err 3.4 px against 0.64 px with the right focal length).
+- `MatarThree` (`pose: 'raw'`, and the `'live'` extrapolation) timed motion on the
+  frames' timestamps, which are display times: a 60 Hz screen shows frames captured
+  33.3 ms apart 16.7, 33.3 or 50 ms apart. A velocity over a 16.7 ms interval is twice
+  too fast, and carried over a following 50 ms it lands three steps on. Above about
+  300 mm/s or 75 °/s the next, correct, pose was then more than 20 mm or 5° from that
+  prediction, was taken for a spike and replaced by it for a frame. Motion is now
+  timed on the capture intervals (`stats.shutter.dtMs`; ARCHITECTURE.md §7.2,
+  Timing). In a simulated 12 s pan with such display times, 5, 15 and 20 of 360 poses
+  were replaced at peak turn rates of 84, 126 and 188 °/s, each drawing the demo
+  cube's top 100–235 px off for that frame; now 0, 0 and 2, and the cube's top stays
+  within 2.5, 3.7 and 5.5 px. Found with the session recorder below, in the demo run
+  in Chromium (11 frames drawn 20–27 mm off their own pose). Where frames carry no
+  capture clock (the canvas path) nothing changes. Not measured on a phone.
 
 ### Added
 
@@ -188,6 +201,36 @@ paper and the video lagged behind the camera.
   Not measured on a phone yet.
 - Demo: `?rs=0` sets `rollingShutter: false` to compare, and the report has a
   `readout` line with the readout in use.
+- `stats.shutter.dtMs` and `stats.shutter.speedPxS`: the interval each frame's motion
+  was timed over (the capture clock's where frames carry one; null for the first frame)
+  and how fast the tags' corners moved in the image over it. New required fields of
+  `TrackerStats`, so code that builds stats objects needs them. The worker's `result`
+  carries them as `motionDtMs` and `speedPxS`.
+- Demo: **Save recording** saves the last 60 s as a JSON file on the device (format
+  `matar-recording/1`, about 3.5 MB for 60 s with 16 tags): every frame's detected
+  corners, pose, intrinsics and shutter stats, the camera every render drew with, the
+  display time of every camera frame, and the phone's motion sensor (turn rate; where
+  the browser wants a permission for it, as iOS does, the demo asks at Start). No image, and nothing is uploaded. `?clip` adds a **Clip**
+  button that saves 10 s of the camera picture as a video file, only when tapped.
+- Replay (`tests/replay/`, `pnpm replay <recording.json>`; ARCHITECTURE.md §9.3): a
+  recording's corners go through the shutter correction, pose, focal calibration,
+  pose filter and `MatarThree` again, in Node, with `--rs on|off`, `--pose
+raw|smoothed` or `--lost-after <ms>` to compare. The summary says how many frames
+  had a pose and how each was drawn by turn rate, and for every run of frames without
+  a pose whether the tags were in view (blur) or the sheet had left the picture, from
+  the motion sensor. Recordings put in `tests/recordings/` are replayed by `pnpm test`.
+  `pnpm clip <clip>` (needs `ffmpeg`) turns a saved clip into a recording by running
+  the real detector on every frame.
+- A simulated pan (`tests/synthetic/pan.test.ts`): the phone turning where it stands,
+  55° from straight down at 520 mm. While the tags are found, every frame has a pose
+  and the cube's top stays within 2.5 px at 84 °/s. The detector finds all 16 tags
+  through 12 px of sideways blur and 14, 10, 4 and 1 of 16 at 14, 16, 18 and 22 px,
+  so half are lost at about 207 °/s with a 4 ms exposure, 52 °/s with 16 ms and
+  25 °/s with 33 ms. Frames blurred past it are drawn with the last poses carried on
+  for up to 300 ms, and there the cube's top is a median 114 px off (up to 298 px)
+  before the content hides: this matches a pan reported on a phone ("the cube can't
+  keep up, as if stuck to the edge of the screen"), but which of the two a phone
+  shows is not measured yet.
 
 ## [0.1.0] - 2026-10-20
 

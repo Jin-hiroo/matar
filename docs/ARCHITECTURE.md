@@ -688,7 +688,11 @@ normative types are `MainToWorker`, `WorkerToMain` and `WorkerOptions` in
 - worker → main: `ready`; `result` (frameId, timestampMs, analysed size,
   detections as detected, the raw pose, **the intrinsics and `focalSource` the
   frame was solved with**, `readoutMs` (the rolling-shutter readout in use,
-  §5.7; absent means [0, 0]), timings, the gray buffer back for reuse, and
+  §5.7; absent means [0, 0]), `motionDtMs` (the interval to the frame before
+  that its motion was timed over, §5.7 step 5; null for the first frame or a
+  clock that didn't advance) and `speedPxS` (the estimator's image speed
+  after this frame), which the tracker reports as `stats.shutter.dtMs` and
+  `.speedPxS`, timings, the gray buffer back for reuse, and
   with `debug` the test video's `debugFrameIndex`); `intrinsics` (a new estimate); `error`
   (code, message); `fallback` (the frame was opaque and can't be copied:
   the tracker switches to the canvas path). Every `frame` gets exactly one
@@ -753,8 +757,8 @@ coordinates sits on the paper. `ar.update()`:
 2. sets `scene.background` to that frame's texture with the cover crop (§7.3);
 3. copies the frame's own `pose.boardFromCamera` (option `pose: 'raw'`, the
    default; for a frame without one that is still tracking, the last two raw
-   poses extrapolated to its timestamp as in `live` below, or the smoothed
-   pose before any raw one) or the smoothed pose (`pose: 'smoothed'`),
+   poses carried on to its capture time (§7.2, Timing) as in `live` below, or
+   the smoothed pose before any raw one) or the smoothed pose (`pose: 'smoothed'`),
    translation × `mmToM`, into
    `camera.matrix` and `decompose`s it into `position`/`quaternion`/`scale`
    (three recomputes `matrixWorld` from these on every render, so setting
@@ -822,11 +826,36 @@ their own pose but add nothing to the velocity. `setBoard()`
 isn't visible to `MatarThree`: if the new board puts the camera elsewhere, its
 first two poses are taken for spikes and the third restarts the motion.
 
+**Timing.** Velocities, the 100 ms and 250 ms limits and the 3-interval reach
+are measured on a motion clock: the sum of the pose events' capture intervals
+(`stats.shutter.dtMs`, the interval the worker timed the frame's motion over,
+§5.7 step 5), not the frames' timestamps. A timestamp is the frame's expected
+display time. The camera and the screen aren't in step, so a 60 Hz screen puts
+frames captured 33.3 ms apart 16.7, 33.3 or 50 ms apart (in one run of the
+demo in Chromium with the 30 fps fake camera, 38 of 337 intervals were 16.7 ms
+and 37 were 50 ms).
+A velocity over a 16.7 ms timestamp interval is twice too fast, and carried
+over a following 50 ms interval it lands three capture steps on instead of one.
+Above about 10 mm or 2.5° per frame (300 mm/s, 75 °/s) that prediction was
+more than 20 mm or 5° from the next, correct, pose, which was then taken for a
+spike and replaced by the prediction. In a simulated pan with those display
+intervals (tests/replay), 5, 15 and 20 of 360 poses were replaced at peak turn
+rates of 84, 126 and 188 °/s, each drawing the cube's top 100–235 px off for
+that frame; on the motion clock 0, 0 and 2 are, and the cube's top stays
+within 2.5, 3.7 and 5.5 px. An event without an interval (the first frame, a
+tracker that reports none) advances the clock by its timestamp's step, and a
+step that isn't forward (a clock running backwards) ends the motion like a
+tracker restart: nothing is carried on across it. Where the frames carry no capture
+clock (the canvas path, §6.2), `dtMs` is itself the timestamps' interval and
+nothing changes. Not measured on a phone.
+
 **`background: 'live'`** trades exact registration for latency: a
 `VideoTexture` of the tracker's `<video>` shows the newest camera frame (no
 worker delay), and `update()` extrapolates the newest pose at constant
-velocity (position linearly, rotation as `q₁ · (q₀⁻¹ q₁)^k`) to that frame's
-`expectedDisplayTime`, at most 100 ms and 3 pose intervals ahead; no
+velocity (position linearly, rotation as `q₁ · (q₀⁻¹ q₁)^k`; the velocity
+over the capture interval, see Timing) to that frame's
+`expectedDisplayTime`: as far past the newest pose as that time is past the
+pose's own timestamp, at most 100 ms and 3 pose intervals ahead; no
 extrapolation across a gap > 250 ms. Content can swim slightly during sudden
 moves. On the first Android device test (DEVICE-TESTS.md, 2026-10-21) `synced`
 felt better: its background was ≈ 36 ms old at render, but `live` content
@@ -1088,9 +1117,71 @@ note it in the commit, and update SPEC.md §4 if the shape changes.
 | Synthetic | `tests/synthetic/*.test.ts`                  | detector and pose accuracy over seeded random poses (tolerances in TASKS.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Bench     | `tests/bench/*.bench.ts` (`vitest bench`)    | per-stage timing on 1280 × 720 synthetic frames                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | e2e       | `tests/e2e/*.spec.ts` (Playwright, Chromium) | demo page with a fake camera: Chromium's `--use-fake-device-for-media-stream --use-file-for-fake-video-capture=<y4m>` fed by a Y4M rendered from `renderBoard` (`scripts/make-fake-video.ts`, output in `tests/out/`, gitignored). Each frame carries its index as 16 black/white 8 × 8 px blocks along the top-left edge (bit 15 first, white = 1); with `debug` the worker reads it into `debugFrameIndex`, so poses are compared with the right frame's ground truth. Asserts pose events near ground truth and **no network requests** beyond the page's own origin, and no request bodies at all |
+| Replay    | `tests/replay/*.ts`, `tests/recordings/`     | session recordings (§9.3): simulated sessions recorded, saved and replayed; every recording from a phone in `tests/recordings/` replayed                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Device    | `docs/DEVICE-TESTS.md`                       | maintainer, real phones                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 All randomness is seeded; tests print the seed on failure.
+
+### 9.3 Session recordings and replay (`demo/recording.ts`, `tests/replay/`)
+
+A phone's motion can't be rendered, so the demo records it. None of this is
+in the published package.
+
+- **Recording** (format `matar-recording/1`, `demo/recording.ts`). The demo
+  keeps the last 60 s and **Save recording** writes them as a JSON file on the
+  device (a download; nothing is sent). Per analysed frame: frame ID,
+  timestamp, arrival time, analysed size, screen angle, the intrinsics and
+  focal source it was solved with, `stats.shutter` (readout, `dtMs`,
+  `speedPxS`), worker time, every detection (id, 4 corners to 0.001 px,
+  hamming bits, margin), the pose (`boardFromCamera`, RMS, used and rejected
+  tags) and whether a smoothed pose existed. Per render whose camera changed:
+  time, the frame on screen, content visible or not, the three.js camera's
+  position and quaternion. Also every camera frame's display time, the motion
+  sensor (`devicemotion` rotation rate and acceleration including gravity, at
+  most about 100 a second; where the browser wants a permission for it, as
+  iOS does, the demo asks in the Start tap), the
+  board, the URL flags, the user-agent string, the camera's label and the
+  report's calibration and history lines. **No image.**
+- **Replay** (`tests/replay/replay.ts`; `pnpm replay <file>` with
+  `--rs on|off`, `--pose raw|smoothed`, `--lost-after <ms>`). The recorded detections go
+  through `FrameProcessor` again (a detector stage that hands them back; the
+  motion clock rebuilt from the recorded `dt`), then the pose filter and a
+  `MatarThree` without a background, which gives the camera each frame would
+  be drawn with: its own pose (`measured`), a carried-on one (`predicted`),
+  the smoothed one, or none (`hidden`). Frames the session never had on
+  screen (two results between two renders: only the newer is shown) are
+  passed over in the replay too (`skipped`), so the velocity the next
+  frames are checked against is the phone's. The drawing is always the
+  `frame` background's; a session recorded in `live` mode is replayed as
+  `frame` would have drawn it. So a change to the shutter correction,
+  the pose, the focal calibration, the filter or `MatarThree` can be tried on
+  a real motion. The detector isn't run. A replay starts without the phone's
+  readout and focal-estimator state: a recording that begins at Start
+  (`fromStart`) replays to the recorded poses (simulated: within 0.05 mm and
+  1e-4 rad, every frame drawn the same way; the demo in Chromium: within
+  0.05 mm); a later one differs until the readout is measured again.
+- **Analysis** (`tests/replay/analyse.ts`). Frames with a pose, how each was
+  drawn, by turn-rate band; every run of frames without a pose with the
+  turn rate, the blur that makes at the recorded exposure, tags found, and
+  the tags that ought to have been in view (the last pose carried through
+  the motion sensor's rotations), which tells blur ("not found though in
+  view") from the sheet leaving the picture; and how far the cube's top was
+  drawn from there on carried-on frames. The sensor's axes are not assumed
+  to match the camera's: its turn rate is compared with the one between
+  frames that have poses (correlation, gain, lag), and that match is printed.
+- **Simulated sessions** (`tests/replay/synthetic.ts`, `session.ts`): a camera
+  path with a rolling shutter through the same pipeline into the demo's own
+  `Recorder`, stamped on 60 Hz refreshes about 70 ± 5 ms after capture, with
+  the motion sensor that path would give. `tests/synthetic/pan.test.ts` uses
+  them for a pan (the phone turning where it stands).
+- **Clips** (`?clip`; `pnpm clip <clip>`, optionally `--recording <file>`;
+  `scripts/clip-to-recording.ts`). The demo's **Clip** button saves 10 s of
+  the camera as a video file with `MediaRecorder`, only when tapped; the
+  script decodes it with `ffmpeg` (a tool for this script, not a dependency),
+  runs the real detector and the pipeline on every frame and writes a
+  recording. This is the only way to try a detector change on a phone's
+  picture. The clip has been through the phone's video encoder, so it is
+  softer than what the tracker saw.
 
 ## 10. Packaging and size
 

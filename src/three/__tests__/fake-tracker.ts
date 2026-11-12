@@ -26,7 +26,7 @@ const STATS: TrackerStats = {
     exposure: { state: 'off', timeMs: null, iso: null },
   },
   focal: { fx: 0, source: 'provided', stdDevPct: null },
-  shutter: { readoutMs: [0, 0] },
+  shutter: { readoutMs: [0, 0], dtMs: null, speedPxS: null },
   worker: 'inline',
   frame: { path: 'gray', format: null, codedWidth: 0, codedHeight: 0, rotationDeg: 0 },
 };
@@ -69,13 +69,17 @@ export class FakeTracker extends EventTarget implements Tracker {
     this.dispatchEvent(e);
   }
 
-  /** a pose event; `raw` becomes `pose.boardFromCamera` (null: the frame had no pose) */
+  /**
+   * a pose event; `raw` becomes `pose.boardFromCamera` (null: the frame had no
+   * pose), `dtMs` its `stats.shutter.dtMs` (the capture interval; null: none given)
+   */
   pose(
     frameId: number,
     smoothed: Mat4 | null,
     intrinsics: CameraIntrinsics,
     raw: Mat4 | null = null,
     timestampMs = frameId * (1000 / 30),
+    dtMs: number | null = null,
   ): void {
     this.intrinsics = intrinsics;
     const e: PoseEvent = Object.assign(new Event('pose'), {
@@ -87,7 +91,7 @@ export class FakeTracker extends EventTarget implements Tracker {
       smoothed,
       detections: [],
       intrinsics,
-      stats: STATS,
+      stats: dtMs === null ? STATS : { ...STATS, shutter: { ...STATS.shutter, dtMs } },
       debugFrameIndex: null,
       thumbnail: null,
     });

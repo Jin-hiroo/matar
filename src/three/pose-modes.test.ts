@@ -246,6 +246,74 @@ describe('raw pose spikes', () => {
   });
 });
 
+describe('motion is timed on the capture intervals, not on the timestamps', () => {
+  // a camera frame every 33.3 ms, moving 12 mm each; the screen shows some 16.7 and then 50 ms apart
+  const STEP_MS = 1000 / 30;
+  const stamps = [0, 33.3, 66.7, 83.4, 133.4, 166.7, 183.4, 233.4];
+
+  it('synced: a steady motion on uneven timestamps is no spike', () => {
+    const { tracker, camera, ar } = setup({});
+    stamps.forEach((t, i) => {
+      tracker.grab(i + 1, null);
+      tracker.pose(i + 1, pose(12 * i), K, pose(12 * i), t, i ? STEP_MS : null);
+      ar.update();
+      expect(camera.position.x * 1000).toBeCloseTo(12 * i, 6);
+    });
+  });
+
+  it('timed on the timestamps (a tracker that gives no interval) the same poses are taken for spikes', () => {
+    const { tracker, camera, ar } = setup({});
+    const drawn: number[] = [];
+    stamps.forEach((t, i) => {
+      tracker.grab(i + 1, null);
+      tracker.pose(i + 1, pose(12 * i), K, pose(12 * i), t);
+      ar.update();
+      drawn.push(camera.position.x * 1000);
+    });
+    // 12 mm in 16.7 ms carried over the next 50 ms: 36 mm on, 24 mm past the pose
+    expect(drawn[3]).toBeCloseTo(36, 6);
+    expect(drawn[4]).toBeCloseTo(72, 0);
+  });
+
+  it('synced: a frame without a pose is carried one capture interval on, whatever its timestamp', () => {
+    const { tracker, camera, ar } = setup({});
+    for (const [id, t, raw] of [
+      [1, 0, pose(0)],
+      [2, 16.7, pose(12)],
+      [3, 66.7, null],
+    ] as const) {
+      tracker.grab(id, null);
+      tracker.pose(id, pose(0), K, raw, t, id > 1 ? STEP_MS : null);
+      ar.update();
+    }
+    expect(camera.position.x * 1000).toBeCloseTo(24, 6);
+  });
+
+  it('a timestamp that runs backwards ends the motion: a frame without a pose is not carried on', () => {
+    const { tracker, camera, ar } = setup({});
+    for (const [id, t, raw] of [
+      [1, 100, pose(0)],
+      [2, 133, pose(12)],
+      [3, 120, null],
+    ] as const) {
+      tracker.grab(id, null);
+      tracker.pose(id, pose(12), K, raw, t);
+      ar.update();
+    }
+    expect(camera.position.x * 1000).toBeCloseTo(12, 6);
+  });
+
+  it('live: the velocity is over the capture interval, the reach ahead over the timestamps', () => {
+    const { video, tracker, camera, ar } = setup({ background: 'live' });
+    tracker.pose(1, pose(0), K, pose(0), 0);
+    ar.update();
+    tracker.pose(2, pose(12), K, pose(12), 16.7, STEP_MS);
+    video.present(50); // 33.3 ms after the newest pose's timestamp: one more step
+    ar.update();
+    expect(camera.position.x * 1000).toBeCloseTo(24, 1);
+  });
+});
+
 describe("background: 'live'", () => {
   it('shows the video texture and extrapolates the newest pose to the newest frame', () => {
     const { video, tracker, camera, scene, ar } = setup({ background: 'live' });

@@ -17,13 +17,17 @@
  * `?outline` (each tag's outline drawn on the paper with the pose, like the
  * cube: it stays on the printed squares unless the picture and the pose
  * disagree), `?rs=0` (`rollingShutter: false`: poses from the corners as
- * detected, to compare), `?fresh` (forget the saved calibration). The focal length the tracker
+ * detected, to compare), `?clip` (a **Clip** button that saves 10 s of the
+ * camera picture as a video file), `?fresh` (forget the saved calibration). The focal length the tracker
  * measures is saved in `localStorage` with the camera's label; the next
  * Start opens that camera and begins from it (`TrackerOptions.intrinsics`),
  * unless `?fov=` or `?fresh` is given. After
  * Start, **Mode** switches between `frame`
- * and `live` without a reload, and **Copy report** copies the last 5 s of
- * timings (demo/report.ts).
+ * and `live` without a reload, **Copy report** copies the last 5 s of
+ * timings (demo/report.ts), and **Save recording** saves the last 60 s frame
+ * by frame as a JSON file (demo/record.ts: tag corners, poses, the phone's
+ * turn rate; no image), for tests/replay. Start asks for the motion sensor
+ * where the browser wants a permission for it (iOS).
  */
 import {
   AxesHelper,
@@ -54,6 +58,14 @@ import type {
   TrackerErrorEvent,
 } from '../src/types.js';
 import { DEMO_ORIGIN_MM, DEMO_PAGE_MM, demoBoard } from './board.js';
+import {
+  clipType,
+  fileStamp,
+  recordClip,
+  Recorder,
+  saveBlob,
+  type RecordingContext,
+} from './record.js';
 import { Report, type ReportContext } from './report.js';
 
 const params = new URLSearchParams(location.search);
@@ -77,6 +89,10 @@ const rollingShutter = params.get('rs') !== '0';
 const centreOffset = parseCentre(params.get('centre'));
 /** `?outline`: draw the tags' outlines on the paper */
 const outline = params.has('outline');
+/** `?clip`: offer the Clip button (a camera clip saved to a file) */
+const clipFlag = params.has('clip');
+/** how long a clip is, ms */
+const CLIP_MS = 10_000;
 /** what became of it (the newest pose event's `stats.camera.exposure`), for the report */
 let exposureStats: CameraExposure | null = null;
 
@@ -109,6 +125,9 @@ const hud = document.getElementById('hud') as HTMLPreElement;
 const thumb = document.getElementById('thumb') as HTMLCanvasElement;
 const modeButton = document.getElementById('mode') as HTMLButtonElement;
 const copyButton = document.getElementById('copy') as HTMLButtonElement;
+const saveButton = document.getElementById('save') as HTMLButtonElement;
+const clipButton = document.getElementById('clip') as HTMLButtonElement;
+const recorder = new Recorder(board);
 const reportBox = document.getElementById('report') as HTMLTextAreaElement;
 
 /** What the e2e test reads (debug only). */
@@ -152,6 +171,7 @@ function printBoard(): void {
 }
 
 async function start(): Promise<void> {
+  recorder.askMotion(); // first: iOS asks for the motion sensor only inside the tap
   // the saved camera's deviceId now; labels are listed before getUserMedia only
   // while camera permission is granted, which a one-time grant isn't on the
   // next load: then ask for it with a brief open of the back camera and look again
@@ -269,13 +289,15 @@ async function start(): Promise<void> {
   const onCameraFrame = (now: number, meta: VideoFrameCallbackMetadata): void => {
     cameraT = meta.expectedDisplayTime || now;
     report.addCameraFrame(cameraT);
+    recorder.addCameraFrame(cameraT);
     video.requestVideoFrameCallback(onCameraFrame);
   };
   if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(onCameraFrame);
 
   document.getElementById('print')!.style.display = 'none'; // `!`: in index.html
   document.getElementById('start')!.style.display = 'none';
-  modeButton.style.display = copyButton.style.display = '';
+  modeButton.style.display = copyButton.style.display = saveButton.style.display = '';
+  if (clipFlag) clipButton.style.display = '';
   modeButton.textContent = `Mode: ${bg}`;
   modeButton.addEventListener('click', () => {
     bg = bg === 'live' ? 'frame' : 'live';
@@ -301,6 +323,40 @@ async function start(): Promise<void> {
     );
   });
   reportBox.addEventListener('blur', () => (reportBox.style.display = 'none'));
+  saveButton.addEventListener('click', () => {
+    const rec = recorder.build(recordingContext(video, last), performance.now());
+    saveBlob(
+      `matar-recording-${fileStamp()}.json`,
+      new Blob([JSON.stringify(rec)], { type: 'application/json' }),
+    );
+    flash(saveButton, `Saved ${rec.frames.length} frames`, 'Save recording');
+  });
+  let clipping = false;
+  clipButton.addEventListener('click', () => {
+    const stream = video.srcObject as MediaStream | null;
+    if (clipping || !stream) return;
+    if (!clipType()) return flash(clipButton, 'No recorder here', 'Clip');
+    clipping = true;
+    const until = performance.now() + CLIP_MS;
+    const countdown = setInterval(() => {
+      clipButton.textContent = `Clip ${Math.max(0, (until - performance.now()) / 1000).toFixed(0)} s`;
+    }, 250);
+    recordClip(stream, CLIP_MS)
+      .then(
+        ({ blob, mime, startAt, stopAt }) => {
+          const file = `matar-clip-${fileStamp()}.${mime.startsWith('video/mp4') ? 'mp4' : 'webm'}`;
+          recorder.addClip({ file, mime, startAt, stopAt });
+          saveBlob(file, blob);
+          return 'Clip saved';
+        },
+        () => 'Clip failed',
+      )
+      .then((label) => {
+        clearInterval(countdown);
+        clipping = false;
+        flash(clipButton, label, 'Clip');
+      });
+  });
 
   let trackId: string | null = null;
   let focalKey = '';
@@ -328,6 +384,7 @@ async function start(): Promise<void> {
       );
     }
     report.addPose(e, performance.now());
+    recorder.addPose(e, performance.now(), window.screen.orientation?.angle ?? 0);
     const m = e.pose?.boardFromCamera;
     if (
       firstUsableMs === null &&
@@ -385,6 +442,7 @@ async function start(): Promise<void> {
     poseAgeMs = poseT === undefined ? null : t0 - poseT;
     bgAgeMs = bg === 'live' ? (cameraT === null ? null : t0 - cameraT) : poseAgeMs;
     report.addRender({ at: now, renderMs: now - t0, bgAgeMs, poseAgeMs });
+    recorder.addRender(now, u.frameId, u.tracking, camera);
     // the HUD is text layout: refresh it 5× a second, not every frame
     if (last && now - hudAt > 200) {
       hudAt = now;
@@ -522,6 +580,33 @@ function reportContext(video: HTMLVideoElement): ReportContext {
     device: navigator.userAgent,
     screen: `${s.width}×${s.height} css px, dpr ${window.devicePixelRatio}, ${s.orientation?.type ?? '?'}`,
     ...exposureInfo(video),
+  };
+}
+
+/** What a saved recording says about the session (demo/recording.ts). */
+function recordingContext(video: HTMLVideoElement, last: PoseEvent | null): RecordingContext {
+  const ctx = reportContext(video);
+  return {
+    page: location.pathname + location.search,
+    device: ctx.device,
+    screen: ctx.screen,
+    options: {
+      bg,
+      pose: poseKind,
+      rollingShutter,
+      fovDeg: fovDeg > 10 && fovDeg < 170 ? fovDeg : null,
+      exposureMs: exposureReqMs > 0 ? exposureReqMs : null,
+      edgeGamma: edgeGamma > 0 ? edgeGamma : null,
+      inline,
+    },
+    camera: {
+      label: last?.stats.camera.label ?? '',
+      lens: last?.stats.camera.lens ?? 'unknown',
+      exposure: ctx.exposure,
+      exposureMs: ctx.exposureMs,
+    },
+    calibration: ctx.calibration,
+    history: ctx.history,
   };
 }
 

@@ -12,7 +12,13 @@
  *   is a one-frame spike (a frame where blur left 1–3 badly placed tags) and
  *   is treated like a frame without a pose, unless 3 come in a row: then the
  *   motion restarts there (the filter's jump gate, §5.6). `pose: 'smoothed'` uses the One Euro output
- *   throughout. `boardFromCamera` (GL, mm, column-major) becomes
+ *   throughout. Velocities are taken over the frames' **capture intervals**
+ *   (`stats.shutter.dtMs`), not their timestamps: a timestamp is the frame's
+ *   expected display time, which a 60 Hz screen puts 16.7, 33.3 or 50 ms
+ *   after the one before for frames captured 33.3 ms apart, so a velocity
+ *   over timestamps is up to twice too fast and carried on up to three times
+ *   too far (correct poses were taken for spikes above about 300 mm/s or
+ *   75 °/s). Only a tracker that gives no interval is timed on timestamps. `boardFromCamera` (GL, mm, column-major) becomes
  *   `camera.matrix` with the translation × `mmToM`, then `decompose`d (§7.1).
  *   The board is the world, in metres.
  * - Projection: `makePerspective` with the §2.6 frustum of the cover-crop
@@ -100,9 +106,12 @@ const JUMP_M = 20 * mmToM;
 const JUMP_RAD = (5 * Math.PI) / 180;
 const JUMP_FRAMES = 3;
 
-/** A pose in metres with its frame timestamp (live-mode extrapolation). */
+/** A pose in metres at its time on the motion clock, with its frame timestamp (live mode extrapolates to a timestamp). */
 interface Sample {
+  /** motion clock (`motionOf`), ms */
   t: number;
+  /** the frame's timestamp, ms */
+  shown: number;
   p: Vector3;
   q: Quaternion;
 }
@@ -123,6 +132,12 @@ export class MatarThree {
   private readonly samples: Sample[] = [];
   /** frame ID of the last pose event (a smaller one = tracker restart) */
   private lastFrameId = -1;
+  /** the motion clock: the pose events' capture intervals summed, ms */
+  private motionMs = 0;
+  /** timestamp of the last pose event, ms */
+  private lastStampMs = NaN;
+  /** each pose event's time on the motion clock */
+  private readonly motionOf = new WeakMap<PoseEvent, number>();
   /** intrinsics of the last pose event (another size = new orientation) */
   private lastK: CameraIntrinsics | null = null;
   /** raw mode: consecutive raw poses taken for spikes */
@@ -195,7 +210,12 @@ export class MatarThree {
     }
     if (this.liveTex) {
       this.scene.background = this.liveTex;
-      if (this.samples.length) this.applyExtrapolated(this.liveFrameT ?? performance.now());
+      // the newest video frame's timestamp, on the motion clock: as far after the
+      // newest pose as its timestamp is after that pose's
+      const newest = this.samples[this.samples.length - 1];
+      if (newest) {
+        this.applyExtrapolated(newest.t + (this.liveFrameT ?? performance.now()) - newest.shown);
+      }
     }
     const e = this.current;
     if (!e) {
@@ -249,21 +269,23 @@ export class MatarThree {
       if (own) setPose(this.camera, own);
       return;
     }
-    if (m && (this.poseKind === 'smoothed' || !this.isJump(e.timestampMs, m))) {
-      this.addSample(e.timestampMs, m);
+    const t = this.motionOf.get(e) ?? e.timestampMs; // every event went through onPose
+    if (m && (this.poseKind === 'smoothed' || !this.isJump(t, m))) {
+      this.addSample(t, e.timestampMs, m);
       if (this.mode !== 'live') setPose(this.camera, m);
     } else if (e.smoothed) {
       // nothing to extrapolate from (e.g. built during a loss hold): the hold pose
       if (!this.samples.length) setPose(this.camera, e.smoothed);
-      else if (this.mode !== 'live') this.applyExtrapolated(e.timestampMs);
+      else if (this.mode !== 'live') this.applyExtrapolated(t);
     }
   }
 
-  /** Remember a pose (metres) for extrapolation. */
-  private addSample(t: number, m: Mat4): void {
+  /** Remember a pose (metres) at `t` on the motion clock, of the frame stamped `shown`, for extrapolation. */
+  private addSample(t: number, shown: number, m: Mat4): void {
     const s = this.samples.length === 2 ? this.samples.shift()! : null; // `!`: length 2
-    const sample = s ?? { t: 0, p: new Vector3(), q: new Quaternion() };
+    const sample = s ?? { t: 0, shown: 0, p: new Vector3(), q: new Quaternion() };
     sample.t = t;
+    sample.shown = shown;
     TMP_M.fromArray(m);
     sample.p.setFromMatrixPosition(TMP_M).multiplyScalar(mmToM);
     sample.q.setFromRotationMatrix(TMP_M);
@@ -273,7 +295,7 @@ export class MatarThree {
   }
 
   /**
-   * Raw mode: is `m` (frame time `t`) a spike? True if it is more than JUMP_M
+   * Raw mode: is `m` (at `t` on the motion clock) a spike? True if it is more than JUMP_M
    * or JUMP_RAD from the last two poses extrapolated to `t`, unless it is the
    * JUMP_FRAMES-th such pose in a row: then the motion restarts there. Until a
    * pose has matched the prediction, the velocity may come from a bad first or
@@ -309,7 +331,7 @@ export class MatarThree {
     return false;
   }
 
-  /** The camera at the newest pose moved forward to `target` (`predict`). */
+  /** The camera at the newest pose moved forward to `target` on the motion clock (`predict`). */
   private applyExtrapolated(target: number): void {
     const cam = this.camera;
     if (!this.predict(target, cam.position, cam.quaternion)) return;
@@ -319,8 +341,8 @@ export class MatarThree {
   }
 
   /**
-   * The newest pose moved forward at constant velocity to `target` (frame
-   * timestamp, ms): at most MAX_EXTRAPOLATE_MS and 3 pose intervals ahead.
+   * The newest pose moved forward at constant velocity to `target` (motion
+   * clock, ms): at most MAX_EXTRAPOLATE_MS and 3 pose intervals ahead.
    * Writes `p`, `q`; false without a pose.
    */
   private predict(target: number, p: Vector3, q: Quaternion): boolean {
@@ -435,6 +457,19 @@ export class MatarThree {
     }
     this.lastFrameId = e.frameId;
     this.lastK = e.intrinsics;
+    // the motion clock: the capture interval the tracker timed the frame's motion
+    // over; without one, the timestamps'. A step that isn't forward (a clock
+    // running backwards) ends the motion: nothing is carried on across it
+    const given = e.stats.shutter.dtMs;
+    const step = given ?? e.timestampMs - this.lastStampMs;
+    this.lastStampMs = e.timestampMs;
+    if (step > 0) {
+      this.motionMs += step;
+    } else {
+      this.resetMotion();
+      this.motionMs += 2 * MAX_GAP_MS;
+    }
+    this.motionOf.set(e, this.motionMs);
     if (!this.ring.length) {
       this.pending = e;
       return;

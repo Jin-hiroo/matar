@@ -122,7 +122,12 @@ The demo prints its board (**Print board**), tracks it with a cube on the origin
 a debug HUD (camera, fps, timings, reprojection error, jitter, focal length).
 After Start, **Mode** switches between the analysed frame behind the content (`frame`)
 and the newest camera frame with an extrapolated pose (`live`), and **Copy report**
-copies the last 5 s of timings for a device-test note. `?inline` runs without a worker,
+copies the last 5 s of timings for a device-test note. **Save recording** saves the last
+60 s frame by frame as a JSON file on the device (tag corners, poses, the phone's turn
+rate; no image, nothing uploaded); `pnpm replay <file>` prints what happened in it and
+runs the pose pipeline on it again. `?clip` adds a **Clip** button that saves 10 s of the
+camera picture as a video file, which `pnpm clip <file>` (needs `ffmpeg`) runs through
+the detector. `?inline` runs without a worker,
 `?debug` adds a thumbnail of the analysed frame, `?bg=video` uploads the `<video>`
 instead of the `VideoFrame`.
 
