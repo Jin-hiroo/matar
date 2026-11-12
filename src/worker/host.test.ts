@@ -182,7 +182,8 @@ describe('worker host with the real stages', () => {
   });
 
   it("posts a frame's result before the estimate the frame led to", async () => {
-    // a focal estimator that jumps on its first frame
+    // a focal estimator that jumps on the first frame it is offered: the second
+    // one, where the tags are known to hold still (the first has no motion yet)
     const jumped = { ...k, fx: k.fx * 1.2, fy: k.fy * 1.2 };
     const out: WorkerToMain[] = [];
     const handle = createHost((m) => out.push(m), {
@@ -206,18 +207,20 @@ describe('worker host with the real stages', () => {
       },
     });
     await handle({ type: 'init', board, intrinsics: null, options: OPTIONS });
-    await handle({
-      type: 'frame',
-      frameId: 1,
-      timestampMs: 1,
-      ...frameBase,
-      gray: { width: W, height: H, data: image.data.slice().buffer },
-    });
+    for (const frameId of [1, 2]) {
+      await handle({
+        type: 'frame',
+        frameId,
+        timestampMs: 33 * frameId,
+        ...frameBase,
+        gray: { width: W, height: H, data: image.data.slice().buffer },
+      });
+    }
     const replies = out.filter((m) => m.type !== 'ready');
-    expect(replies.map((m) => m.type)).toEqual(['result', 'intrinsics']);
-    const [r] = replies;
+    expect(replies.map((m) => m.type)).toEqual(['result', 'result', 'intrinsics']);
+    const r = replies[1];
     if (r?.type !== 'result') throw new Error('no result');
-    expect(r.focalSource).toBe('prior'); // what frame 1 was solved with
+    expect(r.focalSource).toBe('prior'); // what frame 2 was solved with
   });
 
   it('uses provided intrinsics only for their own frame size', async () => {

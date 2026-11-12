@@ -15,7 +15,8 @@ getUserMedia (rear main lens)
   │    grab frame N ──────────── transfer ──▶  to gray (§6)
   │    'grab' event N: matar/three           detect tags (§4)
   │      uploads the same frame for display      │ quads → decode → sub-pixel corners
-  │      (texture ring, §7.2)                    pose (§5)
+  │      (texture ring, §7.2)                    rolling-shutter correction (§5.7)
+  │                                              pose (§5)
   │                                              │ homography → IPPE → LM, outliers
   │                                              focal self-calibration (§5.5)
   │  ◀──────────────── result N ─────────────────┘
@@ -383,6 +384,10 @@ refine from the board:
    poor homography can't inflate it). Up close a pixel is less paper, and a
    phone at 291 mm and 47–54° tilt had fits of 1.1–1.5 px, none under 1 px
    (DEVICE-TESTS.md, 2026-10-23).
+   The worker offers only frames that a rolling shutter can't have skewed by
+   more than 0.18 % of the long side (§5.7 step 6): a moving frame's skew
+   reads as another focal length, and the corners offered are the corrected
+   ones.
 3. **Closed form** (RESEARCH.md §2.5): per keyframe, the homography H (DLT,
    §5.2) from board (x, z) mm to **centred, scaled pixels**
    ((u − cx)/L, (v − cy)/L), L = the frame's long side, gives two linear
@@ -449,6 +454,108 @@ last pose; then the output is null and the filter resets. The tracker emits a
 (null if none), `smoothed` the filter output. Apps (and `MatarThree`) treat
 `smoothed !== null` as tracking. `smoothing: false` → `smoothed` is the raw
 pose, no hold.
+
+### 5.7 Rolling shutter (`src/pose/shutter.ts`, worker)
+
+A phone sensor reads its rows out one after another over a readout time T
+(10–33 ms), so a board that moves in the image comes out skewed. A homography
+takes the skew up: the pose still fits the tags, and pays for it with the
+camera position, so content above the paper slides while the phone moves. The
+skew also reads as another focal length (the one-frame f moves by ±10–20 % at
+600–1200 px/s with a 30 ms readout; simulated, DEVICE-TESTS.md 2026-10-24).
+Browsers don't report T, so it is measured from the tags' own motion, and each
+frame's corners are moved to one instant before the pose is solved
+(`TrackerOptions.rollingShutter`, default true).
+
+1. **Model.** A corner at image position a along the readout axis is captured
+   T · (a − a_ref) / size after the corners' centroid a_ref. The axis and the
+   sign depend on the sensor and on how the phone is held, so there is one
+   signed T per image axis: `readoutMs` = [Tx, Ty] across the frame's width
+   and height (+ = read out towards +x / +y). The one the sensor doesn't have
+   comes out near 0. The worker keeps one estimator per frame size and screen
+   angle; a new board keeps the readout (it is the camera's).
+2. **Motion** (`correct`, before the pose). The corners' shifts since the
+   previous frame, over the tags seen in both, are fitted with an affine field
+   Δ = a + B (p − centroid) (least squares; one tag: its mean shift); over
+   the frame interval that is each corner's velocity, and tags new in this
+   frame get one too. A frame has no motion, is passed on as detected and
+   teaches nothing when there is no previous frame 4–150 ms before, no tag in
+   both, the shifts don't fit the field (RMS above 1.5 px at a long side of
+   1280 px plus 10 % of the mean shift: a cut to another view, a wrong
+   timestamp), or the correction would move a corner by more than 5 % of the
+   long side. A previous frame 150–1000 ms before gives no velocities to
+   correct with, only a speed for step 6.
+3. **Correction.** Every corner is moved to the centroid's instant:
+   c − v · (Tx (u − u_ref) / width + Ty (v − v_ref) / height). The pose
+   (§5.2–5.4) and the focal keyframes (§5.5) use these corners;
+   `result.detections` stay as detected, and `pose.rmsErrPx` is against the
+   corrected ones.
+4. **Self-calibration** (`add`, after the pose). With the pose fitted to the
+   corrected corners, the residuals as a function of the readout are
+   r(T) = r + D (T − T̂): D's two columns are the corners' velocities times
+   their readout positions, T̂ the readout in use. The pose would refit, and
+   so would the focal length (a wrong one leaves its own residuals on tilted
+   views), so only the part of D outside the column space of
+   J = ∂r/∂(pose, ln f) counts: A = Dᵀ P D, g = Dᵀ P r with
+   P = I − J (JᵀJ)⁻¹ Jᵀ, corners weighted like the pose's Huber loss. Over
+   frames, (ΣA + ridge · I) T = Σ (A T̂ − g). The ridge keeps T at 0 until the
+   frames have said enough; the sums are scaled down to `infoCap` before each
+   addition, so newer frames overrule older ones. A frame counts with ≥ 4 tags
+   that the pose used and the previous frame saw, and a pose RMS ≤ 3 px (at
+   1280 px). A frame holding still adds nothing (D ≈ 0), a fast one the most.
+   |T| ≤ 40 ms per axis.
+5. **Time between frames** (`FrameProcessor`). `timestampMs` is the expected
+   display time, which a 60 Hz screen moves to 16.7, 33 or 50 ms after the
+   frame before for a camera that delivers one every 33 ms; a velocity from
+   it is off by up to a factor of two. Where the frame carries a capture time
+   (`VideoFrame.timestamp`) and its interval is 0.4–2.5 × the display
+   interval, that one is used; otherwise the display interval.
+6. **What is left, and the focal gate.** `skewPx` is how far apart the readout
+   may still leave a frame's corners across the frame: its speed (the RMS of
+   the fitted field over the corners of the tags in both frames: a turn about
+   the view axis or an approach moves them with no mean shift, and the
+   corners' noise stays out) times the larger of what isn't known of
+   the readout (30 ms / √(1 + information / ridge)) and what isn't taken out
+   (a quarter of |T|: the velocity is a backward difference, half a frame
+   old). The focal self-calibration is offered a frame only when that is
+   ≤ 0.18 % of the long side (2.3 px at 1280 px): frames under 77 px/s before
+   the readout is measured, and with a 20 ms readout measured, under about
+   460 px/s. With `rollingShutter: false` nothing is measured, so it stays at
+   frames held nearly still. A device that analyses only 5 frames a second
+   still calibrates when held still (the speed over the gap); with frames
+   more than 1 s apart nothing is offered. Before this gate the jump rule (§5.5 step 6)
+   followed moving frames: 949 → 1333 → 1002 → … px in the simulated session
+   below, and the demo saved whichever value was in use.
+
+**What it costs.** One pose per frame is right for one instant. Content near
+the middle of the tags in view, on the paper or above it, is drawn where the
+frame shows it. Content on the paper far from there is off against the frame
+by its speed × T × its distance from the centroid as a share of the frame,
+where the uncorrected pose kept the paper's outline and put the error into the
+height. Simulated at a median 800 px/s with a 20 ms readout: the cube's top
+5.1 → 0.9 px RMS and the board origin 1.0 → 0.3 px, the tags' centres round
+the page 0.9 → 3.1 px. Apps whose content is flat and spread over the whole
+mat may prefer `rollingShutter: false`.
+
+**Simulated** (tests/synthetic/pose-shutter.test.ts, shutter-pipeline.test.ts:
+the demo board at 720 × 1280, hand-held at 520 mm, 0.2 px corner noise, 3 % of
+tags missed, the focal length 2 % long): readouts of 20 and −30 ms along x and
+25 and −12 ms along y are found within 1 ms after 12 s of quick movement, the
+other axis within 2.5 ms; with the focal length 14 % short or 16 % long, 20 ms
+is found within 0.3 ms; with a global shutter |T| stays under 1.5 ms. The top
+of the demo's 50 mm cube against the frame: 1.4 → 0.4 px RMS moved slightly
+(median 220 px/s), 5.1 → 0.9 px moved quickly (median 800 px/s). A whole
+session through `FrameProcessor` (still, slight and quick stretches from four
+sides): from the 68° prior the focal length goes 949 → 1134 px and then stays
+within 1 %, from a saved 1282 px likewise; the readout comes out at 18–19 ms
+and the cube's top while moving at 1.1 px instead of 3.7 px. On display times
+alone (frames 0–67 ms apart for a true 33 ms) a 20 ms readout is measured as
+about 15 ms.
+
+**Not measured on a phone yet.** Open on device (DEVICE-TESTS.md): the readout
+a real camera gives, whether `VideoFrame.timestamp` is a capture clock on iOS
+Safari (if not, step 5 falls back to display times there), and whether corner
+noise under motion blur leaves the field fit of step 2 enough frames.
 
 ## 6. Camera, frames and the worker (`src/camera/`, `src/worker/`, `src/tracker/`)
 
@@ -551,7 +658,9 @@ match worker frames to displayed frames (timestamps), so they aren't in v0.1.
 
 Frame timing: `rVFC` metadata `mediaTime`/`presentedFrames` identify frames;
 `timestampMs` is `performance.now()`-based (`metadata.expectedDisplayTime` or
-`now`), used for filter dt.
+`now`), used for filter dt. The worker times the tags' motion on the frame's
+own `VideoFrame.timestamp` where that is usable (§5.7 step 5); the canvas path
+has only `timestampMs`.
 
 **Late grab.** Camera frames are presented on display refreshes, so at 30 fps on
 a 60 Hz screen some arrive 16.7 ms after the previous one. A worker that takes
@@ -577,9 +686,10 @@ normative types are `MainToWorker`, `WorkerToMain` and `WorkerOptions` in
   timestampMs, display size and screen angle, and exactly one of a transferred
   `videoFrame` or a transferred `gray` buffer), `dispose`.
 - worker → main: `ready`; `result` (frameId, timestampMs, analysed size,
-  detections, the raw pose, **the intrinsics and `focalSource` the frame was
-  solved with**, timings, the gray buffer back for reuse, and with `debug` the
-  test video's `debugFrameIndex`); `intrinsics` (a new estimate); `error`
+  detections as detected, the raw pose, **the intrinsics and `focalSource` the
+  frame was solved with**, `readoutMs` (the rolling-shutter readout in use,
+  §5.7; absent means [0, 0]), timings, the gray buffer back for reuse, and
+  with `debug` the test video's `debugFrameIndex`); `intrinsics` (a new estimate); `error`
   (code, message); `fallback` (the frame was opaque and can't be copied:
   the tracker switches to the canvas path). Every `frame` gets exactly one
   reply (`result`, `fallback` or `error`), so the in-flight flag always
@@ -781,6 +891,7 @@ export type {
   FocalSource,
   FocalEstimate,
   FocalEstimator,
+  ShutterEstimator, // §5.7: the worker's stage; no factory is exported yet
   TrackerState,
   TrackerErrorCode,
   LensKind,

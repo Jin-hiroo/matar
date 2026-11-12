@@ -213,6 +213,46 @@ export interface FocalEstimator {
   readonly stdDevPct: number | null;
 }
 
+/**
+ * Rolling-shutter self-calibration and correction (ARCHITECTURE.md §5.7,
+ * `createShutterEstimator` in src/pose/shutter.ts): one per frame size and
+ * screen orientation.
+ */
+export interface ShutterEstimator {
+  /**
+   * The detections with every corner moved to the instant the corners'
+   * centroid was read out (the input itself when there is nothing to correct).
+   * Call once per frame, in order; the result is valid until the next call.
+   */
+  correct(
+    detections: readonly TagDetection[],
+    timestampMs: number,
+    width: number,
+    height: number,
+  ): readonly TagDetection[];
+  /** Offers the pose fitted to the last `correct` result, to refine the readout. */
+  add(pose: BoardPose, board: Board, intrinsics: CameraIntrinsics): void;
+  /** readout time across the frame along x and y, ms (signed: + = towards +x / +y; 0 until measured) */
+  readonly readoutMs: Vec2;
+  /**
+   * how fast the corners of the tags seen in the last two frames moved in the
+   * image, RMS, px/s (turning and approaching count; over the gap when the
+   * frames are too far apart to correct with); null when unknown
+   */
+  readonly speedPxS: number | null;
+  /**
+   * how far apart the readout may still leave the last frame's corners across
+   * the frame, px: its speed times what isn't known or isn't taken out of the
+   * readout; null when the speed is unknown. Frames to measure the camera
+   * from (§5.5) want this small.
+   */
+  readonly skewPx: number | null;
+  /** forget the previous frame (the next one has no motion), keep the readout */
+  restart(): void;
+  /** forget the previous frame and the readout */
+  reset(): void;
+}
+
 // ---------------------------------------------------------------------------
 // Worker protocol (ARCHITECTURE.md §6.3): src/worker and src/tracker
 
@@ -225,6 +265,8 @@ export interface WorkerOptions {
   /** long-side field of view for the focal prior, degrees (default 68) */
   fovPriorDeg: number;
   autoFocal: boolean;
+  /** rolling-shutter correction (§5.7); default true */
+  rollingShutter?: boolean;
   /** read the frame-index strip of test videos into `debugFrameIndex` (§9.2) */
   debug: boolean;
 }
@@ -288,6 +330,11 @@ export type WorkerToMain =
       /** the intrinsics this frame was solved with */
       intrinsics: CameraIntrinsics;
       focalSource: FocalSource;
+      /**
+       * the readout in use at this frame (§5.7): what its corners were corrected
+       * with before the pose, if the frame had motion to correct; absent: [0, 0]
+       */
+      readoutMs?: Vec2;
       timingsMs: FrameTimingsMs;
       /** gray buffer handed back for reuse (fallback path) */
       returned?: ArrayBuffer;
@@ -380,6 +427,17 @@ export interface TrackerOptions {
   fovPriorDeg?: number;
   /** focal self-calibration, default true */
   autoFocal?: boolean;
+  /**
+   * Rolling-shutter correction, default true (§5.7): the sensor's readout time
+   * is measured from the tags' own motion and each frame's corners are moved
+   * to one instant before the pose is solved, so content near the middle of
+   * the tags in view, on the paper or above it, slides less while the camera
+   * moves. Content on the paper far from there then shifts against the video
+   * instead (one pose is right for one instant). `false`: poses from the
+   * corners as detected, which keep the paper's outline and let content above
+   * it slide. See `stats.shutter`.
+   */
+  rollingShutter?: boolean;
   /** pose smoothing and loss hold (§5.6); `false`: `smoothed` = raw pose, no hold */
   smoothing?: PoseFilterOptions | false;
   /** default: the bundled module worker; `false`: run inline on the main thread */
@@ -401,6 +459,14 @@ export interface TrackerStats {
     exposure: CameraExposure;
   };
   focal: { fx: number; source: FocalSource; stdDevPct: number | null };
+  /**
+   * the sensor readout time in use at the last frame, across the frame along x
+   * and y, ms (signed: + = read out towards +x / +y); [0, 0] until measured,
+   * without a rolling shutter, or with `rollingShutter: false`. Frames with
+   * motion are corrected with it; one without (the first, after a gap) isn't
+   * (§5.7)
+   */
+  shutter: { readoutMs: Vec2 };
   worker: 'module' | 'inline';
   frame: FrameInfo;
 }

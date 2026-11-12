@@ -1,16 +1,35 @@
 /**
  * `FrameProcessor`: the per-frame pipeline shared by the worker and the inline
- * path (ARCHITECTURE.md §1, §6.3): gray image → detect (§4) → pose (§5) →
- * focal self-calibration (§5.5) → a `result` message.
+ * path (ARCHITECTURE.md §1, §6.3): gray image → detect (§4) → rolling-shutter
+ * correction of the corners (§5.7) → pose (§5) → focal self-calibration
+ * (§5.5) → a `result` message.
  *
  * Input: a gray image (analysis resolution, already in display orientation),
- * the frame ID and timestamp. Output: `WorkerToMain` messages (`result`, and
- * `intrinsics` when the estimate changes).
+ * the frame ID and timestamp (ms), the screen angle. Output: `WorkerToMain`
+ * messages (`result`, and `intrinsics` when the estimate changes). The
+ * result's detections are the corners as detected; the pose is fitted to the
+ * corrected ones.
  *
  * Intrinsics are kept **per frame size** (`w×h`): a rotation to landscape gets
  * its own prior/estimate, and turning back finds the old one again (§5.5 step
  * 7: intrinsics are reused only for the same size and orientation). Provided
- * intrinsics apply to their own size only.
+ * intrinsics apply to their own size only. The readout is kept per frame size
+ * **and screen angle**: the sensor's rows run another way through the frame
+ * in each orientation.
+ *
+ * The focal self-calibration is only offered frames whose corners the readout
+ * can leave less than STILL_SKEW_SIDES apart (§5.5 step 2, `skewPx`): a moving
+ * frame's skew reads as another focal length, and the jump rule followed it
+ * back and forth. Before the readout is measured (and with
+ * `rollingShutter: false`) those are frames held nearly still, 77 px/s at
+ * 1280 px; once it is, also frames moving slightly.
+ *
+ * Motion is timed on the camera's capture clock where the frame carries one
+ * (`captureMs`, from `VideoFrame.timestamp`): `timestampMs` is the expected
+ * display time, which a 60 Hz screen moves to 16.7, 33 or 50 ms after the
+ * frame before for a camera that delivers one every 33 ms. A capture interval
+ * that isn't 0.4–2.5 × the display interval (a browser whose frames carry no
+ * usable timestamp) is not believed, and the display interval is used.
  *
  * The stages are injected (`Stages`) so tests can use fakes; the defaults are
  * in `./stages.ts`.
@@ -26,6 +45,7 @@ import type {
   FrameInfo,
   GrayImage,
   Mat4,
+  ShutterEstimator,
   TagDetection,
   WorkerOptions,
   WorkerToMain,
@@ -44,6 +64,7 @@ export interface Stages {
     intrinsics: CameraIntrinsics;
     source: 'prior' | 'provided';
   }): FocalEstimator;
+  createShutterEstimator(): ShutterEstimator;
   focalPrior(width: number, height: number, fovPriorDeg?: number): CameraIntrinsics;
 }
 
@@ -55,11 +76,27 @@ interface SizeState {
 }
 
 const THUMB_MAX_W = 160;
+/**
+ * A frame is offered to the focal self-calibration when the readout leaves its
+ * corners at most this many long sides apart (2.3 px at 1280 px: 77 px/s under
+ * an unknown readout of up to 30 ms, which moves a frame's own focal length by
+ * about 1 %).
+ */
+export const STILL_SKEW_SIDES = 0.0018;
+/** a step of the motion clock that no shutter estimator takes for an interval between frames, ms */
+const NO_MOTION_MS = 1e6;
 
 export class FrameProcessor {
   private board: Board;
   private detector: Detector | null = null;
   private readonly sizes = new Map<string, SizeState>();
+  /** by frame size and screen angle */
+  private readonly shutters = new Map<string, ShutterEstimator>();
+  private shutterKey = '';
+  /** the motion clock: frame intervals summed, ms */
+  private motionMs = 0;
+  private lastTimestampMs = NaN;
+  private lastCaptureMs = NaN;
   private provided: CameraIntrinsics | null;
   private previous: Mat4 | undefined;
   private previousKey = '';
@@ -79,6 +116,8 @@ export class FrameProcessor {
     this.detector?.setIds(board.tags.map((t) => t.id));
     this.previous = undefined;
     for (const s of this.sizes.values()) s.focal.reset();
+    // the readout is the camera's, not the board's: keep it, forget the last frame's corners
+    this.shutterKey = '';
   }
 
   /** New provided (or reset-to-prior) intrinsics; applies to their own frame size. */
@@ -103,6 +142,8 @@ export class FrameProcessor {
     timestampMs: number,
     frame: FrameInfo,
     grayMs: number,
+    screenAngleDeg = 0,
+    captureMs?: number,
   ): { result: ResultMessage; intrinsics: IntrinsicsMessage | null } {
     const t0 = now();
     const { width, height } = gray;
@@ -119,15 +160,21 @@ export class FrameProcessor {
 
     const k = state.focal.intrinsics;
     const focalSource = state.focal.source;
-    const pose = detections.length
-      ? this.stages.estimatePose(detections, this.board, k, this.previous)
-      : null;
+    const shutter = this.shutterFor(`${key}@${screenAngleDeg}`);
+    const readoutMs = shutter.readoutMs;
+    const moved = shutter.correct(detections, this.tick(timestampMs, captureMs), width, height);
+    const corrects = this.options.rollingShutter !== false;
+    const tags = corrects ? moved : detections;
+    const pose = tags.length ? this.stages.estimatePose(tags, this.board, k, this.previous) : null;
     this.previous = pose?.boardFromCamera ?? this.previous;
+    if (pose && corrects) shutter.add(pose, this.board, k);
     const t2 = now();
 
     let intrinsicsMsg: IntrinsicsMessage | null = null;
-    if (pose && this.options.autoFocal) {
-      const est = state.focal.add(pose, detections, this.board);
+    const skew = shutter.skewPx;
+    const still = skew !== null && skew <= STILL_SKEW_SIDES * Math.max(width, height);
+    if (pose && still && this.options.autoFocal) {
+      const est = state.focal.add(pose, tags, this.board);
       if (est) {
         intrinsicsMsg = {
           type: 'intrinsics',
@@ -149,6 +196,7 @@ export class FrameProcessor {
       pose,
       intrinsics: k,
       focalSource,
+      readoutMs,
       timingsMs: {
         gray: grayMs,
         detect: t1 - t0,
@@ -180,6 +228,34 @@ export class FrameProcessor {
       s = { focal: this.stages.createFocalEstimator(initial) };
       this.sizes.set(key, s);
     }
+    return s;
+  }
+
+  /** Advances the motion clock by this frame's interval (see the header) and returns it, ms. */
+  private tick(timestampMs: number, captureMs: number | undefined): number {
+    const shown = timestampMs - this.lastTimestampMs;
+    const captured = captureMs === undefined ? NaN : captureMs - this.lastCaptureMs;
+    this.lastTimestampMs = timestampMs;
+    this.lastCaptureMs = captureMs ?? NaN;
+    const dt = captured > 0.4 * shown && captured < 2.5 * shown ? captured : shown;
+    // no interval (the first frame, a clock running backwards): further than any motion spans
+    this.motionMs += dt > 0 ? dt : NO_MOTION_MS;
+    return this.motionMs;
+  }
+
+  /**
+   * The shutter estimator of a frame size and screen angle. Coming back to one
+   * (or to a new board) starts from its readout but not from its last frame.
+   */
+  private shutterFor(key: string): ShutterEstimator {
+    let s = this.shutters.get(key);
+    if (!s) {
+      s = this.stages.createShutterEstimator();
+      this.shutters.set(key, s);
+    } else if (key !== this.shutterKey) {
+      s.restart();
+    }
+    this.shutterKey = key;
     return s;
   }
 

@@ -248,7 +248,7 @@ test('a measured focal length is saved and the next Start begins from it; ?fresh
   const requests = await startDemo(page, '&fov=60');
   await expect(page.locator('#hud')).toContainText('(estimated', { timeout: 20_000 });
   expect(Math.abs((await savedFx()) / 474.4 - 1)).toBeLessThan(0.02);
-  // the 60° prior is 17 % long: the jump rule replaces it from the first usable frames
+  // the 60° prior is 17 % long: the jump rule replaces it from the first frames it is offered
   const measured = await copyReport();
   const firstEstimate = /first estimate ([\d.]+) s after the first frame it could use/.exec(
     measured,
@@ -258,7 +258,11 @@ test('a measured focal length is saved and the next Start begins from it; ?fresh
   expect(measured).toMatch(
     /history .*0\.0 s f 554\.\d px \(prior\) · .*s f 4\d\d\.\d px \(estimated/,
   );
-  expect(Number(firstEstimate![1])).toBeLessThan(2);
+  // The fake camera never holds still (its corners move at 65–78 px/s in a 640 px
+  // frame, mostly by turning), so no frame is offered until the tags' motion has
+  // shown that there is no rolling shutter to skew it (ARCHITECTURE.md §5.7 step
+  // 6): 2.5–3.6 s here. A camera held still is offered its first frames.
+  expect(Number(firstEstimate![1])).toBeLessThan(8);
   console.log(`e2e ${firstEstimate![0]}`);
 
   // refinements keep saving until the page goes: read what the next load starts from

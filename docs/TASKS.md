@@ -169,6 +169,21 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       20–60°, σ = 0.3 px: f within 0.3 %; 3 views: within 1 %; fronto-parallel
       only views → no estimate; accept/limit/jump rules unit-tested; prior from
       `fovPriorDeg` correct for portrait and landscape.
+- [x] **P7 Rolling shutter**: §5.7 `createShutterEstimator` (`ShutterEstimator`
+      in `src/types.ts`), wired into `FrameProcessor` before the pose, and the
+      focal gate of §5.5 step 2. _Accept_ (demo board, 720 × 1280, hand-held
+      at 520 mm, σ = 0.2 px, 3 % of tags missed): readouts of 20 / −30 ms along
+      x and 25 / −12 ms along y within 15 % after 12 s of quick movement, the
+      other axis within 3 ms; within 5 ms with f 14 % short or 16 % long;
+      |T| < 1.5 ms with a global shutter and the cube's top no more than
+      0.15 px worse; the cube's top against the frame ≥ 2× (slight) and
+      ≥ 2.5× (quick) closer than uncorrected; through `FrameProcessor`, the
+      focal length in use within 4 % of the truth and 2 % of itself once
+      measured, from the prior, from 2 % long and from 16 % long; frames
+      200 ms apart held still leave the prior, and a turn at 90°/s (no mean
+      shift, 358 px/s at the corners) offers the focal length nothing.
+      Measured: readouts within 1 ms; cube top 1.4 → 0.4 px and 5.1 → 0.9 px;
+      focal 949 → 1134 px then within 1 %.
 
 ## WS-C Camera, worker, tracker, demo
 
@@ -251,10 +266,16 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
 - [ ] **DV1** DEVICE-TESTS smoke test on one iPhone (Safari) and one Android
       phone (Chrome); rows recorded. Results feed back into RESEARCH.md
       (camera labels, fps, EIS crop, timings) and the filter defaults.
+- [ ] **DV2** Rolling shutter (§5.7) on both phones: the `readout` line after
+      moving the phone for 10 s, and the cube with and without `?rs=0`
+      (DEVICE-TESTS.md, Platform checks).
 
 ## Later (not v0.1)
 
 ROI tracking · WASM SIMD stages · a degrees-of-freedom-aware ambiguity
 threshold for single small tags (§5.2) · worker-side `MediaStreamTrackProcessor` ·
 principal point and k1 in the focal bundle · per-tile offset estimation for
-tiled boards · gravity to break the planar ambiguity · more families.
+tiled boards · gravity to break the planar ambiguity · more families ·
+frame intervals snapped to the camera's frame period where only display times
+exist (§5.7 step 5) · a rolling-shutter-aware overlay for content far from the
+middle of the mat (§5.7).
