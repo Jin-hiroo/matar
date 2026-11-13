@@ -2196,3 +2196,47 @@ are within what the detector takes by this estimate, and on the automatic
 exposure a fifth of the frames had no pose. `camera.maxExposureMs` now holds
 the picture as bright as the automatic one (ARCHITECTURE.md §6.1), which is
 simulated only; the phone test is TASKS.md DV4.
+
+### 2026-11-13, Android, Chrome 157: `?exposure=4` that follows the light (Vercel)
+
+A third recording, on `/v/2026-11-13-1039/` with
+`?exposure=4&edgeGamma=2.6&outline` (file
+`matar-recording-20261113-112310.json`: 48.5 s
+from Start, 1450 analysed frames at 29.9 a second). The maintainer shaded the
+sheet and panned at the same time, and on the picture: brightness and grain
+acceptable, and it followed the light. Read with `pnpm replay`.
+
+- **Exposure:** 10.0 ms, ISO 250 on the automatic exposure; 4.0 ms at the
+  first request, 1.3 s after Start (`exposure short 4.0 ms ISO 624`), and
+  4.0 ms in all 15 later readings (one a second, logged when it differed).
+- **Brightness:** the mean gray value was 139 on the automatic exposure and
+  170 in the second after the first step: the ISO scaled from the camera's
+  report (250 × 10 / 4) made the picture brighter, so the report wasn't the
+  gain in use. The keeper took the ISO to 440 and 385 in the next two
+  seconds (gray 155, then 142) and between 263 and 433 afterwards, through
+  the shading. Per second the mean gray value stayed within 121–155 after
+  those first seconds (median 140; 125–158 for the 5th–95th percentile of
+  the frames). The camera moved over the scene the whole time, so how much of
+  that is the light and how much the picture's content isn't separable here.
+- **Pose:** on 1450 of 1450 frames, against 79 % on the automatic exposure
+  the same morning. No frame without a tag; 5 frames with fewer than 4. On
+  the frames at 1500–3000 px/s (156 frames; 6–12 px of blur at 4 ms) 97 % of
+  the tags in view were found, the same as under 300 px/s. Image speed: 2143
+  px/s at the 90th percentile, 3826 at the 99th, 5642 px/s the fastest.
+- **Spikes:** 22 frames were drawn with the last motion carried on though
+  they had a pose (fitted to 3–16 tags, 21 of them to 4 or more; 0.7–3.1 px
+  rms): taken for spikes, 20 in turns at 126–242 °/s and 2 just after one
+  stopped, in runs of one or two. On 19 of them the cube's top was more than
+  80 px from where the frame's own pose puts it (164 px median over the 22,
+  283 px at most; 720 px wide). Their own poses were within 1–53 px of the
+  middle of their neighbours' poses. One pose from 2 tags was 82 px from its
+  neighbours and was drawn as it was.
+- **Since:** a pose fitted to 4 tags or more that don't lie along one line is
+  no longer taken for a spike (ARCHITECTURE.md §7.2). Replayed with that, 2
+  of the 1450 poses are (from 3 tags, and from 4 in a row); the first two
+  recordings of the day, replayed without and with the rule: 52 → 20 and
+  48 → 29 (18 and 24 of them from 1–3 tags). Not seen on the phone yet: TASKS.md DV5.
+- **Other:** focal length 1121.1 px (saved) → 1114.1 px (estimated, 3
+  changes); readout −1.6 ms along x, −7.1 ms along y at the end; worker
+  13.5 ms median, 24.2 ms 95th percentile; 1 frame hidden, 38 never on
+  screen. No rotation rate from the motion sensor.

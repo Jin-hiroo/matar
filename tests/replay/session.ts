@@ -67,7 +67,7 @@ export class SessionRun {
       },
     } as unknown as PoseEvent;
     this.recorder.addPose(event, t + 1, 0);
-    const drawn = this.display.show(id, t, result.intrinsics, raw, smoothed, result.motionDtMs ?? null); // prettier-ignore
+    const drawn = this.display.show(id, t, result.intrinsics, raw, smoothed, result.motionDtMs ?? null, true, result.pose?.usedTagIds, result.detections); // prettier-ignore
     const cam = { position: { x: 0, y: 0, z: 0 }, quaternion: { x: 0, y: 0, z: 0, w: 1 } };
     const d = drawn.boardFromCamera;
     if (d) {

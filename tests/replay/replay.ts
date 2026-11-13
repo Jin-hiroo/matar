@@ -176,6 +176,8 @@ export function replay(rec: Recording, o: ReplayOptions = {}): ReplayedFrame[] {
         smoothed,
         result.motionDtMs ?? null,
         !onScreen || onScreen.has(f.id),
+        result.pose?.usedTagIds,
+        result.detections,
       ),
     });
   }
@@ -244,7 +246,9 @@ export class Display {
   /**
    * The frame `id` stamped `t`, captured `dtMs` after the one before (null: no
    * interval known). With `render` false its result arrives but no render
-   * follows before the next one (`skipped`).
+   * follows before the next one (`skipped`). `used`: the tags `raw` was fitted
+   * to (`pose.usedTagIds`), `detections`: the frame's tags (what the spike
+   * gate's trust goes by, src/three/trust.ts).
    */
   show(
     id: number,
@@ -254,9 +258,11 @@ export class Display {
     smoothed: Mat4 | null,
     dtMs: number | null,
     render = true,
+    used: readonly number[] = [],
+    detections: readonly TagDetection[] = [],
   ): Drawn {
     this.size = { width: k.width, height: k.height };
-    this.tracker.pose(id, smoothed, k, raw, t, dtMs);
+    this.tracker.pose(id, smoothed, k, raw, t, dtMs, used, detections);
     if (!render) return { kind: 'skipped', boardFromCamera: null };
     const u = this.ar.update();
     if (!u.tracking || u.carriedMs > this.carryMs) return { kind: 'hidden', boardFromCamera: null };

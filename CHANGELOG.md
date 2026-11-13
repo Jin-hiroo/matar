@@ -24,8 +24,11 @@ paper and the video lagged behind the camera.
   one asked for, as well as the time. `stats.camera.exposure.attempts` now counts the requests for the exposure
   in use. On an Android phone the picture at a fixed 4 ms and ISO 624 was hard to see
   clearly, and on the automatic exposure quick pans lost the pose on 21 % of the
-  frames. Simulated only; not measured on a phone. One camera track has one exposure:
-  the preview and the tracker see the same frames.
+  frames. One camera track has one exposure: the preview and the tracker see the same
+  frames. On that phone (2026-11-13, `?exposure=4`): 4 ms taken at the first request,
+  the ISO corrected from 624 to 385 in 2 s and then moved between 263 and 433 while
+  the sheet was shaded, the mean gray value within 125–158 of 255, a pose on all 1450
+  frames of 48 s with quick pans.
 
 - `MatarThree` drives the camera with each frame's own pose by default (`pose: 'raw'`);
   the smoothed pose only bridges frames without one. Content no longer trails the
@@ -66,6 +69,14 @@ paper and the video lagged behind the camera.
   3–8° off; now all are kept and it is within 3.1 mm and 0.4°. The relaxed test
   alone kept a misprinted tag when the tags in view lay along one line (up to
   765 mm off); the two passes are as safe there as the strict test.
+- `MatarThree` (`pose: 'raw'`): a pose fitted to 4 tags or more that don't lie along
+  one line is no longer taken for a spike. A quick turn changes speed faster than the
+  20 mm / 5° gate allows, so correct poses were replaced by the last motion carried on:
+  22 in a 48 s session on an Android phone at a 4 ms exposure, the cube up to 283 px off
+  for a frame or two each time. Replayed with the rule, 2 are. The gate stays for poses
+  from 1–3 tags, the ones blur throws off, and for tags in one row. After a trusted pose
+  that is off the prediction, the next poses are also held against the last poses, so a
+  trusted pose that was a little off doesn't set the velocity that judges them.
 - `MatarThree` (`pose: 'raw'`): a raw pose more than 20 mm or 5° from the last
   raw poses extrapolated to its time is drawn like a frame without a pose and
   adds nothing to the velocity; the third in a row restarts the motion there (the

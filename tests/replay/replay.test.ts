@@ -8,7 +8,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { isRecording, type Recording } from '../../demo/recording.js';
 import { projectBoardPoint } from '../../src/synth/camera.js';
-import type { Vec2 } from '../../src/types.js';
+import { trustedPose } from '../../src/three/trust.js';
+import type { TagDetection, Vec2 } from '../../src/types.js';
 import {
   CUBE_TOP,
   FRAME_MS,
@@ -181,6 +182,20 @@ describe('frames the session never had on screen', () => {
     const spike = all.show(3, 2 * dt, K_TRUE, at(100), at(100), dt);
     expect(spike.kind).toBe('predicted');
     expect(spike.boardFromCamera![12]).toBeCloseTo(24, 6); // `!`: predicted
+    // fitted to 4 tags round a square it is no spike: the frame's tags and the ones its pose used reach the drawing
+    const square = [0, 1, 2, 3].map((id) => {
+      const [x, y] = [100 * (id % 2), 100 * (id >> 1)];
+      const corners: TagDetection['corners'] = [[x, y], [x + 40, y], [x + 40, y + 40], [x, y + 40]]; // prettier-ignore
+      return { id, corners, hammingBits: 0, margin: 60 };
+    });
+    const third3 = (used: number[]) => {
+      const d = new Display('raw');
+      d.show(1, 0, K_TRUE, at(0), at(0), null);
+      d.show(2, dt, K_TRUE, at(12), at(12), dt);
+      return d.show(3, 2 * dt, K_TRUE, at(100), at(100), dt, true, used, square).kind;
+    };
+    expect(third3([0, 1, 2, 3])).toBe('measured');
+    expect(third3([0, 1, 2])).toBe('predicted'); // 4 seen, 3 used
   });
 
   it('are skipped by the replay too', () => {
@@ -254,12 +269,16 @@ describe('recordings from a phone (tests/recordings)', () => {
     expect(isRecording(rec)).toBe(true);
     if (!isRecording(rec)) return;
     const recorded = recordedView(rec);
-    const replayed = replayedView(rec, replay(rec));
+    const frames = replay(rec);
+    const replayed = replayedView(rec, frames);
     expect(replayed.length).toBe(recorded.length);
     const had = recorded.filter((f) => f.pose).length;
     const has = replayed.filter((f) => f.pose).length;
     // the same corners give a pose again (the start state may differ: the readout, the focal length)
     expect(has).toBeGreaterThanOrEqual(0.95 * had);
+    // a pose the spike gate has no say about (src/three/trust.ts) is drawn as it is, however quick the turn
+    const carried = frames.filter((f) => f.drawn.kind === 'predicted' && trustedPose(f));
+    expect(carried.map((f) => f.id)).toEqual([]);
     expect(formatSummary(rec, analyse(rec, recorded), file)).toContain('pose');
   });
 });
