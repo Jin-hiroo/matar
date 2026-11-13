@@ -48,6 +48,11 @@ export interface RecordedFrame {
   sp: number | null;
   /** worker time, ms */
   ms: number;
+  /**
+   * `stats.camera.brightness`: the frame's mean gray value, 0–255; null or
+   * absent (recordings before 2026-11-13): not measured
+   */
+  lu?: number | null;
   /** per tag: id, the 4 corners (x0, y0 … x3, y3), hammingBits, margin */
   tags: number[][];
   /** the frame's own pose; null: none */
@@ -75,6 +80,13 @@ export type RecordedRender = number[];
  * x, y, z (m/s²; 0 where the sensor gave none).
  */
 export type RecordedMotion = number[];
+
+/**
+ * The camera's exposure as its track reported it at a time (ms): exposure
+ * time (ms) and ISO, null where it reported none. One row at the first pose
+ * event and one whenever a later reading (once a second) differed.
+ */
+export type RecordedExposure = [number, number | null, number | null];
 
 /** A camera clip recorded during the session (demo `?clip`). */
 export interface RecordedClip {
@@ -130,6 +142,12 @@ export interface Recording {
   cameraFrames: number[];
   motion: RecordedMotion[];
   clips: RecordedClip[];
+  /**
+   * the exposure through the session (the first row may be older than the
+   * frames: what was in use when they start); absent: recordings before
+   * 2026-11-13, which have only `camera.exposureMs`, read when saved
+   */
+  exposures?: RecordedExposure[];
 }
 
 /** `v` to `digits` decimals (JSON stays short). */
@@ -156,6 +174,7 @@ export function frameRow(e: PoseEvent, at: number, angleDeg: number): RecordedFr
     dt: sh.dtMs === null ? null : round(sh.dtMs, 3),
     sp: sh.speedPxS === null ? null : round(sh.speedPxS, 1),
     ms: round(e.stats.workerMs, 1),
+    lu: e.stats.camera.brightness === null ? null : round(e.stats.camera.brightness, 1),
     tags: e.detections.map((d) => [
       d.id,
       ...d.corners.flatMap((c) => [round(c[0], 3), round(c[1], 3)]),
@@ -224,6 +243,16 @@ export function isRecording(v: unknown): v is Recording {
     Array.isArray(r.cameraFrames) &&
     Array.isArray(r.motion) &&
     Array.isArray(r.clips) &&
+    (r.exposures === undefined ||
+      (Array.isArray(r.exposures) &&
+        r.exposures.every(
+          (x: unknown) =>
+            Array.isArray(x) &&
+            x.length === 3 &&
+            Number.isFinite(x[0]) &&
+            (x[1] === null || Number.isFinite(x[1])) &&
+            (x[2] === null || Number.isFinite(x[2])),
+        ))) &&
     isObject(r.options) &&
     (r.options?.carryMs === undefined ||
       (typeof r.options.carryMs === 'number' && r.options.carryMs >= 0)) &&
@@ -236,6 +265,7 @@ export function isRecording(v: unknown): v is Recording {
         Array.isArray(f.tags) &&
         Array.isArray(f.k) &&
         Array.isArray(f.ro) &&
+        (f.lu === undefined || f.lu === null || Number.isFinite(f.lu)) &&
         (f.pose === null || (isObject(f.pose) && Array.isArray(f.pose?.m))),
     )
   );

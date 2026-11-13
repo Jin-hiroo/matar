@@ -11,6 +11,22 @@ paper and the video lagged behind the camera.
 
 ### Changed
 
+- `camera.maxExposureMs` now follows the light: the picture stays as bright as the
+  phone's automatic exposure made it (before, the exposure was set once and stayed).
+  The worker reports each frame's mean gray value (`stats.camera.brightness`, a new
+  required field of `TrackerStats`; `result.brightness`), the tracker takes its mean
+  under the automatic exposure as the reference and, under the short one, changes the
+  ISO when the mean over 0.5 s is more than 6 % off; with the ISO at its lowest the
+  time gets shorter, with it at its highest the time gets longer than the maximum, up
+  to 33 ms (new `ExposureState` `'long'`). This also corrects a first step whose ISO
+  was scaled from a report that wasn't the gain in use (too dark or too bright a
+  picture). A request now counts as taken only if the ISO reported is within 10 % of the
+  one asked for, as well as the time. `stats.camera.exposure.attempts` now counts the requests for the exposure
+  in use. On an Android phone the picture at a fixed 4 ms and ISO 624 was hard to see
+  clearly, and on the automatic exposure quick pans lost the pose on 21 % of the
+  frames. Simulated only; not measured on a phone. One camera track has one exposure:
+  the preview and the tracker see the same frames.
+
 - `MatarThree` drives the camera with each frame's own pose by default (`pose: 'raw'`);
   the smoothed pose only bridges frames without one. Content no longer trails the
   paper by the filter's lag. `pose: 'smoothed'` restores the old behaviour.
@@ -221,6 +237,10 @@ paper and the video lagged behind the camera.
   from the next measured pose: "stuck to the edge of the screen". Simulated, hiding
   after 80 ms leaves it 42 px off (median) for 2 frames per loss, against 138 px shown
   throughout.
+- Demo recordings carry each frame's mean gray value (`lu`) and the exposure the camera
+  reported through the session (`exposures`, read once a second); `pnpm replay` prints
+  them, and for the runs of frames without a pose the image speed across each run and
+  which exposure times would keep that under the 12 px of blur the detector takes.
 - `stats.camera.exposure.attempts`: how many times `camera.maxExposureMs` was asked of
   the camera. A new required field of `CameraExposure`. The demo's HUD says whether
   the short exposure is on when `?exposure=` is given.

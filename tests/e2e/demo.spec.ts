@@ -522,6 +522,13 @@ test('Save recording saves the session frame by frame, and it replays to the sam
   const tagged = rec.frames.filter((f) => f.tags.length >= 8);
   expect(tagged.length).toBeGreaterThan(0.9 * rec.frames.length);
   expect(tagged[0]!.tags[0]!.length).toBe(11); // `!`: filtered on them
+  // each frame's mean gray value, and what the camera reported for its exposure (nothing, for the fake one)
+  for (const f of rec.frames) {
+    expect(f.lu).toBeGreaterThan(20);
+    expect(f.lu).toBeLessThan(235);
+  }
+  expect(rec.exposures?.length).toBeGreaterThanOrEqual(1);
+  expect(rec.exposures![0]!.length).toBe(3); // `!`: length ≥ 1
   expect(rec.frames.filter((f) => f.pose).length).toBeGreaterThan(0.9 * rec.frames.length);
   // the motion clock's interval went through (33 ms for the 30 fps fake camera)
   const dts = rec.frames.map((f) => f.dt).filter((d) => d !== null);

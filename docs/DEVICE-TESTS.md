@@ -2159,5 +2159,40 @@ The maintainer, the same day, on the picture with `?exposure=4` in earlier
 sessions: "The current exposure makes it difficult for users to see clearly",
 and it should follow small changes of light; the preview is to be the phone's
 automatic exposure. A track has one exposure for the preview and the tracker
-alike (ARCHITECTURE.md §6.1), so the next test is the same pan without
-`?exposure=` (TASKS.md DV4).
+alike (ARCHITECTURE.md §6.1), so the next test was the same pan without
+`?exposure=` (the next entry).
+
+### 2026-11-13, Android, Chrome 157: pans on the automatic exposure (Vercel)
+
+A second recording the same morning, on `/v/2026-11-13-0857/` with
+`?edgeGamma=2.6&outline` and no `?exposure=` (file
+`matar-recording-20261113-100020.json`: 34.7 s from Start, 1042 analysed
+frames at 30.0 a second; the cube hidden after 80 ms without a pose of its
+own). Read with `pnpm replay`.
+
+- **Pose:** on 826 of 1042 frames (79 %). 750 drawn with their own pose, 150
+  with a carried-on one (52 of them frames whose pose was taken for a spike),
+  for at most 84 ms; 113 hidden; 29 never on screen.
+- **Losses:** 63 runs of frames without a pose, all with no tag found. Across
+  62 of them (a pose before and after) the tags' corners moved at 1943 px/s
+  in the image, from the frame before to the frame after (so at least that
+  fast: a turn back in between doesn't show; median; 826–2854 px/s 10th–90th percentile, 3390 px/s
+  fastest). For blur to stay under the 12 px at which the detector still finds
+  every tag, an exposure of 4 ms covers at most 58 of the 62, 6 ms 34, 8 ms 17 and
+  10 ms 11. In the first recording (47 runs, median 2007 px/s) 4 ms covers
+  all 47.
+- **Exposure:** the camera reported 30.0 ms, continuous, ISO 250 when the
+  recording was saved. That is one reading, taken at the end; the recording
+  has no exposure for the frames before it. (Recordings now log it once a
+  second, and each frame's mean gray value.)
+- **Rolling shutter:** the estimator's readout was 0.0 ms along x and −4.5 ms
+  along y at the end.
+- **Replay:** a pose on the same 826 frames, within 0.02 mm and 0.003°; 8
+  frames drawn another way.
+
+The maintainer asked for a choice between the automatic exposure and a short
+one that follows the light, given this recording. A short one: at 4 ms most of these losses
+are within what the detector takes by this estimate, and on the automatic
+exposure a fifth of the frames had no pose. `camera.maxExposureMs` now holds
+the picture as bright as the automatic one (ARCHITECTURE.md §6.1), which is
+simulated only; the phone test is TASKS.md DV4.

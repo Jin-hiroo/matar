@@ -226,6 +226,17 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       Node to the recorded poses within 0.05 mm / 1e-4 rad; the clip is a
       file of ≥ 20 kB listed in the recording; no requests off the page's
       origin, no request bodies; no Clip button without `?clip`.
+- [x] **C9 Exposure that follows the light** (`ExposureKeeper`,
+      `src/camera/exposure.ts`, `meanGray` in `src/worker/process.ts`; §6.1):
+      under `camera.maxExposureMs` the picture stays as bright as the
+      automatic exposure made it. _Accept_ (a simulated camera): the mean gray
+      value is back within 6.5 % of the automatic picture's after the light
+      changes four times between × 0.5 and × 1.4, in ≤ 12 requests, and after a first step
+      scaled from an ISO report that wasn't the gain in use; nothing is asked
+      for a change within 6 %; too dark for the maximum at the highest ISO
+      gives a longer time (`long`, ≤ 33 ms) and `short` again when the light
+      is back; a camera that stops taking the time ends on automatic after 4
+      attempts; the tracker feeds it every result's `brightness`.
 - [x] **C8 Exposure asked again** (`src/camera/exposure.ts`, §6.1): up to 4
       attempts when the camera reports another time than the one asked for;
       `stats.camera.exposure.attempts`; the demo's HUD line. _Accept_: a track
@@ -316,13 +327,13 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       many correct poses were taken for spikes. Android: done 2026-11-13
       (blur at a 10 ms exposure; no rotation rate from the motion sensor).
       iPhone: open.
-- [ ] **DV4** The same pan on the Android phone on its automatic exposure
-      (no `?exposure=`: the maintainer wants the preview as the phone exposes
-      it, 2026-11-13): a recording, how many frames of the pan have a pose,
-      and how the cube hidden after 80 ms without one (`?carry=`) looks. With
-      `?clip`: a clip of the pan, for the detector under real blur. Only if
-      wanted later: with `?exposure=4`, whether the HUD reports 4 ms and
-      after how many attempts (C8).
+- [ ] **DV4** The same pan on the Android phone with `?exposure=4` (C8, C9):
+      a recording. Does the HUD report 4 ms, after how many attempts; does
+      the picture look as bright as without the option and follow a change
+      of light (a hand's shadow, a lamp); how many frames of the pan have a
+      pose, against 79 % on the automatic exposure (2026-11-13); how the cube
+      hidden after 80 ms without one (`?carry=`) looks. With `?clip`: a clip
+      of the pan, for the detector under real blur.
 
 ## Later (not v0.1)
 

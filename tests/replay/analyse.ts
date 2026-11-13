@@ -31,6 +31,13 @@ const CUBE_TOP: Vec3 = [0, 50, 0];
 const VIEW_MARGIN_PX = 4;
 /** turn-rate bands, °/s */
 const BANDS = [0, 20, 50, 100, 200, Infinity];
+/**
+ * blur the detector still finds every tag at, px: a 12 px box blur in the
+ * synthetic sweep, 55° tilt at 520 mm (tests/synthetic/pan.test.ts)
+ */
+const SHARP_BLUR_PX = 12;
+/** the summary lists this many exposure readings */
+const EXPOSURE_ROWS = 12;
 /** frames further apart than this aren't compared for a turn rate, ms */
 const RATE_MAX_DT_MS = 120;
 /** the motion sensor is read at most this far from a sample, ms */
@@ -112,6 +119,15 @@ export interface Loss {
   turnDegS: number | null;
   /** blur that turn rate makes over the exposure, px; null if either is unknown */
   blurPx: number | null;
+  /**
+   * how fast the board moved in the image across it, px/s: its tag corners
+   * from the pose before to the pose after (RMS), over the capture time
+   * between; null without a pose on both sides. End to end, so at least this
+   * fast: a turn back within the run doesn't show
+   */
+  speedPxS: number | null;
+  /** blur that speed makes over the exposure in use then (the recording's `exposures`), px; null if either is unknown */
+  speedBlurPx: number | null;
   /** tags found per frame, median */
   tagsFound: number;
   /** tags that ought to have been wholly in view per frame, median (pose carried on by the sensor); null if unknown */
@@ -175,13 +191,15 @@ export function analyse(rec: Recording, view: readonly FrameView[]): Summary {
   const gyro = new Gyro(rec.motion);
   const match = gyro.size ? matchGyro(gyro, view) : null;
   const lag = match?.lagMs ?? 0;
-  const exposureMs = rec.camera.exposureMs;
   const turnAt = (f: FrameView): number | null => {
     const w = gyro.at(f.t - lag, f.ang);
     return w ? Math.hypot(w[0], w[1], w[2]) : null;
   };
-  const blurOf = (turn: number | null, k: CameraIntrinsics): number | null =>
-    turn === null || exposureMs === null ? null : (turn * DEG * k.fx * exposureMs) / 1000;
+  /** the blur a turn rate makes over the exposure in use at `t` */
+  const blurOf = (turn: number | null, k: CameraIntrinsics, t: number): number | null => {
+    const exposureMs = exposureAt(rec, t);
+    return turn === null || exposureMs === null ? null : (turn * DEG * k.fx * exposureMs) / 1000;
+  };
 
   const drawn: Summary['drawn'] = { measured: 0, smoothed: 0, predicted: 0, hidden: 0, skipped: 0 };
   let spikes = 0;
@@ -212,7 +230,7 @@ export function analyse(rec: Recording, view: readonly FrameView[]): Summary {
       frames: fs.length,
       withPose: fs.filter((f) => f.pose).length,
       tagsMedian: median(fs.map((f) => f.tags)),
-      blurPx: blurOf(median(ts), fs[0]!.k), // `!`: length > 0
+      blurPx: blurOf(median(ts), fs[0]!.k, fs[0]!.t), // `!`: length > 0
     });
   }
   const unknown = view.filter((_, i) => turns[i] === null);
@@ -257,12 +275,25 @@ export function analyse(rec: Recording, view: readonly FrameView[]): Summary {
     }
     const head = nums(turns.slice(i, Math.min(j, i + 3)));
     const turn = head.length ? Math.max(...head) : null;
+    let speed: number | null = null;
+    if (before?.pose && after?.pose) {
+      // the capture intervals from the pose before to the pose after
+      let ms = 0;
+      for (const f of [...run, after]) ms += f.dtMs ?? NaN;
+      if (!(ms > 0)) ms = after.t - before.t;
+      const px = boardShiftPx(rec.board, after.k, before.pose, after.pose);
+      if (px !== null && ms > 0) speed = (px / ms) * 1000;
+    }
+    // only from the exposure read through the session: the one read when saving may be another
+    const exposed = rec.exposures?.length ? exposureAt(rec, run[0]!.t) : null; // `!`: the run has frames
     losses.push({
       atS: (run[0]!.t - first!.t) / 1000, // `!`: the run and the view have frames
       frames: run.length,
       ms: (after ?? run[run.length - 1]!).t - (before ?? run[0]!).t,
       turnDegS: turn,
-      blurPx: blurOf(turn, run[0]!.k),
+      blurPx: blurOf(turn, run[0]!.k, run[0]!.t),
+      speedPxS: speed,
+      speedBlurPx: speed === null || exposed === null ? null : (speed * exposed) / 1000,
       tagsFound: median(run.map((f) => f.tags)),
       tagsInView: inView.length ? median(inView) : null,
       recovered: after !== null,
@@ -335,6 +366,33 @@ export function analyse(rec: Recording, view: readonly FrameView[]): Summary {
   };
 }
 
+/** The exposure through the recording and the frames' brightness, as the summary's lines (none for a recording without them). */
+function exposureLines(rec: Recording): string[] {
+  const lines: string[] = [];
+  const t0 = rec.frames[0]?.t ?? 0;
+  const rows = rec.exposures ?? [];
+  if (rows.length) {
+    const text = rows
+      .slice(0, EXPOSURE_ROWS)
+      .map(
+        ([at, ms, iso]) =>
+          `${Math.max(0, (at - t0) / 1000).toFixed(1)} s ${ms === null ? '? ms' : `${ms.toFixed(1)} ms`}${iso === null ? '' : ` ISO ${iso}`}`,
+      );
+    const times = nums(rows.map((r) => r[1]));
+    lines.push(
+      `exposure ${rows.length} readings that differed${times.length ? `, ${Math.min(...times).toFixed(1)}–${Math.max(...times).toFixed(1)} ms` : ''}: ${text.join(' → ')}${rows.length > EXPOSURE_ROWS ? ` → … ${rows.length - EXPOSURE_ROWS} more` : ''}`,
+    );
+  }
+  const gray = nums(rec.frames.map((f) => f.lu ?? null)).sort((a, b) => a - b);
+  if (gray.length) {
+    const at = (p: number) => gray[Math.min(gray.length - 1, Math.floor(p * gray.length))]!; // `!`: length > 0
+    lines.push(
+      `gray     mean gray value of the frames: median ${at(0.5).toFixed(0)}, 5th–95th percentile ${at(0.05).toFixed(0)}–${at(0.95).toFixed(0)} of 255`,
+    );
+  }
+  return lines;
+}
+
 /** The summary as text. */
 export function formatSummary(rec: Recording, s: Summary, title: string): string {
   const pct = (a: number, b: number) => (b ? `${((100 * a) / b).toFixed(0)} %` : '-');
@@ -345,6 +403,7 @@ export function formatSummary(rec: Recording, s: Summary, title: string): string
     `saved    ${rec.saved}, page ${rec.page}`,
     `device   ${rec.device}`,
     `camera   ${rec.camera.label || '?'} (${rec.camera.lens}); exposure ${rec.camera.exposure}`,
+    ...exposureLines(rec),
     `options  bg ${o.bg}, pose ${o.pose}, rolling shutter ${o.rollingShutter ? 'corrected' : 'not corrected'}${o.exposureMs === null ? '' : `, ?exposure=${o.exposureMs}`}${o.edgeGamma === null ? '' : `, ?edgeGamma=${o.edgeGamma}`}`,
     `span     ${s.spanS.toFixed(1)} s, ${s.frames} analysed frames (${s.analysedFps.toFixed(1)}/s), camera ${s.cameraFps.toFixed(1)}/s; ${rec.fromStart ? 'from Start' : 'the oldest frames fell out of the window'}`,
     `pose     ${s.withPose}/${s.frames} frames (${pct(s.withPose, s.frames)}); drawn with their own pose ${s.drawn.measured + s.drawn.smoothed}, a carried-on one ${s.drawn.predicted} (${s.spikes} of them had a pose taken for a spike), hidden ${s.drawn.hidden}, never on screen ${s.drawn.skipped}`,
@@ -380,7 +439,21 @@ export function formatSummary(rec: Recording, s: Summary, title: string): string
           ? `, ${n(l.tagsInView)} ought to have been in view: not found though in view`
           : `, ${n(l.tagsInView)} ought to have been in view: the sheet had left the picture`;
     lines.push(
-      `  at ${l.atS.toFixed(1)} s: ${l.frames} frames, ${l.ms.toFixed(0)} ms${l.recovered ? '' : ' (to the end)'}${l.turnDegS === null ? '' : `, turning ${l.turnDegS.toFixed(0)} °/s`}${l.blurPx === null ? '' : ` (≈ ${l.blurPx.toFixed(0)} px of blur)`}; tags found ${n(l.tagsFound)}${where}`,
+      `  at ${l.atS.toFixed(1)} s: ${l.frames} frames, ${l.ms.toFixed(0)} ms${l.recovered ? '' : ' (to the end)'}${l.turnDegS === null ? '' : `, turning ${l.turnDegS.toFixed(0)} °/s`}${l.blurPx === null ? '' : ` (≈ ${l.blurPx.toFixed(0)} px of blur)`}${l.speedPxS === null ? '' : `, image ${l.speedPxS.toFixed(0)} px/s across it`}${l.speedBlurPx === null ? '' : ` (≈ ${l.speedBlurPx.toFixed(0)} px of blur)`}; tags found ${n(l.tagsFound)}${where}`,
+    );
+  }
+  const across = s.losses.flatMap((l) => l.speedPxS ?? []).sort((a, b) => a - b);
+  if (across.length) {
+    const at = (p: number) => across[Math.min(across.length - 1, Math.floor(p * across.length))]!; // `!`: length > 0
+    // blur = speed × exposure: what share of these losses each exposure keeps under the blur the detector takes
+    const kept = [4, 6, 8, 10]
+      .map(
+        (ms) =>
+          `${ms} ms ${pct(across.filter((v) => (v * ms) / 1000 <= SHARP_BLUR_PX).length, across.length)}`,
+      ) // prettier-ignore
+      .join(', ');
+    lines.push(
+      `         image speed across ${across.length} of them, from the frame before to the frame after (at least this fast: a turn back in between doesn't show): median ${at(0.5).toFixed(0)}, 10th–90th percentile ${at(0.1).toFixed(0)}–${at(0.9).toFixed(0)}, fastest ${at(1).toFixed(0)} px/s; at that speed under ${SHARP_BLUR_PX} px of blur at an exposure of ${kept} (at most: see above)`,
     );
   }
   const p = s.predicted;
@@ -398,6 +471,42 @@ export function formatSummary(rec: Recording, s: Summary, title: string): string
     );
   }
   return lines.join('\n');
+}
+
+/**
+ * The exposure time in use at `t` (a frame's timestamp), ms: the recording's
+ * `exposures` row then, else (older recordings) the one read when it was
+ * saved; null if not reported.
+ */
+export function exposureAt(rec: Recording, t: number): number | null {
+  const rows = rec.exposures;
+  if (!rows?.length) return rec.camera.exposureMs;
+  // the newest row not after `t`; before them all, the oldest
+  let at = rows[0]!; // `!`: length > 0
+  for (const r of rows) {
+    if (r[0] < at[0] && at[0] > t) at = r;
+    else if (r[0] <= t && (at[0] > t || r[0] >= at[0])) at = r;
+  }
+  return at[1];
+}
+
+/** How far the board's tag corners are apart in the image between two poses, RMS, px; null if none project in both. */
+export function boardShiftPx(board: Board, k: CameraIntrinsics, a: Mat4, b: Mat4): number | null {
+  const pa = projectBoardCorners(board, k, a);
+  const pb = projectBoardCorners(board, k, b);
+  let ss = 0;
+  let n = 0;
+  for (const [id, ca] of pa) {
+    const cb = pb.get(id);
+    if (!cb) continue;
+    ca.forEach(([u, v], c) => {
+      const o = cb[c];
+      if (!o) return;
+      ss += (u - o[0]) ** 2 + (v - o[1]) ** 2;
+      n++;
+    });
+  }
+  return n ? Math.sqrt(ss / n) : null;
 }
 
 /** How many of the board's tags are wholly inside the frame from `pose`. */

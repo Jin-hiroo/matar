@@ -19,7 +19,7 @@ import {
   rms2,
   type Readout,
 } from '../synthetic/shutter-helpers.js';
-import { analyse, formatSummary, recordedView, replayedView } from './analyse.js';
+import { analyse, exposureAt, formatSummary, recordedView, replayedView } from './analyse.js';
 import { Display, poseDifference, replay, type Drawn } from './replay.js';
 import { panPath, simulateSession, type Session } from './synthetic.js';
 
@@ -207,6 +207,21 @@ describe('what counts as a recording', () => {
     expect(isRecording({ ...rec, frames: [null] })).toBe(false);
     expect(isRecording({ ...rec, format: 'matar-recording/2' })).toBe(false);
     expect(isRecording(null)).toBe(false);
+    // so did the exposure rows and the frames' mean gray value: absent or well-formed
+    const row = rec.frames[0]!; // `!`: 30 frames
+    expect(isRecording({ ...rec, exposures: [[0, 4, 250], [1000, null, null]] })).toBe(true); // prettier-ignore
+    for (const exposures of [[[]], [[0, '4', 250]], [[0, 4]], 'x', [[NaN, 4, 250]]]) {
+      expect(isRecording({ ...rec, exposures })).toBe(false);
+    }
+    expect(isRecording({ ...rec, frames: [{ ...row, lu: 120.5 }] })).toBe(true);
+    expect(isRecording({ ...rec, frames: [{ ...row, lu: 'bright' }] })).toBe(false);
+    // rows out of order: still the newest one not after the time asked about
+    const mixed = { ...rec, exposures: [[2000, 4, 600], [0, 10, 250], [1000, 20, 250]] } as typeof rec; // prettier-ignore
+    expect(exposureAt(mixed, 500)).toBe(10);
+    expect(exposureAt(mixed, 1500)).toBe(20);
+    expect(exposureAt(mixed, 9000)).toBe(4);
+    expect(exposureAt(mixed, -5)).toBe(10);
+    expect(exposureAt(rec, 0)).toBe(rec.camera.exposureMs);
     // `carryMs` came later: a recording without it is one, with a number too, with anything else not
     expect(rec.options.carryMs).toBeUndefined();
     expect(isRecording({ ...rec, options: { ...rec.options, carryMs: 80 } })).toBe(true);

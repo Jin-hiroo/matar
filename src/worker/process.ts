@@ -202,6 +202,7 @@ export class FrameProcessor {
       readoutMs,
       motionDtMs: this.lastDtMs,
       speedPxS: shutter.speedPxS,
+      brightness: meanGray(gray),
       timingsMs: {
         gray: grayMs,
         detect: t1 - t0,
@@ -303,4 +304,29 @@ function thumbnail(gray: GrayImage): { width: number; height: number; data: Arra
     for (let x = 0; x < w; x++) out[y * w + x] = gray.data[row + x * step]!; // `!`: in range
   }
   return { width: w, height: h, data: out.buffer };
+}
+
+/** `meanGray` reads every this many pixels each way */
+const GRAY_STEP = 8;
+
+/**
+ * Mean gray value of the image, 0–255, from every GRAY_STEP-th pixel each
+ * way (what `camera.maxExposureMs` holds steady, src/camera/exposure.ts);
+ * null for an image without pixels.
+ */
+export function meanGray(gray: GrayImage): number | null {
+  const { width, height, data } = gray;
+  if (!(width > 0 && height > 0) || data.length < width * height) return null;
+  let sum = 0;
+  let n = 0;
+  // from the middle of the first step, or of an image smaller than one
+  const x0 = Math.min(GRAY_STEP, width) >> 1;
+  for (let y = Math.min(GRAY_STEP, height) >> 1; y < height; y += GRAY_STEP) {
+    const row = y * width;
+    for (let x = x0; x < width; x += GRAY_STEP) {
+      sum += data[row + x]!; // `!`: x < width, y < height
+      n++;
+    }
+  }
+  return n ? sum / n : null;
 }

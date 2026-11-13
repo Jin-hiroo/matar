@@ -25,6 +25,7 @@ export {
 export { isRearCamera, listCameras, toCameraList, type CameraInfo } from './list.js';
 export {
   EXPOSURE_ATTEMPTS,
+  ExposureKeeper,
   readExposure,
   shortenExposure,
   type ExposureTrack,
