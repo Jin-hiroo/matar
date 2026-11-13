@@ -24,6 +24,7 @@ const STATS: TrackerStats = {
     lens: 'unknown',
     devices: [],
     exposure: { state: 'off', timeMs: null, iso: null, attempts: 0 },
+    brightness: null,
   },
   focal: { fx: 0, source: 'provided', stdDevPct: null },
   shutter: { readoutMs: [0, 0], dtMs: null, speedPxS: null },

@@ -339,6 +339,8 @@ export type WorkerToMain =
       motionDtMs?: number | null;
       /** `ShutterEstimator.speedPxS` after this frame; null (or absent): unknown */
       speedPxS?: number | null;
+      /** mean gray value of the frame, 0–255 (`meanGray`); null (or absent): not measured */
+      brightness?: number | null;
       timingsMs: FrameTimingsMs;
       /** gray buffer handed back for reuse (fallback path) */
       returned?: ArrayBuffer;
@@ -390,8 +392,13 @@ export type ExposureState =
   | 'unsupported'
   /** the automatic exposure was already that short: left alone */
   | 'auto'
-  /** set to the maximum, and the camera reports it */
+  /** set to the maximum (or shorter, in bright light), and the camera reports it */
   | 'short'
+  /**
+   * too dark for the maximum at the highest ISO: set longer, to stay as bright
+   * as the automatic exposure was
+   */
+  | 'long'
   /**
    * refused, or the camera reported another time after every attempt:
    * automatic exposure asked for again (`timeMs` and `iso` are what the
@@ -405,7 +412,7 @@ export interface CameraExposure {
   readonly timeMs: number | null;
   /** its ISO then; null if not reported */
   readonly iso: number | null;
-  /** how many times the short exposure was asked of the camera (0: it wasn't) */
+  /** how many times the exposure now in use was asked of the camera (0: none was) */
   readonly attempts: number;
 }
 
@@ -422,8 +429,10 @@ export interface TrackerOptions {
      * Shorter exposure against motion blur, ms (Android Chrome: Image Capture
      * manual exposure). About 1 s after the camera opens, an automatic
      * exposure longer than this is set to it, with the ISO raised by the same
-     * factor; fixed from then on (it doesn't follow the light). Undone if the
-     * camera doesn't confirm it. Elsewhere nothing changes. See
+     * factor. From then on the ISO follows the light, so the picture stays as
+     * bright as it was under the automatic exposure (the time gets longer
+     * than this only once the ISO is at its highest). Undone if the camera
+     * doesn't confirm it. Elsewhere nothing changes. See
      * `stats.camera.exposure`.
      */
     maxExposureMs?: number;
@@ -464,6 +473,11 @@ export interface TrackerStats {
     lens: LensKind;
     devices: readonly string[];
     exposure: CameraExposure;
+    /**
+     * mean gray value of the analysed frame, 0–255 (every 8th pixel each
+     * way); null when not measured. What `maxExposureMs` holds steady
+     */
+    brightness: number | null;
   };
   focal: { fx: number; source: FocalSource; stdDevPct: number | null };
   /**

@@ -614,7 +614,8 @@ for the automatic exposure to settle), if the track offers Image Capture's
 current exposure is longer than the maximum: set `exposureTime` to the
 maximum and `iso` to current × old / new time, each clamped to its range.
 0.5 s later read the settings back; if the exposure time isn't the one asked
-for (± 100 µs), ask again, up to 4 times in all (`EXPOSURE_ATTEMPTS`), then go
+for (± 100 µs), or the ISO reported is more than 10 % from the one asked for,
+ask again, up to 4 times in all (`EXPOSURE_ATTEMPTS`), then go
 back to `exposureMode: 'continuous'`. On the Android test phone Chrome
 resolved `applyConstraints` and took the ISO but sometimes kept 10 ms, and at
 other times took both, with the same request (4 ms held on 2026-10-28 and not
@@ -623,15 +624,44 @@ a quick pan blurs past the detector. Whether a repeat takes on that phone is
 not measured yet. The outcome is
 `stats.camera.exposure` (`ExposureState`: `off`, `pending`, `unsupported`,
 `auto` when it was already that short, `short`, `refused`; `attempts`: how
-many times it was asked). The manual
-exposure stays fixed and doesn't follow later changes of light, and the ISO
-cap can leave dim scenes darker. A camera track has one exposure, and the
-picture behind the content is made of the same frames the tracker analyses:
-the short exposure is what the user sees too, grainier from the higher ISO.
-A browser gives no second exposure for the preview. After the maintainer's
-tests on the Android phone (2026-11-13: the picture was hard to see clearly),
-the demo is tested without `?exposure=`, on the phone's automatic exposure;
-the option stays opt-in. Chrome on Android offers it; iOS Safari has
+many times the exposure in use was asked).
+
+A manual exposure doesn't follow the light by itself, and the ISO the phone
+reports under its automatic exposure isn't always the gain in use (the first
+step then gives a picture darker or brighter than the automatic one). So the
+brightness is held from the image (`ExposureKeeper`): the worker reports each
+frame's mean gray value (`meanGray`: every 8th pixel each way, 0–255;
+`result.brightness`, `stats.camera.brightness`), its running mean while the
+exposure was still automatic is the reference (unless it is under 24 or over
+240: a covered lens or a burnt-out picture is nothing to hold, and the first
+usable 0.5 s under the manual exposure is taken instead), and under the manual exposure
+the mean over each 0.5 s (at least 5 frames) is compared with it. More than
+6 % off, time × ISO is changed by (reference / mean)^1.6, at most × or ÷ 2 a
+step (a gray value goes with the light to a power of about 1 / 2.2; 1.6
+settles without overshooting): the ISO first, at the maximum time (or the camera's shortest, if
+that is longer); with the
+ISO at its lowest the time gets shorter; with it at its highest the time gets
+longer than the maximum, up to 33 ms (`long`: the blur comes back, the
+brightness stays). Every change is confirmed like the first step, and a
+camera that stops taking the time is left on automatic (`refused`). An
+exposure left automatic (`auto`) is read again every second and shortened
+once it is longer than the maximum. Simulated only (a camera whose gray value
+follows light × time × gain, src/camera/exposure.test.ts): the brightness is
+held within 6.5 % through four changes of light between × 0.5 and × 1.4, in
+at most 12 requests; not measured on a phone.
+
+A camera track has one exposure, and the picture behind the content is made
+of the same frames the tracker analyses: the short exposure is what the user
+sees too, as bright as the automatic one but grainier from the higher ISO. A
+browser gives no second exposure for the preview. The maintainer on the
+Android phone's picture at a fixed 4 ms and ISO 624 (2026-11-13): hard to see
+clearly, and it should follow small changes of light. On the phone's own
+automatic exposure the same pans lost the pose on 21 % of the frames, at
+image speeds (measured end to end across each loss, so lower bounds) that a
+4 ms exposure keeps under the detector's 12 px of blur for at most 58 of 62
+losses (DEVICE-TESTS.md 2026-11-13, second recording): hence the short
+exposure, held as bright as the automatic one. The option stays opt-in.
+Chrome on Android offers it; iOS Safari has
 no exposure constraints (RESEARCH.md §1.4). On the test phone, 4 ms (ISO 624)
 kept a pose on 150 / 150 frames at 442 / 958 px/s where 10 ms lost 21 of 150
 at 289 / 753 px/s, with the same corner error when held still (DEVICE-TESTS.md,
@@ -713,7 +743,8 @@ normative types are `MainToWorker`, `WorkerToMain` and `WorkerOptions` in
   that its motion was timed over, §5.7 step 5; null for the first frame or a
   clock that didn't advance) and `speedPxS` (the estimator's image speed
   after this frame), which the tracker reports as `stats.shutter.dtMs` and
-  `.speedPxS`, timings, the gray buffer back for reuse, and
+  `.speedPxS`, `brightness` (the frame's mean gray value, §6.1;
+  `stats.camera.brightness`), timings, the gray buffer back for reuse, and
   with `debug` the test video's `debugFrameIndex`); `intrinsics` (a new estimate); `error`
   (code, message); `fallback` (the frame was opaque and can't be copied:
   the tracker switches to the canvas path). Every `frame` gets exactly one
@@ -1181,7 +1212,7 @@ in the published package.
   device (a download; nothing is sent). Per analysed frame: frame ID,
   timestamp, arrival time, analysed size, screen angle, the intrinsics and
   focal source it was solved with, `stats.shutter` (readout, `dtMs`,
-  `speedPxS`), worker time, every detection (id, 4 corners to 0.001 px,
+  `speedPxS`), worker time, the mean gray value (`lu`), every detection (id, 4 corners to 0.001 px,
   hamming bits, margin), the pose (`boardFromCamera`, RMS, used and rejected
   tags) and whether a smoothed pose existed. Per render whose camera changed:
   time, the frame on screen, content visible or not, the three.js camera's

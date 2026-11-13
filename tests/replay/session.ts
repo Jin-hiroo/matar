@@ -57,6 +57,7 @@ export class SessionRun {
       intrinsics: result.intrinsics,
       stats: {
         workerMs: result.timingsMs.total,
+        camera: { brightness: result.brightness ?? null },
         focal: { fx: result.intrinsics.fx, source: result.focalSource, stdDevPct: null },
         shutter: {
           readoutMs: result.readoutMs ?? [0, 0],

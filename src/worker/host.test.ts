@@ -12,6 +12,7 @@ import type { VideoFrameLike } from './frame.js';
 import { rotateGray } from './gray.js';
 import { createHost } from './host.js';
 import { createInlinePort } from './inline.js';
+import { meanGray } from './process.js';
 import { defaultStages } from './stages.js';
 
 const W = 640;
@@ -120,7 +121,27 @@ describe('worker host with the real stages', () => {
     expect(r.debugFrameIndex).toBe(1234);
     expect(r.thumbnail!.width).toBe(160);
     expect(r.frame).toMatchObject({ path: 'videoframe', format: 'NV12', rotationDeg: 0 });
+    // the frame's mean gray value: the image's own, from every 8th pixel each way
+    let sum = 0;
+    for (const v of image.data) sum += v;
+    expect(Math.abs(r.brightness! - sum / image.data.length)).toBeLessThan(3); // `!`: measured
     expect(vf.closed).toBe(true);
+  });
+
+  it('meanGray: the mean of a sparse grid of pixels, null without any', () => {
+    const flat = { width: 64, height: 48, data: new Uint8Array(64 * 48).fill(137) };
+    expect(meanGray(flat)).toBe(137);
+    // left half black, right half white
+    const half = { width: 64, height: 48, data: new Uint8Array(64 * 48) };
+    for (let y = 0; y < 48; y++) half.data.fill(255, y * 64 + 32, (y + 1) * 64);
+    expect(meanGray(half)).toBe(127.5);
+    // smaller than the grid's step: still its middle pixel
+    expect(meanGray({ width: 5, height: 5, data: new Uint8Array(25).fill(9) })).toBe(9);
+    expect(meanGray({ width: 4, height: 4, data: new Uint8Array(16).fill(137) })).toBe(137);
+    expect(meanGray({ width: 1, height: 1, data: new Uint8Array(1).fill(3) })).toBe(3);
+    expect(meanGray({ width: 0, height: 0, data: new Uint8Array(0) })).toBeNull();
+    // a size without its pixels (the replay's frames): not measured
+    expect(meanGray({ width: 720, height: 1280, data: new Uint8Array(0) })).toBeNull();
   });
 
   it('rotates a transposed (sensor-oriented) frame to the display orientation', async () => {

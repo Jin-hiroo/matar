@@ -11,8 +11,8 @@
  * of each frame's own pose), `?fov=85` (the long-side field of view to start
  * from instead of the 68° prior; the report's `fit` line suggests one),
  * `?exposure=4` (`camera.maxExposureMs`: a shorter exposure against motion
- * blur, ms, where the camera allows it, the ISO raised to keep the
- * brightness), `?edgeGamma=2.6` (`detector.edgeGamma`), `?centre=-2,19`
+ * blur, ms, where the camera allows it, the ISO following the light so the
+ * picture stays as bright as the automatic one), `?edgeGamma=2.6` (`detector.edgeGamma`), `?centre=-2,19`
  * (the lens centre, px from the image centre, set on the saved calibration),
  * `?outline` (each tag's outline drawn on the paper with the pose, like the
  * cube: it stays on the printed squares unless the picture and the pose
@@ -115,6 +115,8 @@ const carryMs =
 const clipFlag = params.has('clip');
 /** how long a clip is, ms */
 const CLIP_MS = 10_000;
+/** the camera's exposure is read for the recording this often, ms */
+const EXPOSURE_READ_MS = 1000;
 /** what became of it (the newest pose event's `stats.camera.exposure`), for the report */
 let exposureStats: CameraExposure | null = null;
 
@@ -382,6 +384,7 @@ async function start(): Promise<void> {
 
   let trackId: string | null = null;
   let focalKey = '';
+  let exposureReadAt = -Infinity;
   tracker.addEventListener('pose', (e) => {
     last = e;
     historyT0 ??= performance.now();
@@ -397,6 +400,17 @@ async function start(): Promise<void> {
       );
     }
     exposureStats = exposure;
+    // for the recording: what the camera reports, once a second (the automatic exposure moves too)
+    const at = performance.now();
+    if (track && at - exposureReadAt >= EXPOSURE_READ_MS) {
+      exposureReadAt = at;
+      const st = track.getSettings() as ExposureSettings;
+      recorder.addExposure(
+        at,
+        typeof st.exposureTime === 'number' ? st.exposureTime / 10 : null,
+        typeof st.iso === 'number' ? st.iso : null,
+      );
+    }
     // the focal length in use: the start value, then each change (also a reset)
     const fc = e.stats.focal;
     if (`${fc.fx} ${fc.source}` !== focalKey) {
@@ -656,6 +670,7 @@ const EXPOSURE_STATES: Record<CameraExposure['state'], string> = {
   unsupported: 'no manual exposure with ISO control here',
   auto: 'the automatic exposure was already that short',
   short: 'set',
+  long: 'too dark for it at the highest ISO: set longer, as bright as the automatic one',
   refused: 'refused or not applied: back to automatic',
 };
 
@@ -762,18 +777,21 @@ function hudText(
     `frame   ${f.path} ${f.format ?? '-'} ${f.codedWidth}×${f.codedHeight} rot ${f.rotationDeg}°  analysed ${e.intrinsics.width}×${e.intrinsics.height}`,
     `tags ${e.detections.length}  err ${e.pose ? e.pose.rmsErrPx.toFixed(2) : '-'} px  jitter ${jitter === null ? '-' : jitter.toFixed(2)} mm (hold still)`,
     `f ${s.focal.fx.toFixed(1)} px (${s.focal.source}${s.focal.stdDevPct === null ? '' : ` ±${s.focal.stdDevPct.toFixed(2)} %`})`,
-    ...(exposureReqMs > 0 ? [exposureHud(s.camera.exposure)] : []),
+    ...(exposureReqMs > 0 ? [exposureHud(s.camera.exposure, s.camera.brightness)] : []),
     e.smoothed ? 'tracking' : 'searching…',
   ].join('\n');
 }
 
 /** The HUD's line on `?exposure=`: whether the short exposure is on, so a blur test isn't run without it. */
-function exposureHud(x: CameraExposure): string {
+function exposureHud(x: CameraExposure, brightness: number | null): string {
+  const gray = brightness === null ? '' : `, gray ${brightness.toFixed(0)}`;
   const now = `${x.timeMs === null ? '?' : x.timeMs.toFixed(1)} ms${x.iso === null ? '' : ` ISO ${x.iso}`}`;
   const asked = x.attempts > 1 ? `, asked ${x.attempts} times` : '';
-  if (x.state === 'short' || x.state === 'auto') return `exposure ${now} (short${asked})`;
-  if (x.state === 'pending') return `exposure: asking for ${exposureReqMs} ms…`;
-  return `exposure ${now}: NOT SHORT (${x.state}${asked})${x.state === 'refused' ? '; reload to ask again' : ''}`;
+  if (x.state === 'short' || x.state === 'auto') return `exposure ${now} (short${asked})${gray}`;
+  if (x.state === 'pending') return `exposure: asking for ${exposureReqMs} ms…${gray}`;
+  if (x.state === 'long')
+    return `exposure ${now}: LONGER than ${exposureReqMs} ms (too dark)${gray}`;
+  return `exposure ${now}: NOT SHORT (${x.state}${asked})${x.state === 'refused' ? '; reload to ask again' : ''}${gray}`;
 }
 
 function drawThumb(w: number, h: number, gray: Uint8Array): void {

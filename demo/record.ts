@@ -17,6 +17,7 @@ import {
   RECORDING_FORMAT,
   round,
   type RecordedClip,
+  type RecordedExposure,
   type RecordedFrame,
   type RecordedMotion,
   type RecordedRender,
@@ -51,6 +52,7 @@ export class Recorder {
   private readonly cameraFrames: number[] = [];
   private readonly motion: RecordedMotion[] = [];
   private readonly clips: RecordedClip[] = [];
+  private readonly exposures: RecordedExposure[] = [];
   /** a frame fell out of the window */
   private dropped = false;
   private motionSensor = 'not asked';
@@ -155,6 +157,17 @@ export class Recorder {
     }
   }
 
+  /** The exposure the camera track reports at `at`: logged when it differs from the last one logged. */
+  addExposure(at: number, timeMs: number | null, iso: number | null): void {
+    const last = this.exposures[this.exposures.length - 1];
+    if (last && last[1] === timeMs && last[2] === iso) return;
+    this.exposures.push([round(at, 1), timeMs, iso]);
+    // the newest row from before the window stays: what was in use when it starts. `!`: length ≥ 2
+    while (this.exposures.length > 1 && at - this.exposures[1]![0] > RECORD_WINDOW_MS) {
+      this.exposures.shift();
+    }
+  }
+
   addClip(clip: RecordedClip): void {
     this.clips.push(clip);
   }
@@ -174,6 +187,7 @@ export class Recorder {
       cameraFrames: this.cameraFrames.slice(),
       motion: this.motion.slice(),
       clips: this.clips.slice(),
+      exposures: this.exposures.slice(),
     };
   }
 }
