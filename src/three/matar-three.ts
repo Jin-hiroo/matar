@@ -11,7 +11,8 @@
  *   last two extrapolated to its time (at most 100 ms and 3 intervals ahead)
  *   is a one-frame spike (a frame where blur left 1–3 badly placed tags) and
  *   is treated like a frame without a pose, unless 3 come in a row: then the
- *   motion restarts there (the filter's jump gate, §5.6). `pose: 'smoothed'` uses the One Euro output
+ *   motion restarts there (the filter's jump gate, §5.6). A pose from 4 tags
+ *   or more that aren't along one line (`trustedPose`) is never one. `pose: 'smoothed'` uses the One Euro output
  *   throughout. Velocities are taken over the frames' **capture intervals**
  *   (`stats.shutter.dtMs`), not their timestamps: a timestamp is the frame's
  *   expected display time, which a 60 Hz screen puts 16.7, 33.3 or 50 ms
@@ -51,6 +52,7 @@ import {
 } from 'three';
 import type { CameraIntrinsics, GrabEvent, Mat4, PoseEvent, Tracker } from '../types.js';
 import { coverFit, frustum } from './fit.js';
+import { trustedPose } from './trust.js';
 import { mmToM } from './units.js';
 
 /**
@@ -295,7 +297,10 @@ export class MatarThree {
     }
     const t = this.motionOf.get(e) ?? e.timestampMs; // every event went through onPose
     let own = false;
-    if (m && (this.poseKind === 'smoothed' || !this.isJump(t, m))) {
+    // a quick turn changes speed by more than the gate allows from one frame to the
+    // next: a pose from enough tags is taken as it is (DEVICE-TESTS.md 2026-11-13)
+    const trusted = this.poseKind === 'raw' && trustedPose(e);
+    if (m && (this.poseKind === 'smoothed' || !this.isJump(t, m, trusted))) {
       this.addSample(t, e.timestampMs, m);
       if (this.mode !== 'live') setPose(this.camera, m);
       // smoothed mode: the filter holds its output for a frame without a pose and for
@@ -334,9 +339,12 @@ export class MatarThree {
    * taken, and one near only the one before drops the last from the velocity.
    * False where the prediction doesn't reach: without a velocity (one pose),
    * or `t` beyond what `predict` extrapolates (MAX_EXTRAPOLATE_MS, 3
-   * intervals), as after a dropout during fast motion.
+   * intervals), as after a dropout during fast motion. And false for a
+   * `trusted` pose (`trustedPose`). One that is off the prediction leaves the
+   * velocity unconfirmed again: the poses after it are held against the last
+   * two poses as well, as after a first or second pose.
    */
-  private isJump(t: number, m: Mat4): boolean {
+  private isJump(t: number, m: Mat4, trusted: boolean): boolean {
     const [s0, s1] = this.samples;
     if (!s0 || !s1 || !(t > s1.t && t - s1.t <= Math.min(MAX_EXTRAPOLATE_MS, 3 * (s1.t - s0.t)))) {
       // after spikes the motion restarts here
@@ -350,9 +358,18 @@ export class MatarThree {
     RAW_P.setFromMatrixPosition(TMP_M).multiplyScalar(mmToM);
     RAW_Q.setFromRotationMatrix(TMP_M);
     const predicted = near(PRED_P, PRED_Q);
-    if (predicted || (!this.checked && (near(s1.p, s1.q) || near(s0.p, s0.q)))) {
-      if (!predicted && !near(s1.p, s1.q)) this.samples.pop(); // s1 was the spike
-      this.checked ||= predicted;
+    if (predicted) {
+      this.checked = true;
+      this.jumps = 0;
+      return false;
+    }
+    const nearLast = near(s1.p, s1.q);
+    const nearBefore = near(s0.p, s0.q);
+    if (trusted || (!this.checked && (nearLast || nearBefore))) {
+      if (!this.checked && !nearLast && nearBefore) this.samples.pop(); // s1 was the spike
+      // a trusted pose off the prediction: the turn may be real or the pose a little
+      // off, so the next ones aren't judged by the velocity it leaves alone
+      this.checked = false;
       this.jumps = 0;
       return false;
     }

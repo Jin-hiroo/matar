@@ -872,7 +872,30 @@ nothing to be compared with: a pose near the last one is taken, and one near
 only the pose before drops the last from the velocity. Only where the
 prediction reaches: with two poses (a velocity) and at most 100 ms and 3 pose
 intervals ahead, the extrapolation limits, so the first pose after a dropout
-during fast motion is taken. Poses more than 250 ms apart, a loss, a new
+during fast motion is taken. And not for a trusted pose (`trustedPose`,
+src/three/trust.ts): one fitted to 4 tags or more (`pose.usedTagIds`) whose
+centres in the image lie at least half a tag side (RMS) off their best-fit
+line, the "not along one line" of §5.4. It is drawn as it is, however far
+from the prediction. A quick turn changes speed from one frame to the next by
+more than the gate allows (at 240 °/s a frame is 8° on from the last: where
+the turn slows to a third within a frame, the next pose is more than 5° from
+a constant velocity), and the pose then replaced was a correct one. On the
+Android test phone at a 4 ms exposure (2026-11-13: a pose on every frame) 22
+poses in 48 s were replaced by the prediction, 21 of them fitted to 4–16
+tags; on 19 the cube's top was drawn more than 80 px from its own pose's
+(164 px median over the 22, 283 px at most). Replayed with the rule, 2 are
+(from 3 tags, and from 4 in a row). In the three recordings of that day no
+pose from 4 tags or more was more than 80 px from the middle of its
+neighbours' (cube top; 3171 poses from 4 or more with a pose on both sides),
+and the two that were came from 1 and 2 tags. Tags in one row are left to the
+gate because the board's tilt about the row is held only by the tags' own
+width: four 32 mm tags in a row, seen from 600 mm with 0.3 px of corner noise,
+put the camera more than 20 mm off in 7 of 400 fits; with the middle two a
+tag side off the row, in 1 of 400. A trusted pose can be that far off too, so
+one that is off the prediction leaves the velocity unconfirmed: the poses
+after it are held against the last poses as well as the prediction (as after
+a first or second pose), and a pose near the one before it drops it from the
+velocity. Poses more than 250 ms apart, a loss, a new
 orientation (other intrinsics size) and a tracker state change (stop, pause,
 restart) start a new motion; pose events queued before then are shown with
 their own pose but add nothing to the velocity. `setBoard()`
@@ -902,7 +925,8 @@ tracker restart: nothing is carried on across it. Where the frames carry no capt
 clock (the canvas path, §6.2), `dtMs` is itself the timestamps' interval and
 nothing changes. On the Android test phone (2026-11-13, with this timing) 52
 of 1158 poses were still taken for spikes, all in quick pans, on frames where
-blur had left 1–6 tags.
+blur had left 1–6 tags; replayed with the trusted poses above, 20 are (18 from
+1–3 tags).
 
 **Carried poses.** A frame without a pose of its own (and one whose pose was
 taken for a spike) is drawn with the last two poses carried on at constant

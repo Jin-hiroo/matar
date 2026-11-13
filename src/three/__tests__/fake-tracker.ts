@@ -10,6 +10,7 @@ import type {
   GrabEvent,
   Mat4,
   PoseEvent,
+  TagDetection,
   Tracker,
   TrackerState,
   TrackerStats,
@@ -72,7 +73,9 @@ export class FakeTracker extends EventTarget implements Tracker {
 
   /**
    * a pose event; `raw` becomes `pose.boardFromCamera` (null: the frame had no
-   * pose), `dtMs` its `stats.shutter.dtMs` (the capture interval; null: none given)
+   * pose), `dtMs` its `stats.shutter.dtMs` (the capture interval; null: none
+   * given), `usedTagIds` the tags it was fitted to (`pose.usedTagIds`),
+   * `detections` the frame's tags
    */
   pose(
     frameId: number,
@@ -81,16 +84,18 @@ export class FakeTracker extends EventTarget implements Tracker {
     raw: Mat4 | null = null,
     timestampMs = frameId * (1000 / 30),
     dtMs: number | null = null,
+    usedTagIds: readonly number[] = [],
+    detections: readonly TagDetection[] = [],
   ): void {
     this.intrinsics = intrinsics;
     const e: PoseEvent = Object.assign(new Event('pose'), {
       frameId,
       timestampMs,
       pose: raw
-        ? { boardFromCamera: raw, rmsErrPx: 0.1, usedTagIds: [], rejectedTagIds: [] }
+        ? { boardFromCamera: raw, rmsErrPx: 0.1, usedTagIds: [...usedTagIds], rejectedTagIds: [] }
         : null,
       smoothed,
-      detections: [],
+      detections: [...detections],
       intrinsics,
       stats: dtMs === null ? STATS : { ...STATS, shutter: { ...STATS.shutter, dtMs } },
       debugFrameIndex: null,

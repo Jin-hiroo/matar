@@ -226,6 +226,14 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       Node to the recorded poses within 0.05 mm / 1e-4 rad; the clip is a
       file of ≥ 20 kB listed in the recording; no requests off the page's
       origin, no request bodies; no Clip button without `?clip`.
+- [x] **C10 Spike gate only for poses from few tags** (`src/three/trust.ts`,
+      `src/three/matar-three.ts`, §7.2 "Spikes"): a raw pose fitted to 4 tags
+      or more that don't lie along one line is drawn as it is. _Accept_: a
+      turn back at 30 mm a frame is drawn frame by frame from 4 tags, and as
+      two spikes from 3 or from 6 in a row; after a trusted pose 28 mm off, a
+      right pose from 1 tag is taken and the 28 mm leave the velocity; a pose
+      from 1 tag near neither of the last two poses is still a spike; in every recording in
+      `tests/recordings/` no trusted pose is drawn with a carried-on one.
 - [x] **C9 Exposure that follows the light** (`ExposureKeeper`,
       `src/camera/exposure.ts`, `meanGray` in `src/worker/process.ts`; §6.1):
       under `camera.maxExposureMs` the picture stays as bright as the
@@ -327,13 +335,16 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       many correct poses were taken for spikes. Android: done 2026-11-13
       (blur at a 10 ms exposure; no rotation rate from the motion sensor).
       iPhone: open.
-- [ ] **DV4** The same pan on the Android phone with `?exposure=4` (C8, C9):
-      a recording. Does the HUD report 4 ms, after how many attempts; does
-      the picture look as bright as without the option and follow a change
-      of light (a hand's shadow, a lamp); how many frames of the pan have a
-      pose, against 79 % on the automatic exposure (2026-11-13); how the cube
-      hidden after 80 ms without one (`?carry=`) looks. With `?clip`: a clip
-      of the pan, for the detector under real blur.
+- [x] **DV4** The same pan on the Android phone with `?exposure=4` (C8, C9):
+      a recording. Done 2026-11-13 (DEVICE-TESTS.md): 4 ms at the first
+      attempt, brightness and grain acceptable to the maintainer, the ISO
+      followed the shading, a pose on 1450 of 1450 frames (79 % on the
+      automatic exposure).
+- [ ] **DV5** Quick pans on the Android phone with `?exposure=4` and the
+      trusted poses (C10): does the cube still jump for a frame in the
+      turns (22 poses in 48 s were drawn 110–280 px off before the rule); a
+      recording, and how many poses `pnpm replay` says were taken for spikes.
+      With `?clip`: a clip of the pan, for the detector under real blur.
 
 ## Later (not v0.1)
 
