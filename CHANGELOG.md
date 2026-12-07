@@ -6,9 +6,6 @@ All notable changes to matar. The format follows
 
 ## [Unreleased]
 
-First device test (Android): tracking worked but felt laggy: the cube trailed the
-paper and the video lagged behind the camera.
-
 ### Changed
 
 - `camera.maxExposureMs`'s first step asks for half the ISO that would keep the
@@ -49,45 +46,6 @@ paper and the video lagged behind the camera.
   responds less to the exposure than a plain tone curve. Through that phone's
   measured response the keeper now takes two steps, about 1.5 s (simulated).
 
-- `MatarThree` drives the camera with each frame's own pose by default (`pose: 'raw'`);
-  the smoothed pose only bridges frames without one. Content no longer trails the
-  paper by the filter's lag. `pose: 'smoothed'` restores the old behaviour.
-- `MatarThree` (`pose: 'raw'`): a frame without a pose gets the last two raw poses
-  extrapolated to its timestamp instead of the smoothed hold pose, which lags. Content
-  no longer jumps for a frame when detection drops out while turning or moving the phone
-  (second Android test). With `background: 'live'` those frames no longer feed the
-  hold pose into the velocity. A loss or a tracker restart clears the velocity.
-- The detector's adaptive threshold is halfway between the local extrema in linear
-  light (`edgeGamma`), not in encoded gray values. Under motion blur longer than about
-  one tag cell, the blurred black borders used to fall above the threshold and whole
-  frames lost every tag (moving the phone on the second Android test). With 9 px
-  cells and 12–14 px of blur, 31 of 32 tags are found (was 16; in a full 720 × 1280
-  demo-board frame at 12 px, 15 of 16, was 0). Same speed. In dark, low-contrast tiles
-  (within 24 DN of white) it keeps the encoded midpoint, so noisy dim frames do as
-  before.
-- The detector's `'auto'` decimation switches to ×2 from 5 px cells (was 8 px);
-  ×2 still finds 99.6 % of tags at 3–4 px/cell.
-- `'auto'` decimation skips its full-resolution search every 8th frame while the
-  previous frame found every ID looked for: there is no small tag left to find, and
-  that frame was the slowest in eight (benchmark close-up p99 4.9 → 3.5 ms).
-- The tracker grabs a frame that came while the worker was busy once the result is
-  back, if the video still shows that frame (`VideoFrame.timestamp` matches the
-  frame callback's `mediaTime`; `videoframe` path). Camera frames presented 16.7 ms
-  apart on a 60 Hz screen were dropped whenever the worker took longer than that,
-  the likely cause of 26.8 analysed fps from a 29.9 fps camera on the second
-  Android test. Still one frame in flight.
-- Pose consensus (`estimatePose`): a second, relaxed pass when the strict one
-  (every corner within `inlierPx`) leaves tags out. A tag agrees with a tag pair
-  there when its shift (the mean of its corner errors) is within `inlierPx` and
-  every corner within 3 × `inlierPx`; its set is used if larger and either the
-  strict set has under half the tags or the relaxed set's tags don't lie along
-  one line.
-  Motion blur longer than a tag cell stretches every tag along the motion while
-  it barely shifts, so blurred frames split into small consensus sets. At 16 px
-  of blur (9 px cells) 5 of 11–13 tags were kept and the camera was 26–58 mm and
-  3–8° off; now all are kept and it is within 3.1 mm and 0.4°. The relaxed test
-  alone kept a misprinted tag when the tags in view lay along one line (up to
-  765 mm off); the two passes are as safe there as the strict test.
 - `MatarThree` (`pose: 'raw'`): a pose fitted to 4 tags or more that don't lie along
   one line is no longer taken for a spike. A quick turn changes speed faster than the
   20 mm / 5° gate allows, so correct poses were replaced by the last motion carried on:
@@ -96,15 +54,7 @@ paper and the video lagged behind the camera.
   from 1–3 tags, the ones blur throws off, and for tags in one row. After a trusted pose
   that is off the prediction, the next poses are also held against the last poses, so a
   trusted pose that was a little off doesn't set the velocity that judges them.
-- `MatarThree` (`pose: 'raw'`): a raw pose more than 20 mm or 5° from the last
-  raw poses extrapolated to its time is drawn like a frame without a pose and
-  adds nothing to the velocity; the third in a row restarts the motion there (the
-  filter's jump gate, which raw mode bypassed). A frame where blur left 1–3
-  badly placed tags no longer throws the content off for a frame. A bad first or
-  second pose doesn't set the velocity that judges the next ones, and a new
-  orientation or a tracker stop, pause or restart starts a new motion.
-- Demo HUD: per-stage worker timings and the delay since the frame; refreshed 5×
-  a second instead of every frame.
+
 - The focal self-calibration is offered only frames held nearly still, or whose
   rolling-shutter skew is known to be small (ARCHITECTURE.md §5.7 step 6: under
   77 px/s at a long side of 1280 px until the readout is measured, about 460 px/s
@@ -128,46 +78,6 @@ paper and the video lagged behind the camera.
   blurred the middle of every swing past the detector (24 px median). Whether a repeat
   takes on that phone is not measured yet.
 
-- `stats.focal.source` and `stdDevPct` went back to `'prior'` and null right after
-  the first estimate, and stayed there until the next one, while the estimated focal
-  length was in use (on the Android test phone for 25.7 s after a jump from the
-  prior). The worker posted the estimate before the result of the frame that made
-  it, whose source was from before; it now posts the result first.
-- Demo: the saved calibration is used after a one-time camera grant too. Camera
-  names aren't listed before Start then, so the demo opens the back camera briefly to
-  get the permission prompt and looks the saved camera up again.
-- Android: the lens rule (use the lowest-numbered back camera) works with current
-  Chrome's labels, `camera N, facing back`. It only matched the older `camera2 N, …`,
-  so on Chrome 155 the tracker kept whichever back camera `facingMode` opened (on the
-  test phone `camera 2`, which the demo's `fit` line puts at an 83–87° long side,
-  against the 68° prior) and reported `lens: 'unknown'`. Infrared back cameras
-  (`…, infrared`) are skipped.
-- `tracker.stop()` during `start()`: `start()` no longer hangs when stopped while
-  waiting for the worker's `ready`, and no longer starts a worker or reports a camera
-  error when stopped while `video.play()` was pending.
-- `tracker.setBoard()` with a frame in flight: that frame's result, solved for the
-  old board, is no longer published as a pose.
-- `tracker.stop()` from a `grab` listener no longer throws; the grabbed frame is
-  closed instead of sent.
-- `tracker.start()` from a `'stopped'` state listener restarts cleanly (the event now
-  fires after the teardown), and `stop()` from a `worker-failed` listener no longer
-  starts the inline fallback anyway.
-- A camera reacquire (a track that ended in the background) still pending across
-  `stop()` and `start()` no longer replaces the new camera and leaks its stream.
-- Focal self-calibration up close: a keyframe's homography fit now qualifies under
-  1 px **or** under 1 mm on the paper (new `FocalEstimatorOptions.maxFitRmsMm`; the
-  mm from the corners' image scale, their spread in the image over that on the
-  board). Up close a pixel is less paper: on a phone at 291 mm and 47–54° tilt the
-  fits were 1.1–1.5 px and no frame qualified, so a fresh start there kept the 68°
-  prior. In the synthetic tests with σ 1–1.4 px at 230–300 mm, 0 of 150 runs
-  calibrated before and 150 of 150 now (f error median 0.13–0.2 %, max 2.2 %).
-- Focal self-calibration from one angle: a prior more than 10 % off is replaced by the
-  median of 5 consecutive good frames that agree within 5 %. This is the jump rule,
-  which only ran after acceptance; it now runs in every state (inside [0.7, 1.4] ×
-  the reference until accepted), so a lens switch back right after a jump is
-  followed too. Accepting still needs 3 viewing directions 10° apart, which needs
-  the phone moved round the board; held at one angle, a phone stayed on its prior
-  20 % short (err 3.4 px against 0.64 px with the right focal length).
 - `MatarThree` (`pose: 'raw'`, and the `'live'` extrapolation) timed motion on the
   frames' timestamps, which are display times: a 60 Hz screen shows frames captured
   33.3 ms apart 16.7, 33.3 or 50 ms apart. A velocity over a 16.7 ms interval is twice
@@ -190,58 +100,6 @@ paper and the video lagged behind the camera.
   (0.5 s later), so this is how an app knows the frames already show it: the demo
   keeps the first short exposure's flash off the screen with it.
 
-- `MatarThree` `background: 'live'`: the newest camera frame with the pose
-  extrapolated to it, for the lowest latency (demo: `?bg=live`). Opt-in: on the
-  first Android test the default `synced` felt better (docs/DEVICE-TESTS.md).
-- Demo: after Start, **Mode** switches between `frame` and `live` without a reload,
-  and **Copy report** copies the last 5 s of timings (fps, per-stage worker times,
-  how old the background and the pose are at render, spacing of the analysed frames,
-  runs of frames without a pose, time in the `grab` event, where the camera was:
-  height above the paper and tilt, how fast the board moved in the image and the
-  camera's reported exposure (so the motion blur in px), tags found and used, the
-  corner error by distance from the image centre, and the focal length that fits
-  tilted frames best, and the camera list) for device-test notes. `?fov=` sets the
-  long-side field of view the tracker starts from; `?exposure=` (ms) sets
-  `camera.maxExposureMs` and reports what became of it. The demo saves the focal length the tracker measures in `localStorage`
-  under the camera's label and starts the next time from it on that camera
-  (`TrackerOptions.intrinsics`, `camera.deviceId` looked up by label), so the
-  calibration isn't redone on every load; `?fresh` forgets it. The report shows the
-  URL options, where the focal length came from, (`calib`) how many frames pass
-  each keyframe rule of the self-calibration (in the window and since Start), the
-  time to the first estimate, and the `err` in mm on the paper. `calib` also splits
-  the homography fit and the one-frame focal length by board speed (a rolling
-  shutter skews a moving board); a `history` line has the camera, focal-length and
-  exposure changes timed from the first frame; the exposure line adds zoom, focus
-  distance and resize mode where reported; a `corners` line has one still frame's
-  detected tag corners (geometry only), which `scripts/refit-corners.ts` refits to
-  tell a lens, a bent sheet and edge placement apart when the corners don't fit a
-  flat board; an `edges` line has how much bigger or smaller the tags look than
-  printed against the board's own spacing (blur with a tone curve unlike the
-  detector's `edgeGamma` moves every edge alike), and `?edgeGamma=` sets
-  `detector.edgeGamma`; a `centre` line splits the one-frame focal length since
-  Start by the image edge the paper recedes towards and fits the lens centre that
-  makes opposite edges agree (the self-calibration takes the lens centre it starts
-  with, the image centre unless given). `?centre=dx,dy` starts the saved calibration
-  from a lens centre that far from the image centre, px. A `wobble` line has how far
-  the cube's top jumps against the paper from frame to frame beyond steady motion,
-  by board speed (where content above the paper appears on it depends only on the
-  camera position, so this is that position's jitter), and `?outline` draws each
-  tag's outline on the paper with the pose: it stays on the printed squares while
-  the picture on screen and the pose agree.
-- `TrackerOptions.camera.maxExposureMs` (opt-in): a shorter exposure against motion
-  blur. About 1 s after the camera opens, an automatic exposure longer than this is
-  set to it with the ISO raised by the same factor (Image Capture manual exposure,
-  Android Chrome); the settings are read back 0.5 s later and the camera goes back to
-  automatic unless it reports the time asked for. Fixed from then on (it doesn't
-  follow the light). `stats.camera.exposure` reports the outcome (`ExposureState`;
-  a new required field of `TrackerStats.camera`, so code that builds stats objects,
-  such as test doubles, needs it).
-  iOS Safari has no exposure constraints: `'unsupported'`. On the Android test phone
-  4 ms kept a pose on every frame of a fast shake where the 10 ms automatic exposure
-  lost 21 of 150. The demo's `?exposure=` now uses it (`?iso=` is gone).
-- Demo hosting on Vercel: `vercel.json` (build `pnpm demo:build`, serve `demo/dist`,
-  immutable hashed assets) and `.vercelignore` (upload only what the build reads).
-  `MATAR_DEMO_URL=<url>` points the demo e2e at a deployed copy.
 - Rolling-shutter correction, on by default (`TrackerOptions.rollingShutter`;
   ARCHITECTURE.md §5.7). A phone sensor reads its rows out over 10–33 ms, so a
   moving board comes out skewed and the pose pays for it with the camera position:
@@ -321,6 +179,164 @@ raw|smoothed` or `--lost-after <ms>` to compare. The summary says how many frame
   before the content hides: this matches a pan reported on a phone ("the cube can't
   keep up, as if stuck to the edge of the screen"), but which of the two a phone
   shows is not measured yet.
+
+## [0.2.0] - 2026-11-24
+
+The first release on npm, as `@jinsa/matar` (`pnpm add @jinsa/matar`; npm doesn't
+accept the bare name `matar`). Earlier builds were only shared as packed
+tarballs.
+
+First device test (Android): tracking worked but felt laggy: the cube trailed the
+paper and the video lagged behind the camera.
+
+### Changed
+
+- `MatarThree` drives the camera with each frame's own pose by default (`pose: 'raw'`);
+  the smoothed pose only bridges frames without one. Content no longer trails the
+  paper by the filter's lag. `pose: 'smoothed'` restores the old behaviour.
+- `MatarThree` (`pose: 'raw'`): a frame without a pose gets the last two raw poses
+  extrapolated to its timestamp instead of the smoothed hold pose, which lags. Content
+  no longer jumps for a frame when detection drops out while turning or moving the phone
+  (second Android test). With `background: 'live'` those frames no longer feed the
+  hold pose into the velocity. A loss or a tracker restart clears the velocity.
+- The detector's adaptive threshold is halfway between the local extrema in linear
+  light (`edgeGamma`), not in encoded gray values. Under motion blur longer than about
+  one tag cell, the blurred black borders used to fall above the threshold and whole
+  frames lost every tag (moving the phone on the second Android test). With 9 px
+  cells and 12–14 px of blur, 31 of 32 tags are found (was 16; in a full 720 × 1280
+  demo-board frame at 12 px, 15 of 16, was 0). Same speed. In dark, low-contrast tiles
+  (within 24 DN of white) it keeps the encoded midpoint, so noisy dim frames do as
+  before.
+- The detector's `'auto'` decimation switches to ×2 from 5 px cells (was 8 px);
+  ×2 still finds 99.6 % of tags at 3–4 px/cell.
+- `'auto'` decimation skips its full-resolution search every 8th frame while the
+  previous frame found every ID looked for: there is no small tag left to find, and
+  that frame was the slowest in eight (benchmark close-up p99 4.9 → 3.5 ms).
+- The tracker grabs a frame that came while the worker was busy once the result is
+  back, if the video still shows that frame (`VideoFrame.timestamp` matches the
+  frame callback's `mediaTime`; `videoframe` path). Camera frames presented 16.7 ms
+  apart on a 60 Hz screen were dropped whenever the worker took longer than that,
+  the likely cause of 26.8 analysed fps from a 29.9 fps camera on the second
+  Android test. Still one frame in flight.
+- Pose consensus (`estimatePose`): a second, relaxed pass when the strict one
+  (every corner within `inlierPx`) leaves tags out. A tag agrees with a tag pair
+  there when its shift (the mean of its corner errors) is within `inlierPx` and
+  every corner within 3 × `inlierPx`; its set is used if larger and either the
+  strict set has under half the tags or the relaxed set's tags don't lie along
+  one line.
+  Motion blur longer than a tag cell stretches every tag along the motion while
+  it barely shifts, so blurred frames split into small consensus sets. At 16 px
+  of blur (9 px cells) 5 of 11–13 tags were kept and the camera was 26–58 mm and
+  3–8° off; now all are kept and it is within 3.1 mm and 0.4°. The relaxed test
+  alone kept a misprinted tag when the tags in view lay along one line (up to
+  765 mm off); the two passes are as safe there as the strict test.
+- `MatarThree` (`pose: 'raw'`): a raw pose more than 20 mm or 5° from the last
+  raw poses extrapolated to its time is drawn like a frame without a pose and
+  adds nothing to the velocity; the third in a row restarts the motion there (the
+  filter's jump gate, which raw mode bypassed). A frame where blur left 1–3
+  badly placed tags no longer throws the content off for a frame. A bad first or
+  second pose doesn't set the velocity that judges the next ones, and a new
+  orientation or a tracker stop, pause or restart starts a new motion.
+- Demo HUD: per-stage worker timings and the delay since the frame; refreshed 5×
+  a second instead of every frame.
+
+### Fixed
+
+- `stats.focal.source` and `stdDevPct` went back to `'prior'` and null right after
+  the first estimate, and stayed there until the next one, while the estimated focal
+  length was in use (on the Android test phone for 25.7 s after a jump from the
+  prior). The worker posted the estimate before the result of the frame that made
+  it, whose source was from before; it now posts the result first.
+- Demo: the saved calibration is used after a one-time camera grant too. Camera
+  names aren't listed before Start then, so the demo opens the back camera briefly to
+  get the permission prompt and looks the saved camera up again.
+- Android: the lens rule (use the lowest-numbered back camera) works with current
+  Chrome's labels, `camera N, facing back`. It only matched the older `camera2 N, …`,
+  so on Chrome 155 the tracker kept whichever back camera `facingMode` opened (on the
+  test phone `camera 2`, which the demo's `fit` line puts at an 83–87° long side,
+  against the 68° prior) and reported `lens: 'unknown'`. Infrared back cameras
+  (`…, infrared`) are skipped.
+- `tracker.stop()` during `start()`: `start()` no longer hangs when stopped while
+  waiting for the worker's `ready`, and no longer starts a worker or reports a camera
+  error when stopped while `video.play()` was pending.
+- `tracker.setBoard()` with a frame in flight: that frame's result, solved for the
+  old board, is no longer published as a pose.
+- `tracker.stop()` from a `grab` listener no longer throws; the grabbed frame is
+  closed instead of sent.
+- `tracker.start()` from a `'stopped'` state listener restarts cleanly (the event now
+  fires after the teardown), and `stop()` from a `worker-failed` listener no longer
+  starts the inline fallback anyway.
+- A camera reacquire (a track that ended in the background) still pending across
+  `stop()` and `start()` no longer replaces the new camera and leaks its stream.
+- Focal self-calibration up close: a keyframe's homography fit now qualifies under
+  1 px **or** under 1 mm on the paper (new `FocalEstimatorOptions.maxFitRmsMm`; the
+  mm from the corners' image scale, their spread in the image over that on the
+  board). Up close a pixel is less paper: on a phone at 291 mm and 47–54° tilt the
+  fits were 1.1–1.5 px and no frame qualified, so a fresh start there kept the 68°
+  prior. In the synthetic tests with σ 1–1.4 px at 230–300 mm, 0 of 150 runs
+  calibrated before and 150 of 150 now (f error median 0.13–0.2 %, max 2.2 %).
+- Focal self-calibration from one angle: a prior more than 10 % off is replaced by the
+  median of 5 consecutive good frames that agree within 5 %. This is the jump rule,
+  which only ran after acceptance; it now runs in every state (inside [0.7, 1.4] ×
+  the reference until accepted), so a lens switch back right after a jump is
+  followed too. Accepting still needs 3 viewing directions 10° apart, which needs
+  the phone moved round the board; held at one angle, a phone stayed on its prior
+  20 % short (err 3.4 px against 0.64 px with the right focal length).
+
+### Added
+
+- `MatarThree` `background: 'live'`: the newest camera frame with the pose
+  extrapolated to it, for the lowest latency (demo: `?bg=live`). Opt-in: on the
+  first Android test the default `synced` felt better (docs/DEVICE-TESTS.md).
+- Demo: after Start, **Mode** switches between `frame` and `live` without a reload,
+  and **Copy report** copies the last 5 s of timings (fps, per-stage worker times,
+  how old the background and the pose are at render, spacing of the analysed frames,
+  runs of frames without a pose, time in the `grab` event, where the camera was:
+  height above the paper and tilt, how fast the board moved in the image and the
+  camera's reported exposure (so the motion blur in px), tags found and used, the
+  corner error by distance from the image centre, and the focal length that fits
+  tilted frames best, and the camera list) for device-test notes. `?fov=` sets the
+  long-side field of view the tracker starts from; `?exposure=` (ms) sets
+  `camera.maxExposureMs` and reports what became of it. The demo saves the focal length the tracker measures in `localStorage`
+  under the camera's label and starts the next time from it on that camera
+  (`TrackerOptions.intrinsics`, `camera.deviceId` looked up by label), so the
+  calibration isn't redone on every load; `?fresh` forgets it. The report shows the
+  URL options, where the focal length came from, (`calib`) how many frames pass
+  each keyframe rule of the self-calibration (in the window and since Start), the
+  time to the first estimate, and the `err` in mm on the paper. `calib` also splits
+  the homography fit and the one-frame focal length by board speed (a rolling
+  shutter skews a moving board); a `history` line has the camera, focal-length and
+  exposure changes timed from the first frame; the exposure line adds zoom, focus
+  distance and resize mode where reported; a `corners` line has one still frame's
+  detected tag corners (geometry only), which `scripts/refit-corners.ts` refits to
+  tell a lens, a bent sheet and edge placement apart when the corners don't fit a
+  flat board; an `edges` line has how much bigger or smaller the tags look than
+  printed against the board's own spacing (blur with a tone curve unlike the
+  detector's `edgeGamma` moves every edge alike), and `?edgeGamma=` sets
+  `detector.edgeGamma`; a `centre` line splits the one-frame focal length since
+  Start by the image edge the paper recedes towards and fits the lens centre that
+  makes opposite edges agree (the self-calibration takes the lens centre it starts
+  with, the image centre unless given). `?centre=dx,dy` starts the saved calibration
+  from a lens centre that far from the image centre, px. A `wobble` line has how far
+  the cube's top jumps against the paper from frame to frame beyond steady motion,
+  by board speed (where content above the paper appears on it depends only on the
+  camera position, so this is that position's jitter), and `?outline` draws each
+  tag's outline on the paper with the pose: it stays on the printed squares while
+  the picture on screen and the pose agree.
+- `TrackerOptions.camera.maxExposureMs` (opt-in): a shorter exposure against motion
+  blur. About 1 s after the camera opens, an automatic exposure longer than this is
+  set to it with the ISO raised by the same factor (Image Capture manual exposure,
+  Android Chrome); the settings are read back 0.5 s later and the camera goes back to
+  automatic unless it reports the time asked for. Fixed from then on (it doesn't
+  follow the light). `stats.camera.exposure` reports the outcome (`ExposureState`;
+  a new required field of `TrackerStats.camera`, so code that builds stats objects,
+  such as test doubles, needs it).
+  iOS Safari has no exposure constraints: `'unsupported'`. On the Android test phone
+  4 ms kept a pose on every frame of a fast shake where the 10 ms automatic exposure
+  lost 21 of 150. The demo's `?exposure=` now uses it (`?iso=` is gone).
+- Demo hosting on Vercel: `vercel.json` (build `pnpm demo:build`, serve `demo/dist`,
+  immutable hashed assets) and `.vercelignore` (upload only what the build reads).
+  `MATAR_DEMO_URL=<url>` points the demo e2e at a deployed copy.
 
 ## [0.1.0] - 2026-10-20
 
