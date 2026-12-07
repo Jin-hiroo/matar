@@ -352,9 +352,13 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       DEVICE-TESTS.md 2026-12-08),
       and a recording.
       Done 2026-12-08: 0.75 s, one correction (DEVICE-TESTS.md).
-- [ ] **DV7** Start on the Android phone with `?exposure=4` (the demo's
+- [x] **DV7** Start on the Android phone with `?exposure=4` (the demo's
       flash guard on by default): is the first short exposure's flash off
       the screen (`?flash=0` shows it, to compare); a recording.
+      Done 2026-12-08: "slight flickering", the guard let go between two
+      corrections (DEVICE-TESTS.md).
+- [ ] **DV8** The same with the guard held until the keeper is done: any
+      flicker left after Start; a recording.
 
 ## Later (not v0.1)
 

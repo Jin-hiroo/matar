@@ -2300,3 +2300,28 @@ once".
   at 140 throughout the flash, then 140 → 150 over 0.5 s, at most 0.9 gray
   levels from one frame to the next. Not seen on the phone yet: TASKS.md DV7.
 - **Other:** a pose on 143 of 143 frames; focal length 1151.6 px (saved).
+
+Then with that guard (`/v/2026-12-08-0226/` with
+`?exposure=4&edgeGamma=2.6&outline`; file
+`matar-recording-20261208-024439.json`: 5.3 s from Start, 160 frames, the
+phone still; TASKS.md DV7). The maintainer: "slight flickering".
+
+- **Exposure and brightness:** automatic 10 ms reported as ISO 250, mean
+  gray 145. The first step: 4 ms at ISO 624, gray 196. Two corrections this
+  time: ISO 312 (gray 154, 0.8 s after the step) and 258 (gray 143, 0.8 s
+  after that); 1.6 s too bright in all.
+- **The flicker:** replayed through the guard (the recording has no
+  `asking`, so each request is put just before the frame that shows it and
+  its confirmation 0.5 s later), the screen was 145 through the first step
+  and the first correction. The guard then let go, as 154 was within 8 % of
+  145, and faded towards 150; the second correction 0.3 s later put 143 on
+  the screen: a step of 6 gray levels in one frame.
+- **Since:** the guard holds until the camera has gone 0.5 s on the short
+  exposure without a request (the keeper asks again within its 0.25 s
+  window while it is still correcting), and over at least 7 measured frames
+  (the keeper's 5 take longer on a slow camera), counted like the keeper's
+  window from the first measured one, then fades. Through this recording:
+  142.5–145 on the screen after the switch, at most 0.3 gray levels from one
+  frame to the next (0.8 through the previous recording). Not seen on the
+  phone yet: TASKS.md DV8.
+- **Other:** a pose on 160 of 160 frames; focal length 1133.7 px (saved).

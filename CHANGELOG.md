@@ -254,11 +254,11 @@ paper and the video lagged behind the camera.
   phone the picture under `?exposure=4`, held as bright as the automatic exposure,
   felt dark, and 1.5 looked right. With `?exposure=` the demo also keeps the first
   short exposure's flash off the screen (demo/flash.ts; `?flash=0` shows it; not with
-  `bg=live`): from the first step's request (`exposure.asking`) until the keeper has
-  brought the picture back, each frame is drawn as much darker as it is brighter than
-  under the automatic exposure, then faded back over 0.5 s. Through the phone's
-  recording of 2026-12-08 the screen stays within a gray level of the automatic
-  exposure's picture (the camera's picture went 140 → 188 → 149).
+  `bg=live`): from the first step's request (`exposure.asking`) until the keeper is
+  done (0.5 s and 7 measured frames without a request), each frame is drawn as much darker as it is brighter
+  than under the automatic exposure, then faded back over 0.5 s. Through the phone's
+  two recordings of 2026-12-08 (140 → 188 → 149, and 145 → 196 → 154 → 143) the screen
+  moves by at most a gray level from one frame to the next.
 - `MatarThree.update()` returns `carriedMs`: 0 when the frame on screen is drawn with
   its own pose, otherwise how long before it the last such frame was captured (the
   frame had no pose, or its pose was taken for a spike, and the last poses were
