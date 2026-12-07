@@ -22,3 +22,4 @@ export { DEFAULT_FOV_PRIOR_DEG, focalPrior } from './intrinsics.js';
 export { ippeRotations, ippeTranslation } from './ippe.js';
 export { PoseProblem, refinePose, type RefineOptions } from './refine.js';
 export { tagPairConsensus } from './consensus.js';
+export { createShutterEstimator, SHUTTER_DEFAULTS, type ShutterOptions } from './shutter.js';

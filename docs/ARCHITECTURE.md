@@ -15,7 +15,8 @@ getUserMedia (rear main lens)
   │    grab frame N ──────────── transfer ──▶  to gray (§6)
   │    'grab' event N: matar/three           detect tags (§4)
   │      uploads the same frame for display      │ quads → decode → sub-pixel corners
-  │      (texture ring, §7.2)                    pose (§5)
+  │      (texture ring, §7.2)                    rolling-shutter correction (§5.7)
+  │                                              pose (§5)
   │                                              │ homography → IPPE → LM, outliers
   │                                              focal self-calibration (§5.5)
   │  ◀──────────────── result N ─────────────────┘
@@ -383,6 +384,10 @@ refine from the board:
    poor homography can't inflate it). Up close a pixel is less paper, and a
    phone at 291 mm and 47–54° tilt had fits of 1.1–1.5 px, none under 1 px
    (DEVICE-TESTS.md, 2026-10-23).
+   The worker offers only frames that a rolling shutter can't have skewed by
+   more than 0.18 % of the long side (§5.7 step 6): a moving frame's skew
+   reads as another focal length, and the corners offered are the corrected
+   ones.
 3. **Closed form** (RESEARCH.md §2.5): per keyframe, the homography H (DLT,
    §5.2) from board (x, z) mm to **centred, scaled pixels**
    ((u − cx)/L, (v − cy)/L), L = the frame's long side, gives two linear
@@ -450,6 +455,117 @@ last pose; then the output is null and the filter resets. The tracker emits a
 `smoothed !== null` as tracking. `smoothing: false` → `smoothed` is the raw
 pose, no hold.
 
+### 5.7 Rolling shutter (`src/pose/shutter.ts`, worker)
+
+A phone sensor reads its rows out one after another over a readout time T
+(10–33 ms), so a board that moves in the image comes out skewed. A homography
+takes the skew up: the pose still fits the tags, and pays for it with the
+camera position, so content above the paper slides while the phone moves. The
+skew also reads as another focal length (the one-frame f moves by ±10–20 % at
+600–1200 px/s with a 30 ms readout; simulated, DEVICE-TESTS.md 2026-10-24).
+Browsers don't report T, so it is measured from the tags' own motion, and each
+frame's corners are moved to one instant before the pose is solved
+(`TrackerOptions.rollingShutter`, default true).
+
+1. **Model.** A corner at image position a along the readout axis is captured
+   T · (a − a_ref) / size after the corners' centroid a_ref. The axis and the
+   sign depend on the sensor and on how the phone is held, so there is one
+   signed T per image axis: `readoutMs` = [Tx, Ty] across the frame's width
+   and height (+ = read out towards +x / +y). The one the sensor doesn't have
+   comes out near 0. The worker keeps one estimator per frame size and screen
+   angle; a new board keeps the readout (it is the camera's).
+2. **Motion** (`correct`, before the pose). The corners' shifts since the
+   previous frame, over the tags seen in both, are fitted with an affine field
+   Δ = a + B (p − centroid) (least squares; one tag: its mean shift); over
+   the frame interval that is each corner's velocity, and tags new in this
+   frame get one too. A frame has no motion, is passed on as detected and
+   teaches nothing when there is no previous frame 4–150 ms before, no tag in
+   both, the shifts don't fit the field (RMS above 1.5 px at a long side of
+   1280 px plus 10 % of the mean shift: a cut to another view, a wrong
+   timestamp), or the correction would move a corner by more than 5 % of the
+   long side. A previous frame 150–1000 ms before gives no velocities to
+   correct with, only a speed for step 6.
+3. **Correction.** Every corner is moved to the centroid's instant:
+   c − v · (Tx (u − u_ref) / width + Ty (v − v_ref) / height). The pose
+   (§5.2–5.4) and the focal keyframes (§5.5) use these corners;
+   `result.detections` stay as detected, and `pose.rmsErrPx` is against the
+   corrected ones.
+4. **Self-calibration** (`add`, after the pose). With the pose fitted to the
+   corrected corners, the residuals as a function of the readout are
+   r(T) = r + D (T − T̂): D's two columns are the corners' velocities times
+   their readout positions, T̂ the readout in use. The pose would refit, and
+   so would the focal length (a wrong one leaves its own residuals on tilted
+   views), so only the part of D outside the column space of
+   J = ∂r/∂(pose, ln f) counts: A = Dᵀ P D, g = Dᵀ P r with
+   P = I − J (JᵀJ)⁻¹ Jᵀ, corners weighted like the pose's Huber loss. Over
+   frames, (ΣA + ridge · I) T = Σ (A T̂ − g). The ridge keeps T at 0 until the
+   frames have said enough; the sums are scaled down to `infoCap` before each
+   addition, so newer frames overrule older ones. A frame counts with ≥ 4 tags
+   that the pose used and the previous frame saw, and a pose RMS ≤ 3 px (at
+   1280 px). A frame holding still adds nothing (D ≈ 0), a fast one the most.
+   |T| ≤ 40 ms per axis.
+5. **Time between frames** (`FrameProcessor`). `timestampMs` is the expected
+   display time, which a 60 Hz screen moves to 16.7, 33 or 50 ms after the
+   frame before for a camera that delivers one every 33 ms; a velocity from
+   it is off by up to a factor of two. Where the frame carries a capture time
+   (`VideoFrame.timestamp`) and its interval is 0.4–2.5 × the display
+   interval, that one is used; otherwise the display interval.
+6. **What is left, and the focal gate.** `skewPx` is how far apart the readout
+   may still leave a frame's corners across the frame: its speed (the RMS of
+   the fitted field over the corners of the tags in both frames: a turn about
+   the view axis or an approach moves them with no mean shift, and the
+   corners' noise stays out) times the larger of what isn't known of
+   the readout (30 ms / √(1 + information / ridge)) and what isn't taken out
+   (a quarter of |T|: the velocity is a backward difference, half a frame
+   old). The focal self-calibration is offered a frame only when that is
+   ≤ 0.18 % of the long side (2.3 px at 1280 px): frames under 77 px/s before
+   the readout is measured, and with a 20 ms readout measured, under about
+   460 px/s. With `rollingShutter: false` nothing is measured, so it stays at
+   frames held nearly still. A device that analyses only 5 frames a second
+   still calibrates when held still (the speed over the gap); with frames
+   more than 1 s apart nothing is offered. Before this gate the jump rule (§5.5 step 6)
+   followed moving frames: 949 → 1333 → 1002 → … px in the simulated session
+   below, and the demo saved whichever value was in use.
+
+**What it costs.** One pose per frame is right for one instant. Content near
+the middle of the tags in view, on the paper or above it, is drawn where the
+frame shows it. Content on the paper far from there is off against the frame
+by its speed × T × its distance from the centroid as a share of the frame,
+where the uncorrected pose kept the paper's outline and put the error into the
+height. Simulated at a median 800 px/s with a 20 ms readout: the cube's top
+5.1 → 0.9 px RMS and the board origin 1.0 → 0.3 px, the tags' centres round
+the page 0.9 → 3.1 px. Apps whose content is flat and spread over the whole
+mat may prefer `rollingShutter: false`.
+
+**Simulated** (tests/synthetic/pose-shutter.test.ts, shutter-pipeline.test.ts:
+the demo board at 720 × 1280, hand-held at 520 mm, 0.2 px corner noise, 3 % of
+tags missed, the focal length 2 % long): readouts of 20 and −30 ms along x and
+25 and −12 ms along y are found within 1 ms after 12 s of quick movement, the
+other axis within 2.5 ms; with the focal length 14 % short or 16 % long, 20 ms
+is found within 0.3 ms; with a global shutter |T| stays under 1.5 ms. The top
+of the demo's 50 mm cube against the frame: 1.4 → 0.4 px RMS moved slightly
+(median 220 px/s), 5.1 → 0.9 px moved quickly (median 800 px/s). A whole
+session through `FrameProcessor` (still, slight and quick stretches from four
+sides): from the 68° prior the focal length goes 949 → 1134 px and then stays
+within 1 %, from a saved 1282 px likewise; the readout comes out at 18–19 ms
+and the cube's top while moving at 1.1 px instead of 3.7 px. On display times
+alone (frames 0–67 ms apart for a true 33 ms) a 20 ms readout is measured as
+about 15 ms.
+
+**On a phone** (Android test phone, Chrome 157, one 54 s recording replayed,
+DEVICE-TESTS.md 2026-11-13): its frames show little rolling shutter. A direct
+search over fixed readouts on the 267 frames moving at 300–1500 px/s puts the
+best fit at 0 ms along x and 5–10 ms along y, where the pose's reprojection
+error is 0.85 px against 0.87 px with no correction; a 20 ms readout along x
+gives 1.38 px. The estimator settled at −8 ms along y and wandered from −10
+to −4.5 ms along x, and the fit with its correction was slightly worse than
+without (0.83 against 0.73 px at 600–1000 px/s). The correction moved the
+cube's top by 0.9 px (median) at 300–600 px/s and 2.9 px above 1000 px/s. So on
+that phone the correction has no measurable benefit and its x readout is not
+real. Still open: why the estimator finds an x readout there, a phone whose
+frames are skewed more, and whether `VideoFrame.timestamp` is a capture clock
+on iOS Safari (if not, step 5 falls back to display times there).
+
 ## 6. Camera, frames and the worker (`src/camera/`, `src/worker/`, `src/tracker/`)
 
 Sources for everything below: RESEARCH.md §1.
@@ -491,19 +607,83 @@ tests collect real labels (DEVICE-TESTS.md).
 
 **Exposure** (`camera.maxExposureMs`, opt-in; src/camera/exposure.ts). Motion
 blur longer than about a tag cell loses tags; the automatic exposure on the
-Android test phone was 10–30 ms. A shorter one costs light, so the ISO goes up
-by the same factor. About 1 s after each camera opens (start or reacquire,
+Android test phone was 10–30 ms. A shorter one costs light, so the ISO goes up.
+About 1 s after each camera opens (start or reacquire,
 for the automatic exposure to settle), if the track offers Image Capture's
 `exposureMode: 'manual'` with `exposureTime` (100 µs units) and `iso`, and its
 current exposure is longer than the maximum: set `exposureTime` to the
-maximum and `iso` to current × old / new time, each clamped to its range.
-0.5 s later read the settings back; unless the exposure time is the one asked
-for (± 100 µs), go back to `exposureMode: 'continuous'`. Chrome once took the
-ISO but kept 10 ms while resolving `applyConstraints`. The outcome is
+maximum and `iso` to current × old / new time × 0.5 (`FIRST_STEP_GAIN`), each
+clamped to its range and rounded to its `step` if it has one (a camera that
+rounds an ISO between steps would report more than 10 % from the one asked). The half aims low: the test phone's ISO report under its
+automatic exposure was about twice the gain in use, so the full factor drew the
+picture too bright (mean gray 137 → 178) until the keeper below brought the ISO
+back to about half (624 → 318), and the brightest parts of the picture clipped
+meanwhile, which showed as a brief colour change after Start (DEVICE-TESTS.md
+2026-12-08). On a camera whose report is the gain, the first step is half as
+bright and the keeper raises it in one step; a picture too dark loses nothing
+the keeper can't bring back.
+0.5 s later read the settings back; if the exposure time isn't the one asked
+for (± 100 µs), or the ISO reported is more than 10 % from the one asked for,
+ask again, up to 4 times in all (`EXPOSURE_ATTEMPTS`), then go
+back to `exposureMode: 'continuous'`. On the Android test phone Chrome
+resolved `applyConstraints` and took the ISO but sometimes kept 10 ms, and at
+other times took both, with the same request (4 ms held on 2026-10-28 and not
+on 2026-11-13, DEVICE-TESTS.md); asking once left that session at 10 ms, where
+a quick pan blurs past the detector. Whether a repeat takes on that phone is
+not measured yet. The outcome is
 `stats.camera.exposure` (`ExposureState`: `off`, `pending`, `unsupported`,
-`auto` when it was already that short, `short`, `refused`). The manual
-exposure stays fixed and doesn't follow later changes of light, and the ISO
-cap can leave dim scenes darker. Chrome on Android offers it; iOS Safari has
+`auto` when it was already that short, `short`, `refused`; `attempts`: how
+many times the exposure in use was asked; `asking`: a request is with the camera,
+sent and not yet confirmed or refused, while the frames may already show it).
+
+A manual exposure doesn't follow the light by itself, and the ISO the phone
+reports under its automatic exposure isn't always the gain in use (the first
+step then gives a picture darker or brighter than the automatic one). So the
+brightness is held from the image (`ExposureKeeper`): the worker reports each
+frame's mean gray value (`meanGray`: every 8th pixel each way, 0–255;
+`result.brightness`, `stats.camera.brightness`), its running mean while the
+exposure was still automatic is the reference (unless it is under 24 or over
+240: a covered lens or a burnt-out picture is nothing to hold, and the first
+usable window under the manual exposure is taken instead, as when no frame came
+before the first step: it aimed low, so that may be darker than the automatic
+picture, never clipped), and under the manual exposure
+the mean over each 0.5 s (at least 5 frames; 0.25 s from the first step until the
+picture is first as bright as the reference, so a wrong first step shows less long)
+is compared with it. More than 6 % off, time × ISO is changed by
+(reference / mean)^p, at most × or ÷ 2 a step. p starts at 2.5; after each change
+it is what that change showed (the gray value's change against the exposure's, from
+the window before it to the one after), within 1–4. A gray value goes with the
+light to a power of about 1 / 2.2 in a plain tone curve, and to 1 / 2 to 1 / 3.4 on
+the test phone's picture of the sheet, where a fixed 1.6 took three steps and 3.2 s
+to settle a too-bright first step; a fixed power more than twice the camera's own
+swings for ever, which the measured one doesn't (simulated:
+src/camera/exposure.test.ts). The ISO asked for is divided by what the camera made
+of the last one asked for (within the 10 % that counts as taken): a camera that
+always lands 8 % high would otherwise be asked for the same ISO for ever, 8 % too
+bright. The change goes to the ISO first, at the maximum time (or the camera's shortest, if
+that is longer); with the
+ISO at its lowest the time gets shorter; with it at its highest the time gets
+longer than the maximum, up to 33 ms (`long`: the blur comes back, the
+brightness stays). Every change is confirmed like the first step, and a
+camera that stops taking the time is left on automatic (`refused`). An
+exposure left automatic (`auto`) is read again every second and shortened
+once it is longer than the maximum. Simulated only (a camera whose gray value
+follows light × time × gain, src/camera/exposure.test.ts): the brightness is
+held within 6.5 % through four changes of light between × 0.5 and × 1.4, in
+at most 12 requests; not measured on a phone.
+
+A camera track has one exposure, and the picture behind the content is made
+of the same frames the tracker analyses: the short exposure is what the user
+sees too, as bright as the automatic one but grainier from the higher ISO. A
+browser gives no second exposure for the preview. The maintainer on the
+Android phone's picture at a fixed 4 ms and ISO 624 (2026-11-13): hard to see
+clearly, and it should follow small changes of light. On the phone's own
+automatic exposure the same pans lost the pose on 21 % of the frames, at
+image speeds (measured end to end across each loss, so lower bounds) that a
+4 ms exposure keeps under the detector's 12 px of blur for at most 58 of 62
+losses (DEVICE-TESTS.md 2026-11-13, second recording): hence the short
+exposure, held as bright as the automatic one. The option stays opt-in.
+Chrome on Android offers it; iOS Safari has
 no exposure constraints (RESEARCH.md §1.4). On the test phone, 4 ms (ISO 624)
 kept a pose on 150 / 150 frames at 442 / 958 px/s where 10 ms lost 21 of 150
 at 289 / 753 px/s, with the same corner error when held still (DEVICE-TESTS.md,
@@ -551,7 +731,9 @@ match worker frames to displayed frames (timestamps), so they aren't in v0.1.
 
 Frame timing: `rVFC` metadata `mediaTime`/`presentedFrames` identify frames;
 `timestampMs` is `performance.now()`-based (`metadata.expectedDisplayTime` or
-`now`), used for filter dt.
+`now`), used for filter dt. The worker times the tags' motion on the frame's
+own `VideoFrame.timestamp` where that is usable (§5.7 step 5); the canvas path
+has only `timestampMs`.
 
 **Late grab.** Camera frames are presented on display refreshes, so at 30 fps on
 a 60 Hz screen some arrive 16.7 ms after the previous one. A worker that takes
@@ -577,9 +759,15 @@ normative types are `MainToWorker`, `WorkerToMain` and `WorkerOptions` in
   timestampMs, display size and screen angle, and exactly one of a transferred
   `videoFrame` or a transferred `gray` buffer), `dispose`.
 - worker → main: `ready`; `result` (frameId, timestampMs, analysed size,
-  detections, the raw pose, **the intrinsics and `focalSource` the frame was
-  solved with**, timings, the gray buffer back for reuse, and with `debug` the
-  test video's `debugFrameIndex`); `intrinsics` (a new estimate); `error`
+  detections as detected, the raw pose, **the intrinsics and `focalSource` the
+  frame was solved with**, `readoutMs` (the rolling-shutter readout in use,
+  §5.7; absent means [0, 0]), `motionDtMs` (the interval to the frame before
+  that its motion was timed over, §5.7 step 5; null for the first frame or a
+  clock that didn't advance) and `speedPxS` (the estimator's image speed
+  after this frame), which the tracker reports as `stats.shutter.dtMs` and
+  `.speedPxS`, `brightness` (the frame's mean gray value, §6.1;
+  `stats.camera.brightness`), timings, the gray buffer back for reuse, and
+  with `debug` the test video's `debugFrameIndex`); `intrinsics` (a new estimate); `error`
   (code, message); `fallback` (the frame was opaque and can't be copied:
   the tracker switches to the canvas path). Every `frame` gets exactly one
   reply (`result`, `fallback` or `error`), so the in-flight flag always
@@ -643,8 +831,8 @@ coordinates sits on the paper. `ar.update()`:
 2. sets `scene.background` to that frame's texture with the cover crop (§7.3);
 3. copies the frame's own `pose.boardFromCamera` (option `pose: 'raw'`, the
    default; for a frame without one that is still tracking, the last two raw
-   poses extrapolated to its timestamp as in `live` below, or the smoothed
-   pose before any raw one) or the smoothed pose (`pose: 'smoothed'`),
+   poses carried on to its capture time (§7.2, Timing) as in `live` below, or
+   the smoothed pose before any raw one) or the smoothed pose (`pose: 'smoothed'`),
    translation × `mmToM`, into
    `camera.matrix` and `decompose`s it into `position`/`quaternion`/`scale`
    (three recomputes `matrixWorld` from these on every render, so setting
@@ -656,8 +844,9 @@ camera.coordinateSystem, camera.reversedDepth)` from §2.6 with the crop
    intrinsics of §7.3, `n`/`f` = `camera.near`/`camera.far` (metres), and
    `projectionMatrixInverse` = its inverse. Calling
    `camera.updateProjectionMatrix()` overwrites this until the next `update()`.
-5. returns `{ tracking: smoothed !== null, frameId }` so apps can hide content
-   when lost.
+5. returns `{ tracking: smoothed !== null, frameId, carriedMs }` so apps can
+   hide content when lost, or when the camera has been carried on too long
+   without a pose of the frame's own (`carriedMs`, §7.2 "Carried poses").
 
 ### 7.2 Same-frame display (texture ring)
 
@@ -705,18 +894,94 @@ nothing to be compared with: a pose near the last one is taken, and one near
 only the pose before drops the last from the velocity. Only where the
 prediction reaches: with two poses (a velocity) and at most 100 ms and 3 pose
 intervals ahead, the extrapolation limits, so the first pose after a dropout
-during fast motion is taken. Poses more than 250 ms apart, a loss, a new
+during fast motion is taken. And not for a trusted pose (`trustedPose`,
+src/three/trust.ts): one fitted to 4 tags or more (`pose.usedTagIds`) whose
+centres in the image lie at least half a tag side (RMS) off their best-fit
+line, the "not along one line" of §5.4. It is drawn as it is, however far
+from the prediction. A quick turn changes speed from one frame to the next by
+more than the gate allows (at 240 °/s a frame is 8° on from the last: where
+the turn slows to a third within a frame, the next pose is more than 5° from
+a constant velocity), and the pose then replaced was a correct one. On the
+Android test phone at a 4 ms exposure (2026-11-13: a pose on every frame) 22
+poses in 48 s were replaced by the prediction, 21 of them fitted to 4–16
+tags; on 19 the cube's top was drawn more than 80 px from its own pose's
+(164 px median over the 22, 283 px at most). Replayed with the rule, 2 are
+(from 3 tags, and from 4 in a row). In the three recordings of that day no
+pose from 4 tags or more was more than 80 px from the middle of its
+neighbours' (cube top; 3171 poses from 4 or more with a pose on both sides),
+and the two that were came from 1 and 2 tags. Tags in one row are left to the
+gate because the board's tilt about the row is held only by the tags' own
+width: four 32 mm tags in a row, seen from 600 mm with 0.3 px of corner noise,
+put the camera more than 20 mm off in 7 of 400 fits; with the middle two a
+tag side off the row, in 1 of 400. A trusted pose can be that far off too, so
+one that is off the prediction leaves the velocity unconfirmed: the poses
+after it are held against the last poses as well as the prediction (as after
+a first or second pose), and a pose near the one before it drops it from the
+velocity. Poses more than 250 ms apart, a loss, a new
 orientation (other intrinsics size) and a tracker state change (stop, pause,
 restart) start a new motion; pose events queued before then are shown with
 their own pose but add nothing to the velocity. `setBoard()`
 isn't visible to `MatarThree`: if the new board puts the camera elsewhere, its
 first two poses are taken for spikes and the third restarts the motion.
 
+**Timing.** Velocities, the 100 ms and 250 ms limits and the 3-interval reach
+are measured on a motion clock: the sum of the pose events' capture intervals
+(`stats.shutter.dtMs`, the interval the worker timed the frame's motion over,
+§5.7 step 5), not the frames' timestamps. A timestamp is the frame's expected
+display time. The camera and the screen aren't in step, so a 60 Hz screen puts
+frames captured 33.3 ms apart 16.7, 33.3 or 50 ms apart (in one run of the
+demo in Chromium with the 30 fps fake camera, 38 of 337 intervals were 16.7 ms
+and 37 were 50 ms).
+A velocity over a 16.7 ms timestamp interval is twice too fast, and carried
+over a following 50 ms interval it lands three capture steps on instead of one.
+Above about 10 mm or 2.5° per frame (300 mm/s, 75 °/s) that prediction was
+more than 20 mm or 5° from the next, correct, pose, which was then taken for a
+spike and replaced by the prediction. In a simulated pan with those display
+intervals (tests/replay), 5, 15 and 20 of 360 poses were replaced at peak turn
+rates of 84, 126 and 188 °/s, each drawing the cube's top 100–235 px off for
+that frame; on the motion clock 0, 0 and 2 are, and the cube's top stays
+within 2.5, 3.7 and 5.5 px. An event without an interval (the first frame, a
+tracker that reports none) advances the clock by its timestamp's step, and a
+step that isn't forward (a clock running backwards) ends the motion like a
+tracker restart: nothing is carried on across it. Where the frames carry no capture
+clock (the canvas path, §6.2), `dtMs` is itself the timestamps' interval and
+nothing changes. On the Android test phone (2026-11-13, with this timing) 52
+of 1158 poses were still taken for spikes, all in quick pans, on frames where
+blur had left 1–6 tags; replayed with the trusted poses above, 20 are (18 from
+1–3 tags).
+
+**Carried poses.** A frame without a pose of its own (and one whose pose was
+taken for a spike) is drawn with the last two poses carried on at constant
+velocity, for as long as the filter's loss hold keeps `tracking` true
+(300 ms). That is right for a frame or two of steady motion and wrong when the
+phone speeds up or slows down. In a quick pan recorded on the Android test
+phone (±17° every 0.7 s, a 10 ms exposure) the frames in the middle of every
+swing found no tag for 130–230 ms: the last poses, at the turn where the phone
+is nearly still, held the camera there, so the cube stood still on the screen
+while the paper swung across it, and was 290–330 px (median; 720 px wide
+frame) from the next measured pose when that came. `update()` returns
+`carriedMs`: 0 when the frame is drawn with its own pose, otherwise how long
+before it the last such frame was captured (motion clock; `Infinity` if there
+is none in this motion). With `background: 'live'` the camera always stands
+for the newest video frame, so there it is how long after the last frame with
+its own pose that video frame is, the usual lead of the video over the poses
+(33 ms, 67 ms 90th percentile, on the Android test phone) included. With
+`pose: 'smoothed'` a frame counts as drawn with its own pose while the
+smoothed pose is within the filter's default jump gate (20 mm, 5°) of it:
+beyond that the filter held its output (§5.6). Hiding content beyond some
+`carriedMs` is the app's choice. The demo hides it after 80 ms (`?carry=`; plus 70 ms in `live`
+mode): in a simulation of that
+pan (tests/synthetic/pan.test.ts) the cube's top is then drawn 42 px off
+(median; 47 px 90th percentile) on the 2 carried frames of each loss and not
+at all on the rest, against 138 px (262 px) when shown throughout.
+
 **`background: 'live'`** trades exact registration for latency: a
 `VideoTexture` of the tracker's `<video>` shows the newest camera frame (no
 worker delay), and `update()` extrapolates the newest pose at constant
-velocity (position linearly, rotation as `q₁ · (q₀⁻¹ q₁)^k`) to that frame's
-`expectedDisplayTime`, at most 100 ms and 3 pose intervals ahead; no
+velocity (position linearly, rotation as `q₁ · (q₀⁻¹ q₁)^k`; the velocity
+over the capture interval, see Timing) to that frame's
+`expectedDisplayTime`: as far past the newest pose as that time is past the
+pose's own timestamp, at most 100 ms and 3 pose intervals ahead; no
 extrapolation across a gap > 250 ms. Content can swim slightly during sudden
 moves. On the first Android device test (DEVICE-TESTS.md, 2026-10-21) `synced`
 felt better: its background was ≈ 36 ms old at render, but `live` content
@@ -781,6 +1046,7 @@ export type {
   FocalSource,
   FocalEstimate,
   FocalEstimator,
+  ShutterEstimator, // §5.7: the worker's stage; no factory is exported yet
   TrackerState,
   TrackerErrorCode,
   LensKind,
@@ -884,7 +1150,7 @@ export class MatarThree {
     pose?: 'raw' | 'smoothed'; // default 'raw': the shown frame's own pose (§7.1)
     textureSource?: 'frame' | 'video'; // upload the VideoFrame (default) or the <video>
   });
-  update(): MatarThreeUpdate; // { tracking: smoothed !== null; frameId (−1 before the first pose) }
+  update(): MatarThreeUpdate; // { tracking: smoothed !== null; frameId (−1 before the first pose); carriedMs (§7.2) }
   pointerToNdc(e: { clientX: number; clientY: number }): Vector2;
   raycaster(e: { clientX: number; clientY: number }): Raycaster;
   dispose(): void;
@@ -977,9 +1243,72 @@ note it in the commit, and update SPEC.md §4 if the shape changes.
 | Synthetic | `tests/synthetic/*.test.ts`                  | detector and pose accuracy over seeded random poses (tolerances in TASKS.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Bench     | `tests/bench/*.bench.ts` (`vitest bench`)    | per-stage timing on 1280 × 720 synthetic frames                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | e2e       | `tests/e2e/*.spec.ts` (Playwright, Chromium) | demo page with a fake camera: Chromium's `--use-fake-device-for-media-stream --use-file-for-fake-video-capture=<y4m>` fed by a Y4M rendered from `renderBoard` (`scripts/make-fake-video.ts`, output in `tests/out/`, gitignored). Each frame carries its index as 16 black/white 8 × 8 px blocks along the top-left edge (bit 15 first, white = 1); with `debug` the worker reads it into `debugFrameIndex`, so poses are compared with the right frame's ground truth. Asserts pose events near ground truth and **no network requests** beyond the page's own origin, and no request bodies at all |
+| Replay    | `tests/replay/*.ts`, `tests/recordings/`     | session recordings (§9.3): simulated sessions recorded, saved and replayed; every recording from a phone in `tests/recordings/` replayed                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Device    | `docs/DEVICE-TESTS.md`                       | maintainer, real phones                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 All randomness is seeded; tests print the seed on failure.
+
+### 9.3 Session recordings and replay (`demo/recording.ts`, `tests/replay/`)
+
+A phone's motion can't be rendered, so the demo records it. None of this is
+in the published package.
+
+- **Recording** (format `matar-recording/1`, `demo/recording.ts`). The demo
+  keeps the last 60 s and **Save recording** writes them as a JSON file on the
+  device (a download; nothing is sent). Per analysed frame: frame ID,
+  timestamp, arrival time, analysed size, screen angle, the intrinsics and
+  focal source it was solved with, `stats.shutter` (readout, `dtMs`,
+  `speedPxS`), worker time, the mean gray value (`lu`), every detection (id, 4 corners to 0.001 px,
+  hamming bits, margin), the pose (`boardFromCamera`, RMS, used and rejected
+  tags) and whether a smoothed pose existed. Per render whose camera changed:
+  time, the frame on screen, content visible or not, the three.js camera's
+  position and quaternion. Also every camera frame's display time, the motion
+  sensor (`devicemotion` rotation rate and acceleration including gravity, at
+  most about 100 a second; where the browser wants a permission for it, as
+  iOS does, the demo asks in the Start tap), the
+  board, the URL flags, the user-agent string, the camera's label and the
+  report's calibration and history lines. **No image.**
+- **Replay** (`tests/replay/replay.ts`; `pnpm replay <file>` with
+  `--rs on|off`, `--pose raw|smoothed`, `--lost-after <ms>`, `--carry <ms>`:
+  the demo's `?carry=`, recorded as `options.carryMs`). The recorded detections go
+  through `FrameProcessor` again (a detector stage that hands them back; the
+  motion clock rebuilt from the recorded `dt`), then the pose filter and a
+  `MatarThree` without a background, which gives the camera each frame would
+  be drawn with: its own pose (`measured`), a carried-on one (`predicted`),
+  the smoothed one, or none (`hidden`). Frames the session never had on
+  screen (two results between two renders: only the newer is shown) are
+  passed over in the replay too (`skipped`), so the velocity the next
+  frames are checked against is the phone's. The drawing is always the
+  `frame` background's; a session recorded in `live` mode is replayed as
+  `frame` would have drawn it. So a change to the shutter correction,
+  the pose, the focal calibration, the filter or `MatarThree` can be tried on
+  a real motion. The detector isn't run. A replay starts without the phone's
+  readout and focal-estimator state: a recording that begins at Start
+  (`fromStart`) replays to the recorded poses (simulated: within 0.05 mm and
+  1e-4 rad, every frame drawn the same way; the demo in Chromium: within
+  0.05 mm); a later one differs until the readout is measured again.
+- **Analysis** (`tests/replay/analyse.ts`). Frames with a pose, how each was
+  drawn, by turn-rate band; every run of frames without a pose with the
+  turn rate, the blur that makes at the recorded exposure, tags found, and
+  the tags that ought to have been in view (the last pose carried through
+  the motion sensor's rotations), which tells blur ("not found though in
+  view") from the sheet leaving the picture; and how far the cube's top was
+  drawn from there on carried-on frames. The sensor's axes are not assumed
+  to match the camera's: its turn rate is compared with the one between
+  frames that have poses (correlation, gain, lag), and that match is printed.
+- **Simulated sessions** (`tests/replay/synthetic.ts`, `session.ts`): a camera
+  path with a rolling shutter through the same pipeline into the demo's own
+  `Recorder`, stamped on 60 Hz refreshes about 70 ± 5 ms after capture, with
+  the motion sensor that path would give. `tests/synthetic/pan.test.ts` uses
+  them for a pan (the phone turning where it stands).
+- **Clips** (`?clip`; `pnpm clip <clip>`, optionally `--recording <file>`;
+  `scripts/clip-to-recording.ts`). The demo's **Clip** button saves 10 s of
+  the camera as a video file with `MediaRecorder`, only when tapped; the
+  script decodes it with `ffmpeg` (a tool for this script, not a dependency),
+  runs the real detector and the pipeline on every frame and writes a
+  recording. This is the only way to try a detector change on a phone's
+  picture. The clip has been through the phone's video encoder, so it is
+  softer than what the tracker saw.
 
 ## 10. Packaging and size
 

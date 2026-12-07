@@ -213,6 +213,46 @@ export interface FocalEstimator {
   readonly stdDevPct: number | null;
 }
 
+/**
+ * Rolling-shutter self-calibration and correction (ARCHITECTURE.md §5.7,
+ * `createShutterEstimator` in src/pose/shutter.ts): one per frame size and
+ * screen orientation.
+ */
+export interface ShutterEstimator {
+  /**
+   * The detections with every corner moved to the instant the corners'
+   * centroid was read out (the input itself when there is nothing to correct).
+   * Call once per frame, in order; the result is valid until the next call.
+   */
+  correct(
+    detections: readonly TagDetection[],
+    timestampMs: number,
+    width: number,
+    height: number,
+  ): readonly TagDetection[];
+  /** Offers the pose fitted to the last `correct` result, to refine the readout. */
+  add(pose: BoardPose, board: Board, intrinsics: CameraIntrinsics): void;
+  /** readout time across the frame along x and y, ms (signed: + = towards +x / +y; 0 until measured) */
+  readonly readoutMs: Vec2;
+  /**
+   * how fast the corners of the tags seen in the last two frames moved in the
+   * image, RMS, px/s (turning and approaching count; over the gap when the
+   * frames are too far apart to correct with); null when unknown
+   */
+  readonly speedPxS: number | null;
+  /**
+   * how far apart the readout may still leave the last frame's corners across
+   * the frame, px: its speed times what isn't known or isn't taken out of the
+   * readout; null when the speed is unknown. Frames to measure the camera
+   * from (§5.5) want this small.
+   */
+  readonly skewPx: number | null;
+  /** forget the previous frame (the next one has no motion), keep the readout */
+  restart(): void;
+  /** forget the previous frame and the readout */
+  reset(): void;
+}
+
 // ---------------------------------------------------------------------------
 // Worker protocol (ARCHITECTURE.md §6.3): src/worker and src/tracker
 
@@ -225,6 +265,8 @@ export interface WorkerOptions {
   /** long-side field of view for the focal prior, degrees (default 68) */
   fovPriorDeg: number;
   autoFocal: boolean;
+  /** rolling-shutter correction (§5.7); default true */
+  rollingShutter?: boolean;
   /** read the frame-index strip of test videos into `debugFrameIndex` (§9.2) */
   debug: boolean;
 }
@@ -288,6 +330,17 @@ export type WorkerToMain =
       /** the intrinsics this frame was solved with */
       intrinsics: CameraIntrinsics;
       focalSource: FocalSource;
+      /**
+       * the readout in use at this frame (§5.7): what its corners were corrected
+       * with before the pose, if the frame had motion to correct; absent: [0, 0]
+       */
+      readoutMs?: Vec2;
+      /** the interval to the frame before on the motion clock, ms; null (or absent): none */
+      motionDtMs?: number | null;
+      /** `ShutterEstimator.speedPxS` after this frame; null (or absent): unknown */
+      speedPxS?: number | null;
+      /** mean gray value of the frame, 0–255 (`meanGray`); null (or absent): not measured */
+      brightness?: number | null;
       timingsMs: FrameTimingsMs;
       /** gray buffer handed back for reuse (fallback path) */
       returned?: ArrayBuffer;
@@ -339,11 +392,17 @@ export type ExposureState =
   | 'unsupported'
   /** the automatic exposure was already that short: left alone */
   | 'auto'
-  /** set to the maximum, and the camera reports it */
+  /** set to the maximum (or shorter, in bright light), and the camera reports it */
   | 'short'
   /**
-   * refused, or the camera reported another time: automatic exposure asked for
-   * again (`timeMs` and `iso` are what the camera reports after that)
+   * too dark for the maximum at the highest ISO: set longer, to stay as bright
+   * as the automatic exposure was
+   */
+  | 'long'
+  /**
+   * refused, or the camera reported another time after every attempt:
+   * automatic exposure asked for again (`timeMs` and `iso` are what the
+   * camera reports after that)
    */
   | 'refused';
 
@@ -353,6 +412,14 @@ export interface CameraExposure {
   readonly timeMs: number | null;
   /** its ISO then; null if not reported */
   readonly iso: number | null;
+  /** how many times the exposure now in use was asked of the camera (0: none was) */
+  readonly attempts: number;
+  /**
+   * a request is with the camera: sent, not yet confirmed or refused (the
+   * frames may already show it; `state` and the rest are still the ones before
+   * it). The first step's comes with `state` `'pending'` (or `'auto'`).
+   */
+  readonly asking: boolean;
 }
 
 export interface TrackerOptions {
@@ -367,9 +434,12 @@ export interface TrackerOptions {
     /**
      * Shorter exposure against motion blur, ms (Android Chrome: Image Capture
      * manual exposure). About 1 s after the camera opens, an automatic
-     * exposure longer than this is set to it, with the ISO raised by the same
-     * factor; fixed from then on (it doesn't follow the light). Undone if the
-     * camera doesn't confirm it. Elsewhere nothing changes. See
+     * exposure longer than this is set to it, with the ISO raised by half that
+     * factor (aiming low: a picture too dark loses nothing, one too bright
+     * clips). From then on the ISO follows the light, so the picture is as
+     * bright as it was under the automatic exposure (the time gets longer
+     * than this only once the ISO is at its highest). Undone if the camera
+     * doesn't confirm it. Elsewhere nothing changes. See
      * `stats.camera.exposure`.
      */
     maxExposureMs?: number;
@@ -380,6 +450,17 @@ export interface TrackerOptions {
   fovPriorDeg?: number;
   /** focal self-calibration, default true */
   autoFocal?: boolean;
+  /**
+   * Rolling-shutter correction, default true (§5.7): the sensor's readout time
+   * is measured from the tags' own motion and each frame's corners are moved
+   * to one instant before the pose is solved, so content near the middle of
+   * the tags in view, on the paper or above it, slides less while the camera
+   * moves. Content on the paper far from there then shifts against the video
+   * instead (one pose is right for one instant). `false`: poses from the
+   * corners as detected, which keep the paper's outline and let content above
+   * it slide. See `stats.shutter`.
+   */
+  rollingShutter?: boolean;
   /** pose smoothing and loss hold (§5.6); `false`: `smoothed` = raw pose, no hold */
   smoothing?: PoseFilterOptions | false;
   /** default: the bundled module worker; `false`: run inline on the main thread */
@@ -399,8 +480,25 @@ export interface TrackerStats {
     lens: LensKind;
     devices: readonly string[];
     exposure: CameraExposure;
+    /**
+     * mean gray value of the analysed frame, 0–255 (every 8th pixel each
+     * way); null when not measured. What `maxExposureMs` holds steady
+     */
+    brightness: number | null;
   };
   focal: { fx: number; source: FocalSource; stdDevPct: number | null };
+  /**
+   * `readoutMs`: the sensor readout time in use at the last frame, across the
+   * frame along x and y, ms (signed: + = read out towards +x / +y); [0, 0]
+   * until measured, without a rolling shutter, or with `rollingShutter: false`.
+   * Frames with motion are corrected with it; one without (the first, after a
+   * gap) isn't (§5.7). `dtMs`: the interval to the frame before that motion
+   * was timed over, ms (the capture clock's where the frames carry one, §5.7);
+   * null for the first frame or a clock that didn't advance. `speedPxS`: how
+   * fast the tags' corners moved in the image over it, RMS, px/s
+   * (`ShutterEstimator.speedPxS`); null when unknown
+   */
+  shutter: { readoutMs: Vec2; dtMs: number | null; speedPxS: number | null };
   worker: 'module' | 'inline';
   frame: FrameInfo;
 }

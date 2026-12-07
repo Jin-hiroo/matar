@@ -108,13 +108,17 @@ class FakePort extends EventTarget implements WorkerPort {
       (m): m is Extract<MainToWorker, { type: 'frame' }> => m.type === 'frame',
     );
   }
-  /** answers frame `frameId` with a result carrying `pose`, solved with `k` from `focalSource` */
+  /**
+   * answers frame `frameId` with a result carrying `pose`, solved with `k` from
+   * `focalSource`; `brightness`: the frame's mean gray value, if measured
+   */
   result(
     frameId: number,
     timestampMs: number,
     pose: BoardPose | null,
     k: CameraIntrinsics = K,
     focalSource: FocalSource = 'prior',
+    brightness?: number,
   ): void {
     this.reply({
       type: 'result',
@@ -126,6 +130,7 @@ class FakePort extends EventTarget implements WorkerPort {
       pose,
       intrinsics: k,
       focalSource,
+      ...(brightness === undefined ? {} : { brightness }),
       timingsMs: { gray: 0, detect: 1, pose: 1, focal: 0, total: 2 },
       frame: { path: 'gray', format: null, codedWidth: 640, codedHeight: 480, rotationDeg: 0 },
     });
@@ -482,12 +487,82 @@ describe('tracker', () => {
     expect(JSON.stringify(h.md.calls)).not.toContain('xposure');
     expect(slept).toEqual([EXPOSURE_SETTLE_MS, EXPOSURE_CONFIRM_MS]);
     expect(h.md.opened[0]!.applied).toEqual([
-      { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 625 }] },
+      { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 313 }] },
     ]);
     h.video.tick(100);
     h.worker.result(1, 100, pose(5));
-    expect(poses[0]!.stats.camera.exposure).toEqual({ state: 'short', timeMs: 4, iso: 625 });
+    expect(poses[0]!.stats.camera.exposure).toEqual({
+      state: 'short',
+      timeMs: 4,
+      iso: 313,
+      attempts: 1,
+      asking: false,
+    });
     tracker.stop();
+  });
+
+  it('camera.maxExposureMs: the brightness of the frames under the automatic exposure is held afterwards', async () => {
+    const h = harness();
+    exposureCamera(h);
+    const sleeps: (() => void)[] = [];
+    h.env.sleep = () => new Promise<void>((r) => sleeps.push(r));
+    const wake = async () => {
+      for (const r of sleeps.splice(0)) r();
+      await tick();
+    };
+    const tracker = createTracker({ board: BOARD, camera: { maxExposureMs: 4 } }, h.env);
+    const poses: PoseEvent[] = [];
+    tracker.addEventListener('pose', (e) => poses.push(e as PoseEvent));
+    await tracker.start();
+    await tick();
+    let id = 0;
+    let t = 100;
+    const frames = (n: number, gray: number) => {
+      for (let i = 0; i < n; i++) {
+        h.video.tick((t += 33));
+        h.worker.result(++id, t, pose(5), K, 'prior', gray);
+      }
+    };
+    // while the camera settles: the automatic picture, mean gray 100
+    frames(10, 100);
+    expect(poses.at(-1)!.stats.camera).toMatchObject({
+      brightness: 100,
+      exposure: { state: 'pending' },
+    });
+    await wake(); // settled: the first step
+    await wake(); // confirmed
+    const track = h.md.opened[0]!;
+    expect(track.applied).toEqual([
+      { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 313 }] },
+    ]);
+    // darker at 4 ms (the first step aims low)
+    frames(20, 80);
+    expect(track.applied).toHaveLength(2);
+    const second = track.applied[1]!.advanced![0] as { exposureTime: number; iso: number };
+    expect(second.exposureTime).toBe(40);
+    // (100 / 80)^2.5 = 1.75
+    expect(second.iso).toBeGreaterThan(313 * 1.7);
+    expect(second.iso).toBeLessThan(313 * 1.8);
+    // nothing is measured or asked while the camera hasn't confirmed
+    frames(30, 80);
+    expect(track.applied).toHaveLength(2);
+    await tick(); // the request reaches its wait for the confirmation
+    await wake();
+    frames(1, 99);
+    expect(poses.at(-1)!.stats.camera.exposure).toEqual({
+      state: 'short',
+      timeMs: 4,
+      iso: second.iso,
+      attempts: 1,
+      asking: false,
+    });
+    // as bright as it was: left alone
+    frames(40, 99);
+    expect(track.applied).toHaveLength(2);
+    tracker.stop();
+    // a stopped tracker's camera is asked nothing more
+    frames(40, 50);
+    expect(track.applied).toHaveLength(2);
   });
 
   it('camera.maxExposureMs: not asked → off; stop() while it waits leaves the camera alone', async () => {
@@ -530,12 +605,12 @@ describe('tracker', () => {
     expect(h.md.opened).toHaveLength(2);
     expect(h.md.opened[0]!.applied).toEqual([]);
     expect(h.md.opened[1]!.applied).toEqual([
-      { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 625 }] },
+      { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 313 }] },
     ]);
     h.video.tick(100);
     h.worker.result(1, 100, pose(5));
     const exposure = poses[0]!.stats.camera.exposure;
-    expect(exposure).toEqual({ state: 'short', timeMs: 4, iso: 625 });
+    expect(exposure).toEqual({ state: 'short', timeMs: 4, iso: 313, attempts: 1, asking: false });
     expect(Object.isFrozen(exposure)).toBe(true);
     tracker.stop();
   });
@@ -697,7 +772,13 @@ describe('tracker', () => {
       type: 'init',
       board: BOARD,
       intrinsics: K,
-      options: { fovPriorDeg: 60, autoFocal: false, debug: true, edgeGamma: 1 },
+      options: {
+        fovPriorDeg: 60,
+        autoFocal: false,
+        rollingShutter: true,
+        debug: true,
+        edgeGamma: 1,
+      },
     });
     const b2: Board = { ...BOARD, tags: [] };
     tracker.setBoard(b2);
