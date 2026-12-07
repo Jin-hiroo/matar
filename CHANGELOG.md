@@ -236,6 +236,10 @@ paper and the video lagged behind the camera.
   Not measured on a phone yet.
 - Demo: `?rs=0` sets `rollingShutter: false` to compare, and the report has a
   `readout` line with the readout in use.
+- Demo: `?bright=1.5` draws the camera picture brighter (three.js
+  `scene.backgroundIntensity`, which `matar/three` leaves to the app); the tracker's
+  image is unchanged. On an Android phone the picture under `?exposure=4`, held as
+  bright as the automatic exposure, felt dark.
 - `MatarThree.update()` returns `carriedMs`: 0 when the frame on screen is drawn with
   its own pose, otherwise how long before it the last such frame was captured (the
   frame had no pose, or its pose was taken for a spike, and the last poses were

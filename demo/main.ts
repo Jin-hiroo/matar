@@ -22,7 +22,10 @@
  * long after the last frame with a pose of its own, ms: a frame without one
  * is drawn with the last poses carried on, which strays as the phone speeds
  * up; `?carry=300` shows it for as long as the tracker holds on, as before),
- * `?fresh` (forget the saved calibration). The focal length the tracker
+ * `?bright=1.5` (the camera picture drawn brighter: three.js
+ * `scene.backgroundIntensity`, a factor on its linear light, so 1.5 lifts a
+ * mid-gray by about a fifth and paper white clips first; what the tracker
+ * analyses is unchanged), `?fresh` (forget the saved calibration). The focal length the tracker
  * measures is saved in `localStorage` with the camera's label; the next
  * Start opens that camera and begins from it (`TrackerOptions.intrinsics`),
  * unless `?fov=` or `?fresh` is given. After
@@ -111,6 +114,14 @@ const carryMs =
   carryParam !== null && carryParam !== '' && Number(carryParam) >= 0
     ? Number(carryParam)
     : DEFAULT_CARRY_MS;
+/**
+ * `?bright=`: `scene.backgroundIntensity`, how much brighter the camera
+ * picture is drawn (a factor on linear light; 1 = as the camera gives it).
+ * Display only: the automatic exposure of a mostly white sheet looks dim on a
+ * phone, and a brighter exposure would mean more noise for the tracker.
+ */
+const brightParam = Number(params.get('bright'));
+const backgroundIntensity = brightParam > 0 && brightParam <= 4 ? brightParam : 1;
 /** `?clip`: offer the Clip button (a camera clip saved to a file) */
 const clipFlag = params.has('clip');
 /** how long a clip is, ms */
@@ -256,6 +267,7 @@ async function start(): Promise<void> {
   renderer.setSize(window.innerWidth, window.innerHeight);
   document.getElementById('view')!.appendChild(renderer.domElement); // `!`: in index.html
   const scene = new Scene();
+  scene.backgroundIntensity = backgroundIntensity;
   const camera = new PerspectiveCamera(50, 1, 0.01, 10);
   const report = new Report(board);
   // time in the grab event (the synced texture upload): listeners run in order, so
