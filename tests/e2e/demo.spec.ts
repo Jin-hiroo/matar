@@ -490,6 +490,41 @@ test('?outline draws the tags’ outlines on the paper', async ({ page, baseURL 
   checkPrivacy(requests, new URL(baseURL!).origin);
 });
 
+test('?bright= draws the camera picture brighter and keeps tracking', async ({ context }) => {
+  /** mean of R, G and B over the screen, 0–255, once the board is tracked */
+  const meanOnScreen = async (query: string): Promise<number> => {
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await startDemo(page, query);
+    const state = await waitForEvents(page, 20);
+    expect(state.events.slice(-10).some((e) => e.pose)).toBe(true);
+    // the HUD and the buttons sit over the picture: hide them
+    await page.addStyleTag({ content: '#hud, #bar { display: none !important; }' });
+    const png = await page.screenshot();
+    const mean = await page.evaluate(async (b64) => {
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      const ctx = new OffscreenCanvas(bmp.width, bmp.height).getContext('2d')!; // `!`: 2d is supported
+      ctx.drawImage(bmp, 0, 0);
+      const d = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) sum += d[i]! + d[i + 1]! + d[i + 2]!; // `!`: in range
+      return sum / ((d.length / 4) * 3);
+    }, png.toString('base64'));
+    expect(errors).toEqual([]);
+    await page.close();
+    return mean;
+  };
+  const plain = await meanOnScreen('');
+  const bright = await meanOnScreen('&bright=4');
+  console.log(`e2e: mean on screen ${plain.toFixed(1)}, with ?bright=4 ${bright.toFixed(1)}`);
+  // × 4 linear light is × 1.88 in sRGB values where nothing clips (white paper clips).
+  // The screenshots are of different video frames, whose mean differs by up to 13 %
+  // (113–128): a margin well beyond that
+  expect(bright).toBeGreaterThan(plain * 1.3);
+});
+
 test('Save recording saves the session frame by frame, and it replays to the same poses', async ({
   page,
   baseURL,
