@@ -357,8 +357,13 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       the screen (`?flash=0` shows it, to compare); a recording.
       Done 2026-12-08: "slight flickering", the guard let go between two
       corrections (DEVICE-TESTS.md).
-- [ ] **DV8** The same with the guard held until the keeper is done: any
+- [x] **DV8** The same with the guard held until the keeper is done: any
       flicker left after Start; a recording.
+      Done 2026-12-08: "still has little flickering", right after Start, a
+      colour shift (the first step's clipping; DEVICE-TESTS.md).
+- [ ] **DV9** The same with the first step aiming low (`FIRST_STEP_GAIN`):
+      any flicker or colour change after Start, and the ISO it settles at;
+      a recording.
 
 ## Later (not v0.1)
 

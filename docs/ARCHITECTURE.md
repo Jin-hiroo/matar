@@ -607,12 +607,21 @@ tests collect real labels (DEVICE-TESTS.md).
 
 **Exposure** (`camera.maxExposureMs`, opt-in; src/camera/exposure.ts). Motion
 blur longer than about a tag cell loses tags; the automatic exposure on the
-Android test phone was 10–30 ms. A shorter one costs light, so the ISO goes up
-by the same factor. About 1 s after each camera opens (start or reacquire,
+Android test phone was 10–30 ms. A shorter one costs light, so the ISO goes up.
+About 1 s after each camera opens (start or reacquire,
 for the automatic exposure to settle), if the track offers Image Capture's
 `exposureMode: 'manual'` with `exposureTime` (100 µs units) and `iso`, and its
 current exposure is longer than the maximum: set `exposureTime` to the
-maximum and `iso` to current × old / new time, each clamped to its range.
+maximum and `iso` to current × old / new time × 0.5 (`FIRST_STEP_GAIN`), each
+clamped to its range and rounded to its `step` if it has one (a camera that
+rounds an ISO between steps would report more than 10 % from the one asked). The half aims low: the test phone's ISO report under its
+automatic exposure was about twice the gain in use, so the full factor drew the
+picture too bright (mean gray 137 → 178) until the keeper below brought the ISO
+back to about half (624 → 318), and the brightest parts of the picture clipped
+meanwhile, which showed as a brief colour change after Start (DEVICE-TESTS.md
+2026-12-08). On a camera whose report is the gain, the first step is half as
+bright and the keeper raises it in one step; a picture too dark loses nothing
+the keeper can't bring back.
 0.5 s later read the settings back; if the exposure time isn't the one asked
 for (± 100 µs), or the ISO reported is more than 10 % from the one asked for,
 ask again, up to 4 times in all (`EXPOSURE_ATTEMPTS`), then go
@@ -635,7 +644,9 @@ frame's mean gray value (`meanGray`: every 8th pixel each way, 0–255;
 `result.brightness`, `stats.camera.brightness`), its running mean while the
 exposure was still automatic is the reference (unless it is under 24 or over
 240: a covered lens or a burnt-out picture is nothing to hold, and the first
-usable window under the manual exposure is taken instead), and under the manual exposure
+usable window under the manual exposure is taken instead, as when no frame came
+before the first step: it aimed low, so that may be darker than the automatic
+picture, never clipped), and under the manual exposure
 the mean over each 0.5 s (at least 5 frames; 0.25 s from the first step until the
 picture is first as bright as the reference, so a wrong first step shows less long)
 is compared with it. More than 6 % off, time × ISO is changed by
