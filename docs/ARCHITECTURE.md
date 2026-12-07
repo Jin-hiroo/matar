@@ -624,7 +624,8 @@ a quick pan blurs past the detector. Whether a repeat takes on that phone is
 not measured yet. The outcome is
 `stats.camera.exposure` (`ExposureState`: `off`, `pending`, `unsupported`,
 `auto` when it was already that short, `short`, `refused`; `attempts`: how
-many times the exposure in use was asked).
+many times the exposure in use was asked; `asking`: a request is with the camera,
+sent and not yet confirmed or refused, while the frames may already show it).
 
 A manual exposure doesn't follow the light by itself, and the ISO the phone
 reports under its automatic exposure isn't always the gain in use (the first

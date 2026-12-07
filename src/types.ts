@@ -414,6 +414,12 @@ export interface CameraExposure {
   readonly iso: number | null;
   /** how many times the exposure now in use was asked of the camera (0: none was) */
   readonly attempts: number;
+  /**
+   * a request is with the camera: sent, not yet confirmed or refused (the
+   * frames may already show it; `state` and the rest are still the ones before
+   * it). The first step's comes with `state` `'pending'` (or `'auto'`).
+   */
+  readonly asking: boolean;
 }
 
 export interface TrackerOptions {

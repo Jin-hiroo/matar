@@ -180,7 +180,7 @@ async function setManual(
         // a camera that reports its ISO reports about the one asked for (it may round it)
         (got.iso === null || Math.abs(got.iso - iso) <= ISO_TOLERANCE * iso)
       ) {
-        return { state, ...got, attempts };
+        return { state, ...got, attempts, asking: false };
       }
     }
   } catch {
@@ -194,7 +194,7 @@ async function setManual(
     // best effort: nothing else to go back to
   }
   // what the camera reports once it is automatic again
-  return current() ? { state: 'refused', ...read(track), attempts } : null;
+  return current() ? { state: 'refused', ...read(track), attempts, asking: false } : null;
 }
 
 /** Steps 1–4 above; never throws. */
@@ -208,6 +208,7 @@ export async function shortenExposure(
     state,
     ...read(track),
     attempts: 0,
+    asking: false,
   });
   const caps = capabilities(track);
   const now = read(track);
@@ -283,6 +284,7 @@ export class ExposureKeeper {
     const state = this.state.state;
     if (state === 'short' || state === 'long') return; // already manual: `frame` keeps it
     this.busy = true;
+    this.asking(true);
     // what the picture looked like so far is what it should go on looking like
     this.reference = usable(this.autoGray) ? this.autoGray : null;
     const result = await shortenExposure(this.track, this.maxMs, this.wait, this.current);
@@ -293,6 +295,12 @@ export class ExposureKeeper {
     this.lastChange = null;
     this.isoBias = 1;
     if (result && this.current()) this.state = Object.freeze(result);
+    else this.asking(false);
+  }
+
+  /** `exposure.asking`: a request is with the camera */
+  private asking(on: boolean): void {
+    if (this.state.asking !== on) this.state = Object.freeze({ ...this.state, asking: on });
   }
 
   /**
@@ -399,11 +407,15 @@ export class ExposureKeeper {
     );
     if (Math.abs(time - timeMs * 10) < 1 && wantIso === iso) return; // at a limit
     this.busy = true;
+    this.asking(true);
     const state: ExposureState = time <= Math.round(short) ? 'short' : 'long';
     void setManual(this.track, time, askIso, state, this.wait, this.current).then((result) => {
       this.busy = false;
       this.sinceMs = null;
-      if (!result || !this.current()) return;
+      if (!result || !this.current()) {
+        this.asking(false);
+        return;
+      }
       // what the camera confirmed, against what it had
       if (
         (result.state === 'short' || result.state === 'long') &&
@@ -432,4 +444,5 @@ const PENDING: CameraExposure = Object.freeze({
   timeMs: null,
   iso: null,
   attempts: 0,
+  asking: false,
 });

@@ -433,6 +433,44 @@ describe('ExposureKeeper', () => {
     expect(s.keeper.exposure.state).toBe('short');
   });
 
+  it('exposure.asking: true while a request is with the camera, from the first step on', async () => {
+    const cam = new Camera({ autoMs: 10, reportedIso: 250, white: 60_000 });
+    let release: () => void = () => {};
+    const keeper = new ExposureKeeper(
+      cam.track,
+      4,
+      () => new Promise<void>((r) => (release = r)),
+      () => true,
+    );
+    let t = 0;
+    const frames = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        keeper.frame(cam.gray(), (t += FRAME_MS));
+        await settle();
+      }
+    };
+    await frames(30);
+    expect(keeper.exposure).toMatchObject({ state: 'pending', asking: false });
+    const first = keeper.start();
+    await settle();
+    // sent: the camera already has it, the state is still the one before
+    expect(cam.sets()).toHaveLength(1);
+    expect(keeper.exposure).toMatchObject({ state: 'pending', asking: true });
+    release();
+    await first;
+    expect(keeper.exposure).toMatchObject({ state: 'short', asking: false });
+    expect(Object.isFrozen(keeper.exposure)).toBe(true);
+    // the first step was too dark: a correction, asking until it is confirmed
+    await frames(10);
+    expect(cam.sets()).toHaveLength(2);
+    expect(keeper.exposure).toMatchObject({ state: 'short', asking: true });
+    const iso = keeper.exposure.iso;
+    release();
+    await settle();
+    expect(keeper.exposure.asking).toBe(false);
+    expect(keeper.exposure.iso).not.toBe(iso);
+  });
+
   it('a clock that goes back starts the average again', async () => {
     const s = new Session(new Camera({ autoMs: 10 }));
     await s.start();

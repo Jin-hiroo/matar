@@ -25,7 +25,11 @@
  * `?bright=1.5` (the default: the camera picture drawn brighter, three.js
  * `scene.backgroundIntensity`, a factor on its linear light, so 1.5 lifts a
  * mid-gray by about a fifth and paper white clips first; `?bright=1` draws it
- * as the camera gives it; what the tracker analyses is unchanged), `?fresh` (forget the saved calibration). The focal length the tracker
+ * as the camera gives it; what the tracker analyses is unchanged), `?flash=0`
+ * (with `?exposure=`: show the flash of the first short exposure instead of
+ * drawing those frames as bright as the automatic ones, demo/flash.ts; not
+ * with `bg=live`),
+ * `?fresh` (forget the saved calibration). The focal length the tracker
  * measures is saved in `localStorage` with the camera's label; the next
  * Start opens that camera and begins from it (`TrackerOptions.intrinsics`),
  * unless `?fov=` or `?fresh` is given. After
@@ -73,6 +77,7 @@ import {
   saveBlob,
   type RecordingContext,
 } from './record.js';
+import { FlashGuard } from './flash.js';
 import { Report, type ReportContext } from './report.js';
 
 const params = new URLSearchParams(location.search);
@@ -125,6 +130,8 @@ const brightParam = Number(params.get('bright'));
 /** what the picture is drawn at without `?bright=` (the Android test phone, DEVICE-TESTS.md 2026-12-08) */
 const DEFAULT_BRIGHT = 1.5;
 const backgroundIntensity = brightParam > 0 && brightParam <= 4 ? brightParam : DEFAULT_BRIGHT;
+/** `?flash=0`: don't keep the first short exposure's flash off the screen (demo/flash.ts) */
+const flashGuardOn = params.get('flash') !== '0';
 /** `?clip`: offer the Clip button (a camera clip saved to a file) */
 const clipFlag = params.has('clip');
 /** how long a clip is, ms */
@@ -322,6 +329,9 @@ async function start(): Promise<void> {
   let poseAgeMs: number | null = null;
   // frame times of the last poses, to age the one on screen
   const frameT = new Map<number, number>();
+  // the first short exposure's flash, kept off the screen: a factor on each frame's picture
+  const flashGuard = exposureReqMs > 0 && flashGuardOn ? new FlashGuard() : null;
+  const flashFactor = new Map<number, number>();
   // the newest camera frame, which the live background shows
   let cameraT: number | null = null;
   const video = tracker.video;
@@ -447,6 +457,11 @@ async function start(): Promise<void> {
     }
     frameT.set(e.frameId, e.timestampMs);
     if (frameT.size > 16) frameT.delete(frameT.keys().next().value!); // `!`: size > 0
+    if (flashGuard) {
+      const cam = e.stats.camera;
+      flashFactor.set(e.frameId, flashGuard.frame(cam.exposure, cam.brightness, e.timestampMs));
+      if (flashFactor.size > 16) flashFactor.delete(flashFactor.keys().next().value!); // `!`: size > 0
+    }
     const s = e.smoothed;
     if (s) {
       recent.push([s[12]!, s[13]!, s[14]!]); // `!`: Mat4 has 16 entries
@@ -485,6 +500,10 @@ async function start(): Promise<void> {
   renderer.setAnimationLoop(() => {
     const t0 = performance.now();
     const u = ar.update();
+    // `bg=frame`/`video` draw that frame's own picture; `live` a newer one, which
+    // the factor of an older frame would get wrong
+    const flash = bg === 'live' ? 1 : (flashFactor.get(u.frameId) ?? 1);
+    scene.backgroundIntensity = backgroundIntensity * flash;
     content.visible = u.tracking && u.carriedMs <= carryMs + (bg === 'live' ? LIVE_LEAD_MS : 0);
     renderer.render(scene, camera);
     const now = performance.now();

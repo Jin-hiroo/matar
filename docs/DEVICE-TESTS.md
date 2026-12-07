@@ -2279,3 +2279,24 @@ at good lighting". Read with `pnpm replay` and the frames' mean gray values.
   `?bright=1.5` by default. Not seen on the phone yet: TASKS.md DV6.
 - **Other:** a pose on 206 of 206 frames; focal length 1130.3 px (saved);
   readout −2.5 ms along x, −0.6 ms along y; replay identical.
+
+The same night, after that change (`/v/2026-12-08-0143/` with
+`?exposure=4&edgeGamma=2.6&outline`, the picture at the new default
+`?bright=1.5`; file `matar-recording-20261208-015330.json`: 4.8 s from Start,
+143 frames, the phone still; TASKS.md DV6). The maintainer: it "flickers
+once".
+
+- **Exposure and brightness:** automatic 10 ms reported as ISO 250, mean
+  gray 140. The first step: 4 ms at ISO 624, gray 188 from the next frame.
+  One correction 0.75 s later, to ISO 312: gray 149, which the keeper took
+  as settled, and so it stayed to the end. Too bright for 0.75 s instead of
+  3.2 s; the flicker is that first step.
+- **Since:** the demo keeps that flash off the screen (demo/flash.ts): from
+  the first step's request (`exposure.asking`, new: the tracker reports the
+  exposure `pending` until the camera confirms it, 0.5 s after the frames
+  show it) it draws each frame as much darker as it is brighter than the
+  automatic picture was, until the keeper has brought it back, then fades to
+  the picture as it is over 0.5 s. Through this recording's frames: the screen
+  at 140 throughout the flash, then 140 → 150 over 0.5 s, at most 0.9 gray
+  levels from one frame to the next. Not seen on the phone yet: TASKS.md DV7.
+- **Other:** a pose on 143 of 143 frames; focal length 1151.6 px (saved).

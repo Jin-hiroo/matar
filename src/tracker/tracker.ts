@@ -157,6 +157,7 @@ const EXPOSURE_OFF: CameraExposure = Object.freeze({
   timeMs: null,
   iso: null,
   attempts: 0,
+  asking: false,
 });
 
 const EMPTY_FRAME: FrameInfo = {
