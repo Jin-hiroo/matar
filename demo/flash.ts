@@ -16,13 +16,15 @@
  * darker or brighter by (reference / mean gray)^DISPLAY_GAMMA on its linear
  * light (`scene.backgroundIntensity`); a frame from before the camera applied
  * it is about as bright as the reference and stays about as it is. Once the
- * camera has confirmed and a frame is within SETTLED_SHARE of the reference,
- * or the camera went back to its own exposure, or after GUARD_MS, the factor
+ * camera has gone QUIET_MS and QUIET_FRAMES measured frames on the short
+ * exposure without a request (the keeper is done correcting; a later request
+ * is about the scene, not the switch), or went back to its own exposure, or after
+ * GUARD_MS, the factor
  * goes back to 1 over FADE_MS (from what each frame needs, so a picture that
  * changes meanwhile is followed), and the guard watches for a first step
  * again with a new reference. A new camera (state `'pending'`, nothing asked)
- * ends a correction at once: its picture has nothing to do with the last. What the tracker
- * analyses is unchanged; parts of the picture that clipped at white stay a
+ * ends a correction at once: its picture has nothing to do with the last.
+ * What the tracker analyses is unchanged; parts of the picture that clipped at white stay a
  * flat gray while it is darkened. The factor belongs to the analysed frame:
  * the demo uses it only where that frame is the picture drawn (`bg=frame`,
  * `bg=video`, not `bg=live`).
@@ -33,14 +35,23 @@
 import type { CameraExposure } from '../src/types.js';
 
 /**
- * a frame this close to the reference ends the correction: the keeper's
- * tolerance (6 %) and a little more, as its reference and this one are
- * averaged differently (149 against 140.3 on the phone, which the keeper took
- * as settled)
+ * the correction ends once the camera has been this long on the short
+ * exposure without a request, ms. While the keeper is still correcting it asks
+ * again within its 0.25 s window of a confirmation; ending on the picture
+ * being close instead let go between two corrections on the phone (154, then
+ * 143 0.3 s later, against 145: a step of 6 gray levels on the screen,
+ * DEVICE-TESTS.md 2026-12-08).
  */
-export const SETTLED_SHARE = 0.08;
+export const QUIET_MS = 500;
+/**
+ * …and over at least this many frames with a gray value, counted from the
+ * first (as the keeper's window): the keeper decides on no fewer than 5 (a
+ * slow camera's 5 can take longer than QUIET_MS), and its request may show a
+ * frame late
+ */
+export const QUIET_FRAMES = 7;
 /** the correction ends after this long however far off the picture still is, ms */
-export const GUARD_MS = 3000;
+export const GUARD_MS = 5000;
 /** the factor goes back to 1 over this long, ms */
 export const FADE_MS = 500;
 /** a gray value goes with linear light to about the power 1 / this */
@@ -59,6 +70,10 @@ export class FlashGuard {
   /** running mean gray value under the automatic exposure; null: none yet */
   private ref: number | null = null;
   private guardFrom = 0;
+  /** since when the camera has been on the short exposure without a request, ms; null: it isn't */
+  private quietFrom: number | null = null;
+  /** frames with a gray value since `quietFrom` (the first of them) */
+  private quietFrames = 0;
   private fadeAt = 0;
   private factor = 1;
   /** what the last frame with a gray value needed to look as bright as the reference */
@@ -95,6 +110,7 @@ export class FlashGuard {
       if (this.ref === null) return; // nothing to hold it to
       this.phase = 'guard';
       this.guardFrom = tMs;
+      this.quietFrom = null;
       this.needed = 1;
       this.guard(exposure, gray, tMs);
       return;
@@ -104,13 +120,21 @@ export class FlashGuard {
   }
 
   private guard(exposure: Exposure, gray: number | null, tMs: number): void {
-    const ref = this.ref ?? 0; // `ref` is set before a guard starts
     this.factor = this.need(gray);
     const { state, asking } = exposure;
     const manual = state === 'short' || state === 'long';
-    // confirmed, and as bright as before
+    if (!manual || asking) this.quietFrom = null;
+    else if (gray !== null && (this.quietFrom === null || tMs < this.quietFrom)) {
+      // from the first measured frame, as the keeper's window
+      this.quietFrom = tMs;
+      this.quietFrames = 0;
+    }
+    if (this.quietFrom !== null && gray !== null) this.quietFrames++;
+    // the keeper is done: confirmed, and nothing asked since for a while
     const settled =
-      !asking && manual && gray !== null && Math.abs(gray - ref) <= SETTLED_SHARE * ref;
+      this.quietFrom !== null &&
+      tMs - this.quietFrom >= QUIET_MS &&
+      this.quietFrames >= QUIET_FRAMES;
     // the camera is on its own exposure again (refused, or already short enough)
     const ended = !asking && !manual;
     if (settled || ended || tMs - this.guardFrom >= GUARD_MS || tMs < this.guardFrom) {
