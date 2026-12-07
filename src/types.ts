@@ -434,8 +434,9 @@ export interface TrackerOptions {
     /**
      * Shorter exposure against motion blur, ms (Android Chrome: Image Capture
      * manual exposure). About 1 s after the camera opens, an automatic
-     * exposure longer than this is set to it, with the ISO raised by the same
-     * factor. From then on the ISO follows the light, so the picture stays as
+     * exposure longer than this is set to it, with the ISO raised by half that
+     * factor (aiming low: a picture too dark loses nothing, one too bright
+     * clips). From then on the ISO follows the light, so the picture is as
      * bright as it was under the automatic exposure (the time gets longer
      * than this only once the ISO is at its highest). Undone if the camera
      * doesn't confirm it. Elsewhere nothing changes. See

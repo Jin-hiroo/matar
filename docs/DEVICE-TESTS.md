@@ -2325,3 +2325,29 @@ phone still; TASKS.md DV7). The maintainer: "slight flickering".
   frame to the next (0.8 through the previous recording). Not seen on the
   phone yet: TASKS.md DV8.
 - **Other:** a pose on 160 of 160 frames; focal length 1133.7 px (saved).
+
+Then with the guard held until the keeper is done (`/v/2026-12-08-0302/` with
+`?exposure=4&edgeGamma=2.6&outline`; file
+`matar-recording-20261208-030758.json`: 5.6 s from Start, 167 frames, the
+phone still; TASKS.md DV8). The maintainer: "still has little flickering",
+right after Start, seen as a colour shift (not brighter or darker).
+
+- **Exposure and brightness:** automatic 10 ms reported as ISO 250, mean
+  gray 137. The first step: 4 ms at ISO 624, gray 178; one correction to ISO
+  318, gray 141 (within the keeper's tolerance, nothing more).
+- **On the screen:** replayed through the guard (each request put just
+  before the frame that shows it, confirmed 0.5 s later), 135 throughout the
+  step and the correction, then eased to 141 over 0.5 s, at most 0.6 gray
+  levels from one frame to the next. All 16 tags and a pose on every frame,
+  the cube never hidden, no frame skipped (the camera's own frame interval
+  was 50 ms 11 times).
+- **The colour shift:** the guard scales red, green and blue alike, so it
+  can't take one away. At 178 the white paper's brightest channel (red under
+  warm light) clips, and the camera's white balance may follow the jump: a
+  tint the mean gray value can't show. The recording has no colour, so which
+  of the two isn't measured.
+- **Since:** the first step asks for half the ISO (`FIRST_STEP_GAIN`): ISO
+  313 on this phone, about what the keeper settled at (318 here, 258 and 312
+  in the recordings before). At 258's light that is about 7 % brighter (one
+  small correction, no clipping) instead of 30 %. Not seen on the phone yet:
+  TASKS.md DV9.

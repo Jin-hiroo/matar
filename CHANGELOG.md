@@ -11,6 +11,19 @@ paper and the video lagged behind the camera.
 
 ### Changed
 
+- `camera.maxExposureMs`'s first step asks for half the ISO that would keep the
+  light by the camera's report (`FIRST_STEP_GAIN`, src/camera/exposure.ts), and the
+  keeper brings it up from there. On the Android test phone, whose report under the
+  automatic exposure is about twice the gain in use, the full ISO drew the picture too
+  bright for 0.8 s (mean gray 137 → 178) and its brightest parts clipped: a brief
+  colour change after Start that the demo's flash guard, which matches only the
+  brightness, couldn't take away. There the half lands within the keeper's tolerance
+  (simulated through the phone's measured response); on a camera whose report is the
+  gain, the first 0.8 s is half as bright instead and one correction follows (with no
+  frame before the first step to compare with, it stays that dark). ISO and time
+  requests are now on the range's `step` when the camera reports one, and whole
+  numbers otherwise, within the range.
+
 - `camera.maxExposureMs` now follows the light: the picture stays as bright as the
   phone's automatic exposure made it (before, the exposure was set once and stayed).
   The worker reports each frame's mean gray value (`stats.camera.brightness`, a new

@@ -11,8 +11,11 @@
  *    capabilities, and the exposure time and ISO in the settings; else
  *    `'unsupported'` (also when the shortest time offered isn't shorter);
  * 2. leaves an automatic exposure of ≤ `maxMs` alone (`'auto'`);
- * 3. otherwise sets `maxMs` and the ISO × the current over the new time (each
- *    clamped to its range), so the image stays as bright;
+ * 3. otherwise sets `maxMs` and the ISO × the current over the new time ×
+ *    FIRST_STEP_GAIN (each clamped to its range, on its steps): about as bright where the
+ *    camera's ISO report under its automatic exposure is twice the gain in
+ *    use (the Android test phone), half as bright where it is the gain;
+ *    `ExposureKeeper` corrects from there;
  * 4. after `wait()` reads the settings back. If the exposure time isn't the
  *    one asked for (± 100 µs), or the ISO reported is more than 10 % from the
  *    one asked for, it asks again, up to EXPOSURE_ATTEMPTS times
@@ -41,7 +44,9 @@
  * shorter; with it at its highest the time gets longer (`'long'`: blur comes
  * back, the brightness stays), up to LONGEST_MS. A mean gray value outside
  * REFERENCE_RANGE (a covered lens, a burnt-out picture) is no reference: the
- * first usable window under the manual exposure is taken then. An exposure left automatic (`'auto'`) is read again every
+ * first usable window under the manual exposure is taken then (as when no
+ * frame came before the first step; it aimed low, so that may be darker).
+ * Values asked for are on the range's steps (`pick`). An exposure left automatic (`'auto'`) is read again every
  * AUTO_RECHECK_MS and shortened once it is longer than `maxMs`.
  *
  * `current()` is checked after every await; once it is false the track was
@@ -49,6 +54,17 @@
  */
 import type { CameraExposure, ExposureState } from '../types.js';
 
+/**
+ * The first step's ISO against the one that would keep the light the same
+ * by the camera's report (step 3). Under its automatic exposure the Android
+ * test phone reported about twice the gain in use: the ISO scaled from it
+ * drew the picture too bright (mean gray 137 → 178, 145 → 196) until the
+ * keeper brought it back to about half (ISO 624 → 318, → 258), and on the
+ * screen the brightest parts lost their colour meanwhile, clipped
+ * (DEVICE-TESTS.md 2026-12-08). Too dark loses nothing the keeper can't
+ * bring back; too bright does.
+ */
+export const FIRST_STEP_GAIN = 0.5;
 /** How many times an exposure is asked for before giving up (step 4). */
 export const EXPOSURE_ATTEMPTS = 4;
 /** a reported ISO within this share of the one asked for counts as taken */
@@ -108,6 +124,8 @@ export interface ExposureTrack {
 interface Range {
   min?: number;
   max?: number;
+  /** the values offered are min + a whole number of these */
+  step?: number;
 }
 
 /** Image Capture capabilities (not in TypeScript's DOM types). */
@@ -143,11 +161,23 @@ function capabilities(track: ExposureTrack): ExposureCapabilities {
   }
 }
 
-/** `v` within `r` (either end may be missing) */
-function clamp(v: number, r: Range): number {
-  if (r.min !== undefined) v = Math.max(r.min, v);
-  if (r.max !== undefined) v = Math.min(r.max, v);
-  return v;
+/**
+ * `v` as a value the camera offers in `r`: within its ends and the caller's
+ * `lo`–`hi`, on its steps if it has any (counted from its minimum), else a
+ * whole number. A camera that rounds a value between its steps to one would
+ * report more than the 10 % from the one asked for that counts as taken.
+ */
+function pick(v: number, r: Range, lo = -Infinity, hi = Infinity): number {
+  const min = Math.max(lo, r.min ?? -Infinity);
+  const max = Math.min(hi, r.max ?? Infinity);
+  const stepped = r.step !== undefined && r.step > 0 && Number.isFinite(r.step);
+  const step = stepped ? r.step! : 1; // `!`: checked just above
+  const from = stepped ? (r.min ?? 0) : 0;
+  const eps = 1e-9;
+  let k = Math.round((Math.min(max, Math.max(min, v)) - from) / step);
+  if (from + k * step > max + eps) k = Math.floor((max - from) / step + eps);
+  if (from + k * step < min - eps) k = Math.ceil((min - from) / step - eps);
+  return Number((from + k * step).toFixed(6)); // no float noise in a request
 }
 
 /**
@@ -223,9 +253,9 @@ export async function shortenExposure(
   }
   if (now.timeMs <= maxMs) return report('auto');
 
-  const time = clamp(maxMs * 10, caps.exposureTime); // 100 µs units
+  const time = pick(maxMs * 10, caps.exposureTime); // 100 µs units
   if (!(time > 0 && time < now.timeMs * 10)) return report('unsupported'); // none shorter offered
-  const iso = Math.round(clamp((now.iso * now.timeMs * 10) / time, caps.iso));
+  const iso = pick((FIRST_STEP_GAIN * now.iso * now.timeMs * 10) / time, caps.iso);
   return setManual(track, time, iso, 'short', wait, current);
 }
 
@@ -337,7 +367,10 @@ export class ExposureKeeper {
     this.lastChange = null;
     if (this.reference === null) {
       // nothing usable came while the exposure was automatic: hold what the first
-      // step gave, once that is a picture (not while the lens is covered)
+      // step gave, once that is a picture (not while the lens is covered). It
+      // aimed low: darker than the automatic picture where the camera's ISO
+      // report is the gain, but not clipped where it is twice it, as on the
+      // test phone (undoing the half there kept it too bright for good)
       if (usable(gray)) this.reference = gray;
       this.settling = false;
       return;
@@ -393,22 +426,19 @@ export class ExposureKeeper {
     const caps = capabilities(this.track);
     if (timeMs === null || iso === null || !caps.exposureTime || !caps.iso) return;
     // 100 µs units throughout
-    const short = clamp(this.maxMs * 10, caps.exposureTime);
+    const short = pick(this.maxMs * 10, caps.exposureTime);
     const product = timeMs * 10 * iso * factor; // units · ISO
     // the ISO to get, and the one to ask for to get it
-    const wantIso = Math.round(clamp(product / short, caps.iso));
-    const askIso = Math.round(clamp(wantIso / this.isoBias, caps.iso));
+    const wantIso = pick(product / short, caps.iso);
+    const askIso = pick(wantIso / this.isoBias, caps.iso);
     if (!(short > 0 && wantIso > 0 && askIso > 0)) return;
     const longest = Math.max(short, LONGEST_MS * 10);
     // at least one unit
-    const time = Math.max(
-      1,
-      Math.round(Math.min(longest, clamp(product / wantIso, caps.exposureTime))),
-    );
+    const time = pick(product / wantIso, caps.exposureTime, 1, longest);
     if (Math.abs(time - timeMs * 10) < 1 && wantIso === iso) return; // at a limit
     this.busy = true;
     this.asking(true);
-    const state: ExposureState = time <= Math.round(short) ? 'short' : 'long';
+    const state: ExposureState = time <= short ? 'short' : 'long';
     void setManual(this.track, time, askIso, state, this.wait, this.current).then((result) => {
       this.busy = false;
       this.sinceMs = null;
