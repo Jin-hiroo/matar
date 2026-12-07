@@ -535,15 +535,15 @@ describe('tracker', () => {
       { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 625 }] },
     ]);
     // the phone's ISO report wasn't the gain in use: the picture is darker at 4 ms
-    frames(20, 70);
+    frames(20, 80);
     expect(track.applied).toHaveLength(2);
     const second = track.applied[1]!.advanced![0] as { exposureTime: number; iso: number };
     expect(second.exposureTime).toBe(40);
-    // (100 / 70)^1.6 = 1.77
+    // (100 / 80)^2.5 = 1.75
     expect(second.iso).toBeGreaterThan(625 * 1.7);
-    expect(second.iso).toBeLessThan(625 * 1.85);
+    expect(second.iso).toBeLessThan(625 * 1.8);
     // nothing is measured or asked while the camera hasn't confirmed
-    frames(30, 70);
+    frames(30, 80);
     expect(track.applied).toHaveLength(2);
     await tick(); // the request reaches its wait for the confirmation
     await wake();

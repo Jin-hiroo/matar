@@ -28,10 +28,15 @@
  * so `ExposureKeeper` holds the brightness from the image: the mean gray
  * value of the analysed frames (0–255, `brightness`) while the exposure was
  * automatic is the reference, and under the manual exposure the mean over
- * each BRIGHTNESS_WINDOW_MS is compared with it. Further off than
- * BRIGHTNESS_TOLERANCE, the exposure (time × ISO) is changed by the ratio to
- * the power GAIN_EXPONENT (a gray value isn't proportional to the light), at
- * most × or ÷ MAX_STEP at a time: the ISO first, at `maxMs` (or the camera's
+ * each BRIGHTNESS_WINDOW_MS (SETTLING_WINDOW_MS from the first step until the
+ * picture is first as bright as the reference) is compared with it. Further
+ * off than BRIGHTNESS_TOLERANCE, the exposure (time × ISO) is changed by the
+ * ratio to a power (a gray value isn't proportional to the light): first
+ * GAIN_EXPONENT, then what the camera's last change showed (the change of the
+ * gray value against that of the exposure, from the window before it to the
+ * one after; within GAIN_EXPONENT_RANGE), at most × or ÷ MAX_STEP at a time
+ * (the ISO asked for divided by what the camera made of the last one asked
+ * for, which counts as taken within ISO_TOLERANCE): the ISO first, at `maxMs` (or the camera's
  * shortest time, if that is longer); with the ISO at its lowest the time gets
  * shorter; with it at its highest the time gets longer (`'long'`: blur comes
  * back, the brightness stays), up to LONGEST_MS. A mean gray value outside
@@ -55,17 +60,35 @@ const ISO_TOLERANCE = 0.1;
 const REFERENCE_RANGE = [24, 240] as const;
 /** the brightness is averaged over at least this long before it is compared, ms… */
 export const BRIGHTNESS_WINDOW_MS = 500;
+/**
+ * …or this long from the first step until the picture is first as bright as
+ * the reference: every window adds to how long a wrong first step shows (on
+ * the test phone the mean gray value stayed within a gray level from frame to
+ * frame then, DEVICE-TESTS.md 2026-12-08). Afterwards the longer window keeps
+ * a dark or bright thing passing through the picture from moving the exposure.
+ */
+export const SETTLING_WINDOW_MS = 250;
 /** …and over at least this many frames */
 const BRIGHTNESS_MIN_FRAMES = 5;
 /** a mean gray value within this share of the reference is left alone */
 export const BRIGHTNESS_TOLERANCE = 0.06;
 /**
- * exposure change = (reference / mean gray) to this power. A gray value goes
- * with the light to the power of about 1 / 2.2, less where the picture clips
- * and more where the camera adds contrast: 1.6 falls a little short on the
- * first and barely overshoots on the second, so the steps settle.
+ * exposure change = (reference / mean gray) to this power, until a change
+ * has shown the camera's own. A gray value goes with the light to the power
+ * of about 1 / 2.2 in a plain tone curve, but less on a phone's picture of a
+ * white sheet: on the Android test phone the steps from a too-bright first
+ * step went with the exposure to the powers 1 / 3.4, 1 / 2.8 and 1 / 2.0
+ * (DEVICE-TESTS.md 2026-12-08), and 1.6 took three steps there.
  */
-const GAIN_EXPONENT = 1.6;
+const GAIN_EXPONENT = 2.5;
+/**
+ * the power taken from a change stays within this. A fixed power more than
+ * twice the camera's own swings for ever (2.5 on a camera whose gray value
+ * goes with the light itself: ISO 358, 716, 358, …); one measured from the
+ * last change doesn't, and the range bounds a change of the scene between
+ * the two windows it is measured on.
+ */
+const GAIN_EXPONENT_RANGE = [1, 4] as const;
 /** one change multiplies or divides time × ISO by at most this */
 const MAX_STEP = 2;
 /** the time never gets longer than this (a frame interval at 30 a second), ms */
@@ -225,6 +248,22 @@ export class ExposureKeeper {
   private frames = 0;
   /** when an exposure left automatic was last read, ms; null: not yet */
   private checkedMs: number | null = null;
+  /** from the first step until the picture is first as bright as the reference */
+  private settling = false;
+  /** the power the next change uses (GAIN_EXPONENT until a change has shown the camera's) */
+  private gainExponent = GAIN_EXPONENT;
+  /**
+   * the last change, until the window after it: the mean gray value of the
+   * window that asked for it and time × ISO before and after (as the camera
+   * confirmed them)
+   */
+  private lastChange: { gray: number; ratio: number } | null = null;
+  /**
+   * the ISO the camera confirmed over the one asked for, at the last change
+   * (within ISO_TOLERANCE, which counts as taken): asked for divided by it
+   * next time, so a camera that always lands 8 % high still gets there
+   */
+  private isoBias = 1;
 
   /** `wait`: between asking the camera and reading its settings back */
   constructor(
@@ -250,6 +289,9 @@ export class ExposureKeeper {
     this.busy = false;
     this.sinceMs = null;
     this.checkedMs = null;
+    this.settling = true;
+    this.lastChange = null;
+    this.isoBias = 1;
     if (result && this.current()) this.state = Object.freeze(result);
   }
 
@@ -279,18 +321,41 @@ export class ExposureKeeper {
     }
     this.sum += brightness;
     this.frames++;
-    if (tMs - this.sinceMs < BRIGHTNESS_WINDOW_MS || this.frames < BRIGHTNESS_MIN_FRAMES) return;
+    const windowMs = this.settling ? SETTLING_WINDOW_MS : BRIGHTNESS_WINDOW_MS;
+    if (tMs - this.sinceMs < windowMs || this.frames < BRIGHTNESS_MIN_FRAMES) return;
     const gray = this.sum / this.frames;
     this.sinceMs = null;
+    const last = this.lastChange;
+    this.lastChange = null;
     if (this.reference === null) {
       // nothing usable came while the exposure was automatic: hold what the first
       // step gave, once that is a picture (not while the lens is covered)
       if (usable(gray)) this.reference = gray;
+      this.settling = false;
       return;
     }
-    if (Math.abs(gray - this.reference) <= BRIGHTNESS_TOLERANCE * this.reference) return;
-    const wanted = gray > 0 ? (this.reference / gray) ** GAIN_EXPONENT : MAX_STEP;
-    this.adjust(Math.min(MAX_STEP, Math.max(1 / MAX_STEP, wanted)));
+    if (last) this.learn(last, gray);
+    if (Math.abs(gray - this.reference) <= BRIGHTNESS_TOLERANCE * this.reference) {
+      this.settling = false;
+      return;
+    }
+    const wanted = gray > 0 ? (this.reference / gray) ** this.gainExponent : MAX_STEP;
+    this.adjust(Math.min(MAX_STEP, Math.max(1 / MAX_STEP, wanted)), gray);
+  }
+
+  /**
+   * The power the camera's gray value showed over its last change (`last`:
+   * the window before it and time × ISO after over before; `gray`: the window
+   * after it), kept for the next change. A change that didn't move the gray
+   * value the way of the exposure (the scene changed, or the picture clips)
+   * shows nothing.
+   */
+  private learn(last: { gray: number; ratio: number }, gray: number): void {
+    if (!(last.gray > 0 && gray > 0) || Math.abs(Math.log(last.ratio)) < 1e-3) return;
+    const k = Math.log(gray / last.gray) / Math.log(last.ratio); // gray ∝ exposure^k
+    if (!(k > 0) || !Number.isFinite(k)) return;
+    const [lo, hi] = GAIN_EXPONENT_RANGE;
+    this.gainExponent = Math.min(hi, Math.max(lo, 1 / k));
   }
 
   /** An exposure left automatic: read again, and shortened once it is longer than `maxMs`. */
@@ -315,28 +380,44 @@ export class ExposureKeeper {
    * Time × ISO changed by `factor`: the ISO first, at the short time (`maxMs`,
    * or the camera's shortest if that is longer), then the time.
    */
-  private adjust(factor: number): void {
+  private adjust(factor: number, gray: number): void {
     const { timeMs, iso } = this.state;
     const caps = capabilities(this.track);
     if (timeMs === null || iso === null || !caps.exposureTime || !caps.iso) return;
     // 100 µs units throughout
     const short = clamp(this.maxMs * 10, caps.exposureTime);
     const product = timeMs * 10 * iso * factor; // units · ISO
-    const newIso = Math.round(clamp(product / short, caps.iso));
-    if (!(short > 0 && newIso > 0)) return;
+    // the ISO to get, and the one to ask for to get it
+    const wantIso = Math.round(clamp(product / short, caps.iso));
+    const askIso = Math.round(clamp(wantIso / this.isoBias, caps.iso));
+    if (!(short > 0 && wantIso > 0 && askIso > 0)) return;
     const longest = Math.max(short, LONGEST_MS * 10);
     // at least one unit
     const time = Math.max(
       1,
-      Math.round(Math.min(longest, clamp(product / newIso, caps.exposureTime))),
+      Math.round(Math.min(longest, clamp(product / wantIso, caps.exposureTime))),
     );
-    if (Math.abs(time - timeMs * 10) < 1 && newIso === iso) return; // at a limit
+    if (Math.abs(time - timeMs * 10) < 1 && wantIso === iso) return; // at a limit
     this.busy = true;
     const state: ExposureState = time <= Math.round(short) ? 'short' : 'long';
-    void setManual(this.track, time, newIso, state, this.wait, this.current).then((result) => {
+    void setManual(this.track, time, askIso, state, this.wait, this.current).then((result) => {
       this.busy = false;
       this.sinceMs = null;
-      if (result && this.current()) this.state = Object.freeze(result);
+      if (!result || !this.current()) return;
+      // what the camera confirmed, against what it had
+      if (
+        (result.state === 'short' || result.state === 'long') &&
+        result.timeMs !== null &&
+        result.iso !== null
+      ) {
+        const ratio = (result.timeMs * result.iso) / (timeMs * iso);
+        this.lastChange = { gray, ratio };
+        this.isoBias = Math.min(
+          1 + ISO_TOLERANCE,
+          Math.max(1 - ISO_TOLERANCE, result.iso / askIso),
+        );
+      }
+      this.state = Object.freeze(result);
     });
   }
 }
