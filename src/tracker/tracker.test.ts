@@ -496,6 +496,7 @@ describe('tracker', () => {
       timeMs: 4,
       iso: 625,
       attempts: 1,
+      asking: false,
     });
     tracker.stop();
   });
@@ -553,6 +554,7 @@ describe('tracker', () => {
       timeMs: 4,
       iso: second.iso,
       attempts: 1,
+      asking: false,
     });
     // as bright as it was: left alone
     frames(40, 99);
@@ -608,7 +610,7 @@ describe('tracker', () => {
     h.video.tick(100);
     h.worker.result(1, 100, pose(5));
     const exposure = poses[0]!.stats.camera.exposure;
-    expect(exposure).toEqual({ state: 'short', timeMs: 4, iso: 625, attempts: 1 });
+    expect(exposure).toEqual({ state: 'short', timeMs: 4, iso: 625, attempts: 1, asking: false });
     expect(Object.isFrozen(exposure)).toBe(true);
     tracker.stop();
   });

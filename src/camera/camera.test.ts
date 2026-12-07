@@ -396,7 +396,7 @@ describe('shortenExposure', () => {
     expect(t.applied).toEqual([
       { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 625 }] },
     ]);
-    expect(got).toEqual({ state: 'short', timeMs: 4, iso: 625, attempts: 1 });
+    expect(got).toEqual({ state: 'short', timeMs: 4, iso: 625, attempts: 1, asking: false });
   });
 
   it('clamps the ISO to its range (the image is darker then)', async () => {
@@ -406,6 +406,7 @@ describe('shortenExposure', () => {
       timeMs: 4,
       iso: 3200,
       attempts: 1,
+      asking: false,
     });
   });
 
@@ -416,6 +417,7 @@ describe('shortenExposure', () => {
       timeMs: 3,
       iso: 100,
       attempts: 0,
+      asking: false,
     });
     expect(t.applied).toEqual([]);
   });
@@ -453,7 +455,7 @@ describe('shortenExposure', () => {
     const got = await shortenExposure(t, 4, now, yes);
     const manual = { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 625 }] };
     expect(t.applied).toEqual([manual, manual, manual]);
-    expect(got).toEqual({ state: 'short', timeMs: 4, iso: 625, attempts: 3 });
+    expect(got).toEqual({ state: 'short', timeMs: 4, iso: 625, attempts: 3, asking: false });
   });
 
   it('back to automatic if the camera keeps another time every time', async () => {
@@ -478,7 +480,7 @@ describe('shortenExposure', () => {
     expect(
       t.applied.map((c) => (c.advanced?.[0] as { exposureMode?: string }).exposureMode),
     ).toEqual(['manual', 'manual', 'continuous']);
-    expect(got).toEqual({ state: 'refused', timeMs: 10, iso: 625, attempts: 2 }); // the first attempt's ISO
+    expect(got).toEqual({ state: 'refused', timeMs: 10, iso: 625, attempts: 2, asking: false }); // the first attempt's ISO
 
     // stopped while the second attempt waited for its confirmation
     const gone = track(10, 250, ['exposureMode', 'iso']);
@@ -518,6 +520,7 @@ describe('shortenExposure', () => {
       timeMs: 5,
       iso: 700,
       attempts: 1,
+      asking: false,
     });
   });
 
@@ -553,6 +556,7 @@ describe('shortenExposure', () => {
       timeMs: 10,
       iso: 625,
       attempts: EXPOSURE_ATTEMPTS,
+      asking: false,
     });
   });
 

@@ -171,6 +171,12 @@ paper and the video lagged behind the camera.
 
 ### Added
 
+- `stats.camera.exposure.asking` (a new required field of `CameraExposure`): a
+  request is with the camera, sent and not yet confirmed or refused. The camera
+  applies a request on its next frame, while `state` changes only once it is confirmed
+  (0.5 s later), so this is how an app knows the frames already show it: the demo
+  keeps the first short exposure's flash off the screen with it.
+
 - `MatarThree` `background: 'live'`: the newest camera frame with the pose
   extrapolated to it, for the lowest latency (demo: `?bg=live`). Opt-in: on the
   first Android test the default `synced` felt better (docs/DEVICE-TESTS.md).
@@ -246,7 +252,13 @@ paper and the video lagged behind the camera.
   `scene.backgroundIntensity`, which `matar/three` leaves to the app; `?bright=1`
   draws it as the camera gives it); the tracker's image is unchanged. On an Android
   phone the picture under `?exposure=4`, held as bright as the automatic exposure,
-  felt dark, and 1.5 looked right.
+  felt dark, and 1.5 looked right. With `?exposure=` the demo also keeps the first
+  short exposure's flash off the screen (demo/flash.ts; `?flash=0` shows it; not with
+  `bg=live`): from the first step's request (`exposure.asking`) until the keeper has
+  brought the picture back, each frame is drawn as much darker as it is brighter than
+  under the automatic exposure, then faded back over 0.5 s. Through the phone's
+  recording of 2026-12-08 the screen stays within a gray level of the automatic
+  exposure's picture (the camera's picture went 140 → 188 → 149).
 - `MatarThree.update()` returns `carriedMs`: 0 when the frame on screen is drawn with
   its own pose, otherwise how long before it the last such frame was captured (the
   frame had no pose, or its pose was taken for a spike, and the last poses were
