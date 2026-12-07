@@ -4,8 +4,11 @@
  * carries its index, so every pose is compared with the ground truth of the
  * frame it was computed from.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { expect, test, type Page, type Request } from '@playwright/test';
+import { isRecording } from '../../demo/recording.js';
+import { analyse, formatSummary, recordedView } from '../replay/analyse.js';
+import { poseDifference, replay } from '../replay/replay.js';
 
 interface DebugEvent {
   frameId: number;
@@ -248,7 +251,7 @@ test('a measured focal length is saved and the next Start begins from it; ?fresh
   const requests = await startDemo(page, '&fov=60');
   await expect(page.locator('#hud')).toContainText('(estimated', { timeout: 20_000 });
   expect(Math.abs((await savedFx()) / 474.4 - 1)).toBeLessThan(0.02);
-  // the 60° prior is 17 % long: the jump rule replaces it from the first usable frames
+  // the 60° prior is 17 % long: the jump rule replaces it from the first frames it is offered
   const measured = await copyReport();
   const firstEstimate = /first estimate ([\d.]+) s after the first frame it could use/.exec(
     measured,
@@ -258,7 +261,11 @@ test('a measured focal length is saved and the next Start begins from it; ?fresh
   expect(measured).toMatch(
     /history .*0\.0 s f 554\.\d px \(prior\) · .*s f 4\d\d\.\d px \(estimated/,
   );
-  expect(Number(firstEstimate![1])).toBeLessThan(2);
+  // The fake camera never holds still (its corners move at 65–78 px/s in a 640 px
+  // frame, mostly by turning), so no frame is offered until the tags' motion has
+  // shown that there is no rolling shutter to skew it (ARCHITECTURE.md §5.7 step
+  // 6): 2.5–3.6 s here. A camera held still is offered its first frames.
+  expect(Number(firstEstimate![1])).toBeLessThan(8);
   console.log(`e2e ${firstEstimate![0]}`);
 
   // refinements keep saving until the page goes: read what the next load starts from
@@ -377,6 +384,8 @@ test('?exposure= reports what became of it and keeps tracking', async ({
       },
     )
     .toBe('no manual exposure with ISO control here');
+  // and the HUD says so, so a blur test isn't run without the short exposure
+  await expect(page.locator('#hud')).toContainText(/exposure .*: NOT SHORT \(unsupported\)/);
   const report = await copyReport();
   expect(report).toContain('url ?debug&exposure=4&edgeGamma=2.4');
   expect(report).toMatch(/^edges {4}tags .*; edgeGamma 2\.4 \(\?edgeGamma=\)$/m);
@@ -479,4 +488,153 @@ test('?outline draws the tags’ outlines on the paper', async ({ page, baseURL 
   expect(green).toBeGreaterThan(200);
   expect(errors).toEqual([]);
   checkPrivacy(requests, new URL(baseURL!).origin);
+});
+
+test('?bright= draws the camera picture brighter and keeps tracking', async ({ context }) => {
+  /** mean of R, G and B over the screen, 0–255, once the board is tracked */
+  const meanOnScreen = async (query: string): Promise<number> => {
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await startDemo(page, query);
+    const state = await waitForEvents(page, 20);
+    expect(state.events.slice(-10).some((e) => e.pose)).toBe(true);
+    // the HUD and the buttons sit over the picture: hide them
+    await page.addStyleTag({ content: '#hud, #bar { display: none !important; }' });
+    const png = await page.screenshot();
+    const mean = await page.evaluate(async (b64) => {
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      const ctx = new OffscreenCanvas(bmp.width, bmp.height).getContext('2d')!; // `!`: 2d is supported
+      ctx.drawImage(bmp, 0, 0);
+      const d = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) sum += d[i]! + d[i + 1]! + d[i + 2]!; // `!`: in range
+      return sum / ((d.length / 4) * 3);
+    }, png.toString('base64'));
+    expect(errors).toEqual([]);
+    await page.close();
+    return mean;
+  };
+  const plain = await meanOnScreen('&bright=1');
+  const bright = await meanOnScreen('&bright=4');
+  console.log(
+    `e2e: mean on screen with ?bright=1 ${plain.toFixed(1)}, with ?bright=4 ${bright.toFixed(1)}`,
+  );
+  // × 4 linear light is × 1.88 in sRGB values where nothing clips (white paper clips).
+  // The screenshots are of different video frames, whose mean differs by up to 13 %
+  // (113–128): a margin well beyond that
+  expect(bright).toBeGreaterThan(plain * 1.3);
+});
+
+test('Save recording saves the session frame by frame, and it replays to the same poses', async ({
+  page,
+  baseURL,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const requests = await startDemo(page, '');
+  await waitForEvents(page, 60);
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Save recording' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toMatch(/^matar-recording-\d{8}-\d{6}\.json$/);
+  await expect(page.getByRole('button', { name: /^Saved \d+ frames$/ })).toBeVisible();
+  const rec: unknown = JSON.parse(readFileSync(await download.path(), 'utf8'));
+  expect(isRecording(rec)).toBe(true);
+  if (!isRecording(rec)) return;
+  expect(rec.fromStart).toBe(true);
+  expect(rec.page).toMatch(/^\/\?debug/);
+  expect(rec.board.tags.length).toBe(16);
+  expect(rec.options).toMatchObject({
+    bg: 'frame',
+    pose: 'raw',
+    rollingShutter: true,
+    carryMs: 80,
+  });
+  expect(rec.frames.length).toBeGreaterThanOrEqual(60);
+  expect(rec.cameraFrames.length).toBeGreaterThanOrEqual(60);
+  // no image and nothing but numbers per frame: a tag row is its ID, 4 corners, 2 quality figures
+  const tagged = rec.frames.filter((f) => f.tags.length >= 8);
+  expect(tagged.length).toBeGreaterThan(0.9 * rec.frames.length);
+  expect(tagged[0]!.tags[0]!.length).toBe(11); // `!`: filtered on them
+  // each frame's mean gray value, and what the camera reported for its exposure (nothing, for the fake one)
+  for (const f of rec.frames) {
+    expect(f.lu).toBeGreaterThan(20);
+    expect(f.lu).toBeLessThan(235);
+  }
+  expect(rec.exposures?.length).toBeGreaterThanOrEqual(1);
+  expect(rec.exposures![0]!.length).toBe(3); // `!`: length ≥ 1
+  expect(rec.frames.filter((f) => f.pose).length).toBeGreaterThan(0.9 * rec.frames.length);
+  // the motion clock's interval went through (33 ms for the 30 fps fake camera)
+  const dts = rec.frames.map((f) => f.dt).filter((d) => d !== null);
+  expect(dts.length).toBeGreaterThan(0.9 * rec.frames.length);
+  expect(Math.min(...dts)).toBeGreaterThan(10);
+  // what was drawn: every rendered frame's camera, at its own pose here
+  const recorded = recordedView(rec);
+  const shown = recorded.filter((f) => f.drawn.kind !== 'skipped');
+  expect(shown.length).toBeGreaterThan(0.5 * rec.frames.length);
+  expect(shown.filter((f) => f.drawn.kind === 'measured').length).toBeGreaterThan(
+    0.9 * shown.length,
+  );
+
+  // the same corners through the pipeline again, in Node: the same poses
+  const replayed = replay(rec);
+  let compared = 0;
+  replayed.forEach((f, i) => {
+    const r = recorded[i]!; // `!`: one per frame
+    expect(f.pose === null).toBe(r.pose === null);
+    expect(Math.abs(f.intrinsics.fx - r.k.fx)).toBeLessThan(0.05);
+    if (!f.pose || !r.pose) return;
+    const d = poseDifference(f.pose.boardFromCamera, r.pose);
+    expect(d.mm).toBeLessThan(0.05);
+    expect(d.rad).toBeLessThan(1e-4);
+    compared++;
+  });
+  expect(compared).toBeGreaterThan(0.9 * rec.frames.length);
+  expect(formatSummary(rec, analyse(rec, recorded), 'e2e')).toMatch(/pose {5}\d+\/\d+ frames/);
+  expect(errors).toEqual([]);
+  checkPrivacy(requests, new URL(baseURL!).origin);
+});
+
+test('?clip saves a camera clip to a file and the recording lists it', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(60_000);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const requests = await startDemo(page, '&clip');
+  await waitForEvents(page, 10);
+  const [clip] = await Promise.all([
+    page.waitForEvent('download', { timeout: 30_000 }),
+    page.getByRole('button', { name: 'Clip' }).click(),
+  ]);
+  expect(clip.suggestedFilename()).toMatch(/^matar-clip-\d{8}-\d{6}\.(webm|mp4)$/);
+  expect(statSync(await clip.path()).size).toBeGreaterThan(20_000);
+  // tracking went on while it recorded
+  const state = await waitForEvents(page, 100);
+  expect(state.events.slice(-10).some((e) => e.pose)).toBe(true);
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Save recording' }).click(),
+  ]);
+  const rec: unknown = JSON.parse(readFileSync(await download.path(), 'utf8'));
+  expect(isRecording(rec)).toBe(true);
+  if (!isRecording(rec)) return;
+  expect(rec.clips.length).toBe(1);
+  expect(rec.clips[0]!.file).toBe(clip.suggestedFilename()); // `!`: length 1
+  const length = rec.clips[0]!.stopAt - rec.clips[0]!.startAt;
+  expect(length).toBeGreaterThan(8000);
+  expect(length).toBeLessThan(14_000);
+  expect(errors).toEqual([]);
+  checkPrivacy(requests, new URL(baseURL!).origin);
+});
+
+test('without ?clip there is no Clip button', async ({ page }) => {
+  await startDemo(page, '');
+  await waitForEvents(page, 5);
+  await expect(page.getByRole('button', { name: 'Save recording' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Clip' })).toBeHidden();
 });

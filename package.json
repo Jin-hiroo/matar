@@ -71,6 +71,8 @@
     "bench": "vitest bench --run",
     "test:e2e": "playwright test",
     "fake-video": "tsx scripts/make-fake-video.ts",
+    "replay": "tsx scripts/replay.ts",
+    "clip": "tsx scripts/clip-to-recording.ts",
     "smoke": "tsx scripts/smoke-bundlers.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",

@@ -6,6 +6,180 @@ All notable changes to matar. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `camera.maxExposureMs`'s first step asks for half the ISO that would keep the
+  light by the camera's report (`FIRST_STEP_GAIN`, src/camera/exposure.ts), and the
+  keeper brings it up from there. On the Android test phone, whose report under the
+  automatic exposure is about twice the gain in use, the full ISO drew the picture too
+  bright for 0.8 s (mean gray 137 → 178) and its brightest parts clipped: a brief
+  colour change after Start that the demo's flash guard, which matches only the
+  brightness, couldn't take away. There the half lands within the keeper's tolerance
+  (simulated through the phone's measured response); on a camera whose report is the
+  gain, the first 0.8 s is half as bright instead and one correction follows (with no
+  frame before the first step to compare with, it stays that dark). ISO and time
+  requests are now on the range's `step` when the camera reports one, and whole
+  numbers otherwise, within the range.
+
+- `camera.maxExposureMs` now follows the light: the picture stays as bright as the
+  phone's automatic exposure made it (before, the exposure was set once and stayed).
+  The worker reports each frame's mean gray value (`stats.camera.brightness`, a new
+  required field of `TrackerStats`; `result.brightness`), the tracker takes its mean
+  under the automatic exposure as the reference and, under the short one, changes the
+  ISO when the mean over 0.5 s (0.25 s until it first matches after the first step) is
+  more than 6 % off, by (reference / mean) to the power the camera's last change showed
+  (2.5 before the first, 1–4); with the ISO at its lowest the
+  time gets shorter, with it at its highest the time gets longer than the maximum, up
+  to 33 ms (new `ExposureState` `'long'`). This also corrects a first step whose ISO
+  was scaled from a report that wasn't the gain in use (too dark or too bright a
+  picture). A request now counts as taken only if the ISO reported is within 10 % of the
+  one asked for, as well as the time. `stats.camera.exposure.attempts` now counts the requests for the exposure
+  in use. On an Android phone the picture at a fixed 4 ms and ISO 624 was hard to see
+  clearly, and on the automatic exposure quick pans lost the pose on 21 % of the
+  frames. One camera track has one exposure: the preview and the tracker see the same
+  frames. On that phone (2026-11-13, `?exposure=4`): 4 ms taken at the first request,
+  the ISO corrected from 624 to 385 in 2 s and then moved between 263 and 433 while
+  the sheet was shaded, the mean gray value within 125–158 of 255, a pose on all 1450
+  frames of 48 s with quick pans. On 2026-12-08 the first step on the same phone was
+  too bright (gray 186 against 139) and the keeper, then changing by a fixed power 1.6
+  over 0.5 s, took three steps and 3.2 s to bring it back: the phone's picture
+  responds less to the exposure than a plain tone curve. Through that phone's
+  measured response the keeper now takes two steps, about 1.5 s (simulated).
+
+- `MatarThree` (`pose: 'raw'`): a pose fitted to 4 tags or more that don't lie along
+  one line is no longer taken for a spike. A quick turn changes speed faster than the
+  20 mm / 5° gate allows, so correct poses were replaced by the last motion carried on:
+  22 in a 48 s session on an Android phone at a 4 ms exposure, the cube up to 283 px off
+  for a frame or two each time. Replayed with the rule, 2 are. The gate stays for poses
+  from 1–3 tags, the ones blur throws off, and for tags in one row. After a trusted pose
+  that is off the prediction, the next poses are also held against the last poses, so a
+  trusted pose that was a little off doesn't set the velocity that judges them.
+
+- The focal self-calibration is offered only frames held nearly still, or whose
+  rolling-shutter skew is known to be small (ARCHITECTURE.md §5.7 step 6: under
+  77 px/s at a long side of 1280 px until the readout is measured, about 460 px/s
+  with a 20 ms readout measured). A moving frame's skew reads as another focal
+  length, and the jump rule followed it: in a simulated hand-held session with a
+  20 ms readout the focal length in use went 949 → 1333 → 1002 → … px, and the demo
+  saved whichever value was current for the next session. Now it goes 949 → 1134 px
+  and stays within 1 %, also from a saved value 16 % off. A phone that never holds
+  still calibrates once the readout is measured, after a few seconds of movement
+  (the e2e fake camera, which keeps turning at 65–78 px/s in a 640 px frame: the
+  first estimate after 2.5–3.6 s, was 0.4 s). Frames up to 1 s apart still tell
+  whether the phone holds still; further apart, nothing is offered.
+
+### Fixed
+
+- `camera.maxExposureMs`: when the camera reports another exposure time than the one
+  asked for, the tracker asks again, up to 4 times, before going back to the automatic
+  exposure. On the Android test phone Chrome sometimes took the ISO and kept 10 ms
+  (2026-10-23, 2026-11-13) and sometimes took the 4 ms too (2026-10-28), with the same
+  request; asked once, the session of 2026-11-13 stayed at 10 ms, and a quick pan there
+  blurred the middle of every swing past the detector (24 px median). Whether a repeat
+  takes on that phone is not measured yet.
+
+- `MatarThree` (`pose: 'raw'`, and the `'live'` extrapolation) timed motion on the
+  frames' timestamps, which are display times: a 60 Hz screen shows frames captured
+  33.3 ms apart 16.7, 33.3 or 50 ms apart. A velocity over a 16.7 ms interval is twice
+  too fast, and carried over a following 50 ms it lands three steps on. Above about
+  300 mm/s or 75 °/s the next, correct, pose was then more than 20 mm or 5° from that
+  prediction, was taken for a spike and replaced by it for a frame. Motion is now
+  timed on the capture intervals (`stats.shutter.dtMs`; ARCHITECTURE.md §7.2,
+  Timing). In a simulated 12 s pan with such display times, 5, 15 and 20 of 360 poses
+  were replaced at peak turn rates of 84, 126 and 188 °/s, each drawing the demo
+  cube's top 100–235 px off for that frame; now 0, 0 and 2, and the cube's top stays
+  within 2.5, 3.7 and 5.5 px. Found with the session recorder below, in the demo run
+  in Chromium (11 frames drawn 20–27 mm off their own pose). Where frames carry no
+  capture clock (the canvas path) nothing changes. Not measured on a phone.
+
+### Added
+
+- `stats.camera.exposure.asking` (a new required field of `CameraExposure`): a
+  request is with the camera, sent and not yet confirmed or refused. The camera
+  applies a request on its next frame, while `state` changes only once it is confirmed
+  (0.5 s later), so this is how an app knows the frames already show it: the demo
+  keeps the first short exposure's flash off the screen with it.
+
+- Rolling-shutter correction, on by default (`TrackerOptions.rollingShutter`;
+  ARCHITECTURE.md §5.7). A phone sensor reads its rows out over 10–33 ms, so a
+  moving board comes out skewed and the pose pays for it with the camera position:
+  content above the paper slides while the phone moves. The worker measures the
+  readout time from the tags' own motion (one signed value per image axis, kept per
+  frame size and screen angle) and moves each frame's corners to one instant before
+  the pose is solved. `stats.shutter.readoutMs` reports the readout in use, [0, 0]
+  until measured (a new required field of `TrackerStats`, so code that builds stats
+  objects, such as test doubles, needs it); `rollingShutter: false` gives poses from
+  the corners as detected. Simulated on the demo board with a 20 ms readout: found
+  within 1 ms after a few seconds of quick movement, and the top of the demo's 50 mm
+  cube is 0.4 px off the frame instead of 1.4 px when moved slightly (220 px/s) and
+  0.9 px instead of 5.1 px when moved quickly (800 px/s). The cost: content on the
+  paper far from the middle of the tags in view now shifts against the video while
+  moving (the tags' centres round the page 3.1 px instead of 0.9 px in the quick
+  move), where before the paper's outline fitted and the error went into the height.
+  Not measured on a phone yet.
+- Demo: `?rs=0` sets `rollingShutter: false` to compare, and the report has a
+  `readout` line with the readout in use.
+- Demo: the camera picture is drawn brighter, `?bright=1.5` by default (three.js
+  `scene.backgroundIntensity`, which `matar/three` leaves to the app; `?bright=1`
+  draws it as the camera gives it); the tracker's image is unchanged. On an Android
+  phone the picture under `?exposure=4`, held as bright as the automatic exposure,
+  felt dark, and 1.5 looked right. With `?exposure=` the demo also keeps the first
+  short exposure's flash off the screen (demo/flash.ts; `?flash=0` shows it; not with
+  `bg=live`): from the first step's request (`exposure.asking`) until the keeper is
+  done (0.5 s and 7 measured frames without a request), each frame is drawn as much darker as it is brighter
+  than under the automatic exposure, then faded back over 0.5 s. Through the phone's
+  two recordings of 2026-12-08 (140 → 188 → 149, and 145 → 196 → 154 → 143) the screen
+  moves by at most a gray level from one frame to the next.
+- `MatarThree.update()` returns `carriedMs`: 0 when the frame on screen is drawn with
+  its own pose, otherwise how long before it the last such frame was captured (the
+  frame had no pose, or its pose was taken for a spike, and the last poses were
+  carried on). A carried camera strays when the phone speeds up or slows down, so an
+  app can hide content beyond a frame or two; `tracking` is unchanged. The demo hides
+  the cube after 80 ms (`?carry=`; `?carry=300` shows it as long as the tracker holds
+  on, as before). In a quick pan recorded on an Android phone with a 10 ms exposure
+  (±17° every 0.7 s), the frames in the middle of each swing found no tag for
+  130–230 ms and the cube stood still on the screen meanwhile, 290–330 px (median)
+  from the next measured pose: "stuck to the edge of the screen". Simulated, hiding
+  after 80 ms leaves it 42 px off (median) for 2 frames per loss, against 138 px shown
+  throughout.
+- Demo recordings carry each frame's mean gray value (`lu`) and the exposure the camera
+  reported through the session (`exposures`, read once a second); `pnpm replay` prints
+  them, and for the runs of frames without a pose the image speed across each run and
+  which exposure times would keep that under the 12 px of blur the detector takes.
+- `stats.camera.exposure.attempts`: how many times `camera.maxExposureMs` was asked of
+  the camera. A new required field of `CameraExposure`. The demo's HUD says whether
+  the short exposure is on when `?exposure=` is given.
+- `stats.shutter.dtMs` and `stats.shutter.speedPxS`: the interval each frame's motion
+  was timed over (the capture clock's where frames carry one; null for the first frame)
+  and how fast the tags' corners moved in the image over it. New required fields of
+  `TrackerStats`, so code that builds stats objects needs them. The worker's `result`
+  carries them as `motionDtMs` and `speedPxS`.
+- Demo: **Save recording** saves the last 60 s as a JSON file on the device (format
+  `matar-recording/1`, about 3.5 MB for 60 s with 16 tags): every frame's detected
+  corners, pose, intrinsics and shutter stats, the camera every render drew with, the
+  display time of every camera frame, and the phone's motion sensor (turn rate; where
+  the browser wants a permission for it, as iOS does, the demo asks at Start). No image, and nothing is uploaded. `?clip` adds a **Clip**
+  button that saves 10 s of the camera picture as a video file, only when tapped.
+- Replay (`tests/replay/`, `pnpm replay <recording.json>`; ARCHITECTURE.md §9.3): a
+  recording's corners go through the shutter correction, pose, focal calibration,
+  pose filter and `MatarThree` again, in Node, with `--rs on|off`, `--pose
+raw|smoothed` or `--lost-after <ms>` to compare. The summary says how many frames
+  had a pose and how each was drawn by turn rate, and for every run of frames without
+  a pose whether the tags were in view (blur) or the sheet had left the picture, from
+  the motion sensor. Recordings put in `tests/recordings/` are replayed by `pnpm test`.
+  `pnpm clip <clip>` (needs `ffmpeg`) turns a saved clip into a recording by running
+  the real detector on every frame.
+- A simulated pan (`tests/synthetic/pan.test.ts`): the phone turning where it stands,
+  55° from straight down at 520 mm. While the tags are found, every frame has a pose
+  and the cube's top stays within 2.5 px at 84 °/s. The detector finds all 16 tags
+  through 12 px of sideways blur and 14, 10, 4 and 1 of 16 at 14, 16, 18 and 22 px,
+  so half are lost at about 207 °/s with a 4 ms exposure, 52 °/s with 16 ms and
+  25 °/s with 33 ms. Frames blurred past it are drawn with the last poses carried on
+  for up to 300 ms, and there the cube's top is a median 114 px off (up to 298 px)
+  before the content hides: this matches a pan reported on a phone ("the cube can't
+  keep up, as if stuck to the edge of the screen"), but which of the two a phone
+  shows is not measured yet.
+
 ## [0.2.0] - 2026-11-24
 
 The first release on npm, as `@jinsa/matar` (`pnpm add @jinsa/matar`; npm doesn't

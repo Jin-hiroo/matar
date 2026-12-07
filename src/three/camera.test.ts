@@ -150,7 +150,7 @@ describe('MatarThree camera sync (T3-1)', () => {
         rect.width = c.wc;
         rect.height = c.hc;
         tracker.pose(++frameId, c.pose, c.k);
-        expect(ar.update()).toEqual({ tracking: true, frameId });
+        expect(ar.update()).toMatchObject({ tracking: true, frameId });
         for (let j = 0; j < 5; j++) {
           const p = randomPoint(rng);
           const uv = projectBoardPoint(c.k, c.pose, p);
@@ -315,17 +315,17 @@ describe('MatarThree camera sync (T3-1)', () => {
     const rect: Rect = { left: 0, top: 0, width: 400, height: 400 };
     const { tracker, camera, ar } = setup(rect);
     const before = camera.projectionMatrix.clone();
-    expect(ar.update()).toEqual({ tracking: false, frameId: -1 });
+    expect(ar.update()).toMatchObject({ tracking: false, frameId: -1 });
     expect(camera.projectionMatrix.equals(before)).toBe(true);
     const k = intrinsicsFromFov(640, 480, 60);
     const pose = randomViewPose(mulberry32(5), { distanceMm: [300, 300], tiltDeg: [20, 20] });
     tracker.pose(7, pose, k);
-    expect(ar.update()).toEqual({ tracking: true, frameId: 7 });
+    expect(ar.update()).toMatchObject({ tracking: true, frameId: 7 });
     const m = camera.matrixWorld.clone();
     tracker.pose(8, null, k);
-    expect(ar.update()).toEqual({ tracking: false, frameId: 8 });
+    expect(ar.update()).toMatchObject({ tracking: false, frameId: 8 });
     expect(camera.matrixWorld.equals(m)).toBe(true);
-    expect(ar.update()).toEqual({ tracking: false, frameId: 8 });
+    expect(ar.update()).toMatchObject({ tracking: false, frameId: 8 });
   });
 
   it('throws if the camera has a non-identity parent', () => {

@@ -112,7 +112,7 @@ describe('MatarThree texture ring (T3-2)', () => {
     const s = setup();
     s.grab(0);
     s.pose(0);
-    expect(s.ar.update()).toEqual({ tracking: true, frameId: 0 });
+    expect(s.ar.update()).toMatchObject({ tracking: true, frameId: 0 });
     const bg = s.scene.background as VideoFrameTexture;
     expect(bg).toBeInstanceOf(VideoFrameTexture);
     expect(bg.colorSpace).toBe(SRGBColorSpace);
@@ -150,7 +150,7 @@ describe('MatarThree texture ring (T3-2)', () => {
     s.ar.update();
     expect(s.shown()).toBe('video:0');
     s.grab(1); // the <video> now shows frame 1
-    expect(s.ar.update()).toEqual({ tracking: true, frameId: 0 });
+    expect(s.ar.update()).toMatchObject({ tracking: true, frameId: 0 });
     expect(s.shown()).toBe('video:0');
     expectCameraAt(s, 0);
     s.pose(1);
@@ -202,7 +202,7 @@ describe('MatarThree texture ring (T3-2)', () => {
     s.ar.update();
     s.grab(1);
     s.pose(1, true);
-    expect(s.ar.update()).toEqual({ tracking: false, frameId: 1 });
+    expect(s.ar.update()).toMatchObject({ tracking: false, frameId: 1 });
     expect(s.shown()).toBe('frame:1');
     expectCameraAt(s, 0);
   });
@@ -278,7 +278,7 @@ describe('MatarThree texture ring (T3-2)', () => {
     expect(s.tracker.listeners.get('grab') ?? 0).toBe(0);
     s.grab(0);
     s.pose(0);
-    expect(s.ar.update()).toEqual({ tracking: true, frameId: 0 });
+    expect(s.ar.update()).toMatchObject({ tracking: true, frameId: 0 });
     expect(s.scene.background).toBe(bg);
     expect(s.uploads.size).toBe(0);
     expectCameraAt(s, 0);

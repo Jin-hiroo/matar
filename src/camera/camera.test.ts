@@ -10,12 +10,14 @@ import {
   MatarError,
   openCamera,
   reopenCamera,
+  EXPOSURE_ATTEMPTS,
   shortenExposure,
   toCameraError,
   toCameraList,
   type TrackLensInfo,
 } from './index.js';
 import { domError, FakeMediaDevices, FakeTrack } from './__tests__/fake-media.js';
+import { FIRST_STEP_GAIN } from './exposure.js';
 
 const UA = {
   iphone:
@@ -389,23 +391,37 @@ describe('shortenExposure', () => {
   const now = () => Promise.resolve();
   const yes = () => true;
 
-  it('sets the maximum with the ISO raised to keep the brightness, once the camera confirms', async () => {
+  it('sets the maximum with the ISO raised by the times’ ratio × FIRST_STEP_GAIN, once the camera confirms', async () => {
     const t = track(10, 250);
     const got = await shortenExposure(t, 4, now, yes);
+    // 250 × 10 / 4 = 625 would keep the light by the camera's report; half of it
+    expect(FIRST_STEP_GAIN).toBe(0.5);
     expect(t.applied).toEqual([
-      { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 625 }] },
+      { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 313 }] },
     ]);
-    expect(got).toEqual({ state: 'short', timeMs: 4, iso: 625 });
+    expect(got).toEqual({ state: 'short', timeMs: 4, iso: 313, attempts: 1, asking: false });
   });
 
   it('clamps the ISO to its range (the image is darker then)', async () => {
-    const t = track(20, 1000);
-    expect(await shortenExposure(t, 4, now, yes)).toEqual({ state: 'short', timeMs: 4, iso: 3200 });
+    const t = track(20, 2000); // 0.5 × 2000 × 20 / 4 = 5000
+    expect(await shortenExposure(t, 4, now, yes)).toEqual({
+      state: 'short',
+      timeMs: 4,
+      iso: 3200,
+      attempts: 1,
+      asking: false,
+    });
   });
 
   it('leaves an automatic exposure that is already short enough alone', async () => {
     const t = track(3, 100);
-    expect(await shortenExposure(t, 4, now, yes)).toEqual({ state: 'auto', timeMs: 3, iso: 100 });
+    expect(await shortenExposure(t, 4, now, yes)).toEqual({
+      state: 'auto',
+      timeMs: 3,
+      iso: 100,
+      attempts: 0,
+      asking: false,
+    });
     expect(t.applied).toEqual([]);
   });
 
@@ -429,11 +445,56 @@ describe('shortenExposure', () => {
     }
   });
 
-  it('back to automatic if the camera keeps another time (it took only the ISO once)', async () => {
+  it('asks again when the camera keeps another time, and takes the attempt that holds', async () => {
+    // the phone of DEVICE-TESTS.md 2026-11-13: the ISO taken, the time kept at 10 ms, some of the time
+    const t = track(10, 250, ['exposureMode', 'iso']);
+    const partly = t.onApply!; // `!`: set by track()
+    let asked = 0;
+    t.onApply = (set, tr) => {
+      if (set.exposureMode === 'manual' && ++asked === 3)
+        tr.settings.exposureTime = set.exposureTime;
+      partly(set, tr);
+    };
+    const got = await shortenExposure(t, 4, now, yes);
+    const manual = { advanced: [{ exposureMode: 'manual', exposureTime: 40, iso: 313 }] };
+    expect(t.applied).toEqual([manual, manual, manual]);
+    expect(got).toEqual({ state: 'short', timeMs: 4, iso: 313, attempts: 3, asking: false });
+  });
+
+  it('back to automatic if the camera keeps another time every time', async () => {
     const t = track(10, 250, ['exposureMode', 'iso']);
     const got = await shortenExposure(t, 4, now, yes);
-    expect(t.applied.at(-1)).toEqual({ advanced: [{ exposureMode: 'continuous' }] });
+    expect(
+      t.applied.map((c) => (c.advanced?.[0] as { exposureMode?: string }).exposureMode),
+    ).toEqual([...Array<string>(EXPOSURE_ATTEMPTS).fill('manual'), 'continuous']);
     expect(got?.state).toBe('refused');
+    expect(got?.attempts).toBe(EXPOSURE_ATTEMPTS);
+  });
+
+  it('back to automatic if a later attempt is rejected, and nothing more once the track is gone', async () => {
+    const t = track(10, 250, ['exposureMode', 'iso']);
+    const partly = t.onApply!; // `!`: set by track()
+    let asked = 0;
+    t.onApply = (set, tr) => {
+      if (set.exposureMode === 'manual' && ++asked === 2) throw domError('OverconstrainedError');
+      partly(set, tr);
+    };
+    const got = await shortenExposure(t, 4, now, yes);
+    expect(
+      t.applied.map((c) => (c.advanced?.[0] as { exposureMode?: string }).exposureMode),
+    ).toEqual(['manual', 'manual', 'continuous']);
+    expect(got).toEqual({ state: 'refused', timeMs: 10, iso: 313, attempts: 2, asking: false }); // the first attempt's ISO
+
+    // stopped while the second attempt waited for its confirmation
+    const gone = track(10, 250, ['exposureMode', 'iso']);
+    let waits = 0;
+    let live = true;
+    const wait = () => {
+      if (++waits === 2) live = false;
+      return Promise.resolve();
+    };
+    expect(await shortenExposure(gone, 4, wait, () => live)).toBeNull();
+    expect(gone.applied).toHaveLength(2); // two manual sets, no going back
   });
 
   it('back to automatic if applyConstraints rejects', async () => {
@@ -448,6 +509,38 @@ describe('shortenExposure', () => {
     expect(got?.state).toBe('refused');
   });
 
+  it('an ISO range with steps: asked on a step', async () => {
+    const t = new FakeTrack(
+      'c',
+      'x',
+      {
+        exposureMode: ['manual'],
+        exposureTime: { min: 0, max: 1500 },
+        iso: { min: 100, max: 3200, step: 100 },
+      },
+      { exposureTime: 120, iso: 100 },
+    );
+    t.onApply = (set, tr) => Object.assign(tr.settings, set);
+    // 0.5 × 100 × 12 / 4 = 150: between the steps 100 and 200
+    expect(await shortenExposure(t, 4, now, yes)).toMatchObject({ state: 'short', iso: 200 });
+  });
+
+  it('an ISO range with fractional ends: asked on its steps, not rounded off them', async () => {
+    const t = new FakeTrack(
+      'c',
+      'x',
+      {
+        exposureMode: ['manual'],
+        exposureTime: { min: 0, max: 1500 },
+        iso: { min: 12.5, max: 3200.5, step: 1 },
+      },
+      { exposureTime: 100, iso: 15 },
+    );
+    t.onApply = (set, tr) => Object.assign(tr.settings, set);
+    // 0.5 × 15 × 10 / 4 = 18.75 → 18.5 (12.5 + 6), not 19
+    expect(await shortenExposure(t, 4, now, yes)).toMatchObject({ state: 'short', iso: 18.5 });
+  });
+
   it('ranges with only a minimum: raised to it', async () => {
     const t = new FakeTrack(
       'c',
@@ -456,8 +549,14 @@ describe('shortenExposure', () => {
       { exposureTime: 100, iso: 250 },
     );
     t.onApply = (set, tr) => Object.assign(tr.settings, set);
-    // 4 ms → 5 ms (the minimum); ISO 250 × 10 / 5 = 500 → 700 (the minimum)
-    expect(await shortenExposure(t, 4, now, yes)).toEqual({ state: 'short', timeMs: 5, iso: 700 });
+    // 4 ms → 5 ms (the minimum); ISO 0.5 × 250 × 10 / 5 = 250 → 700 (the minimum)
+    expect(await shortenExposure(t, 4, now, yes)).toEqual({
+      state: 'short',
+      timeMs: 5,
+      iso: 700,
+      attempts: 1,
+      asking: false,
+    });
   });
 
   it('back to automatic if the confirmation fails (settings unreadable, wait rejected)', async () => {
@@ -486,11 +585,13 @@ describe('shortenExposure', () => {
       if (set.exposureMode === 'continuous') throw domError('OverconstrainedError');
       apply(set, tr);
     };
-    // still manual, ISO raised, time unchanged
+    // still manual, ISO as asked, time unchanged
     expect(await shortenExposure(t, 4, now, yes)).toEqual({
       state: 'refused',
       timeMs: 10,
-      iso: 625,
+      iso: 313,
+      attempts: EXPOSURE_ATTEMPTS,
+      asking: false,
     });
   });
 

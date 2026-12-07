@@ -6,8 +6,9 @@
  */
 import { Euler, PerspectiveCamera, Quaternion, Scene, VideoTexture } from 'three';
 import { describe, expect, it } from 'vitest';
-import type { CameraIntrinsics, Mat4 } from '../types.js';
+import type { CameraIntrinsics, Mat4, TagDetection } from '../types.js';
 import { FakeTracker } from './__tests__/fake-tracker.js';
+import { trustedPose } from './trust.js';
 import { MatarThree, type MatarThreeRenderer } from './matar-three.js';
 
 const K: CameraIntrinsics = { width: 640, height: 480, fx: 500, fy: 500, cx: 319.5, cy: 239.5 };
@@ -58,6 +59,28 @@ function setup(opts: { background?: 'synced' | 'live' | 'none'; pose?: 'raw' | '
 }
 
 const yaw = (q: Quaternion) => new Euler().setFromQuaternion(q, 'YXZ').y / DEG;
+
+/**
+ * `n` detected tags of 40 px, 100 px apart: two to a row (so 4 or more aren't
+ * along one line), or all in one row with `line`.
+ */
+function tagsSeen(n: number, line = false): TagDetection[] {
+  return Array.from({ length: n }, (_, i) => {
+    const x = 100 * (line ? i : i % 2);
+    const y = 100 * (line ? 0 : Math.floor(i / 2));
+    return {
+      id: i,
+      corners: [
+        [x, y],
+        [x + 40, y],
+        [x + 40, y + 40],
+        [x, y + 40],
+      ],
+      hammingBits: 0,
+      margin: 60,
+    };
+  });
+}
 
 describe('pose source', () => {
   it('synced: the raw pose of the shown frame by default, the smoothed one on request', () => {
@@ -148,13 +171,24 @@ describe('pose source', () => {
 });
 
 describe('raw pose spikes', () => {
-  /** synced frames 1, 2, … each with this raw pose (null: none); the smoothed one is not used */
-  function run(raws: (Mat4 | null)[], opts: { pose?: 'raw' | 'smoothed' } = {}) {
+  /**
+   * synced frames 1, 2, … each with this raw pose (null: none); the smoothed
+   * one is not used. `tags[i]`: how many tags frame i's pose was fitted to
+   * (default: none listed, like a pose from a tag or two), two to a row or,
+   * with `line`, all in one row
+   */
+  function run(
+    raws: (Mat4 | null)[],
+    opts: { pose?: 'raw' | 'smoothed'; tags?: number[]; line?: boolean } = {},
+  ) {
     const { tracker, camera, ar } = setup(opts);
     const xs: number[] = [];
     raws.forEach((raw, i) => {
       tracker.grab(i + 1, null);
-      tracker.pose(i + 1, opts.pose === 'smoothed' ? raw : pose(0), K, raw);
+      const seen = tagsSeen(opts.tags?.[i] ?? 0, opts.line);
+      const used = seen.map((d) => d.id);
+      const smoothed = opts.pose === 'smoothed' ? raw : pose(0);
+      tracker.pose(i + 1, smoothed, K, raw, (i + 1) * (1000 / 30), null, used, seen);
       ar.update();
       xs.push(Math.round(camera.position.x * 1e6) / 1e3); // mm, 3 decimals
     });
@@ -200,6 +234,93 @@ describe('raw pose spikes', () => {
     expect(moving.xs).toEqual([0, 10, 20, 30, 40, 50, 60]);
   });
 
+  it('a pose fitted to 4 tags or more that are not along one line is taken, however far from the prediction', () => {
+    // a quick turn back: 30 mm a frame one way, then the other. From 3 tags the first two are spikes
+    const turn = [pose(0), pose(30), pose(60), pose(55), pose(25), pose(-5), null];
+    expect(run(turn, { tags: [3, 3, 3, 3, 3, 3] }).xs).toEqual([0, 30, 60, 90, 120, -5, -5]);
+    // from 4 every frame is drawn where it is, and the velocity follows the turn
+    expect(run(turn, { tags: [4, 4, 4, 4, 4, 4] }).xs).toEqual([0, 30, 60, 55, 25, -5, -35]);
+    // 6 tags in one row are judged like 3: the tilt about that row is held by the tags' own width
+    const row = run(turn, { tags: [6, 6, 6, 6, 6, 6], line: true });
+    expect(row.xs).toEqual([0, 30, 60, 90, 120, -5, -5]);
+    // 5° is no limit either
+    const { camera } = run([pose(0, 0), pose(0, 4), pose(0, 8), pose(0, 30)], {
+      tags: [9, 9, 9, 9],
+    });
+    expect(yaw(camera.quaternion)).toBeCloseTo(30, 6);
+    // the smoothed pose is the filter's business, whatever the tags
+    const smoothed = run([pose(0), pose(1), pose(60)], { pose: 'smoothed', tags: [1, 1, 1] });
+    expect(smoothed.xs).toEqual([0, 1, 60]);
+  });
+
+  it('trustedPose: 4 used tags with their corners, not along one line', () => {
+    const event = (seen: TagDetection[], used = seen.map((d) => d.id)) => ({
+      pose: { boardFromCamera: pose(0), rmsErrPx: 0.5, usedTagIds: used, rejectedTagIds: [] },
+      detections: seen,
+    });
+    expect(trustedPose(event(tagsSeen(4)))).toBe(true);
+    expect(trustedPose(event(tagsSeen(3)))).toBe(false);
+    expect(trustedPose(event(tagsSeen(8, true)))).toBe(false);
+    expect(trustedPose({ pose: null, detections: tagsSeen(8) })).toBe(false);
+    // 8 seen, 3 used; and 4 used of which the event has the corners of 3
+    expect(trustedPose(event(tagsSeen(8), [0, 1, 2]))).toBe(false);
+    expect(trustedPose(event(tagsSeen(3), [0, 1, 2, 7]))).toBe(false);
+    // a tag listed twice is one tag, and tags without a size say nothing
+    const twice = tagsSeen(4).map((d, i) => ({ ...d, id: i % 2 }));
+    expect(trustedPose(event(twice, [0, 1, 2, 3]))).toBe(false);
+    const points = tagsSeen(4).map((d) => ({ ...d, corners: [d.corners[0], d.corners[0], d.corners[0], d.corners[0]] as TagDetection['corners'] })); // prettier-ignore
+    expect(trustedPose(event(points))).toBe(false);
+    // 5 in a row and the last one off it: the limit is 0.5 tag sides (RMS) from the best-fit line,
+    // which tilts towards that tag (about 0.28 px off per px it is moved: 71 px here)
+    const bent = (dy: number) => {
+      const seen = tagsSeen(6, true);
+      for (const c of seen[5]!.corners) c[1] += dy; // `!`: 6 tags
+      return event(seen);
+    };
+    expect(trustedPose(bent(66))).toBe(false);
+    expect(trustedPose(bent(76))).toBe(true);
+  });
+
+  it('a trusted pose off the prediction: the poses after it are not judged by its velocity alone', () => {
+    // still, then a pose from 4 tags 28 mm off (the noise of a poor view): the next ones, from
+    // 1 tag and right, are near the poses before it and are taken; the 28 mm leave the velocity
+    const noisy = run([pose(0), pose(0), pose(0), pose(28), pose(0), pose(0), null], {
+      tags: [1, 1, 1, 4, 1, 1],
+    });
+    expect(noisy.xs).toEqual([0, 0, 0, 28, 0, 0, 0]);
+    // a real change of speed: the next pose from 1 tag goes on from the trusted one, and is taken
+    const real = run([pose(0), pose(10), pose(20), pose(30), pose(80), pose(90), null], {
+      tags: [1, 1, 1, 1, 4, 1],
+    });
+    expect(real.xs).toEqual([0, 10, 20, 30, 80, 90, 100]);
+    // a pose from 1 tag that is near neither is still a spike; the one after it, near the trusted pose, is taken
+    const spike = run([pose(0), pose(10), pose(20), pose(30), pose(80), pose(200), pose(95)], {
+      tags: [1, 1, 1, 1, 4, 1, 1],
+    });
+    expect(spike.xs).toEqual([0, 10, 20, 30, 80, 130, 95]);
+    // a trusted pose after a spike: drawn, and the count of spikes in a row starts again
+    const after = run([pose(0), pose(1), pose(60), pose(61), pose(62), null], {
+      tags: [1, 1, 1, 4, 1],
+    });
+    expect(after.xs).toEqual([0, 1, 2, 61, 62, 63]);
+  });
+
+  it('a trusted pose off an unconfirmed velocity: near only the pose before the last, it drops the last', () => {
+    // the second pose is wrong; the third, from 6 tags, is back at the first: nothing is carried on from the second
+    for (const tags of [
+      [1, 1, 6],
+      [6, 1, 6],
+      [6, 6, 6],
+    ]) {
+      expect(run([pose(0), pose(60), pose(2), null], { tags }).xs).toEqual([0, 60, 2, 3]);
+    }
+    // near neither: both stay, and a pose from 1 tag after it is still held against them
+    const far = run([pose(0), pose(0), pose(0), pose(28), pose(0), pose(60), pose(200)], {
+      tags: [1, 1, 1, 4, 1, 4, 1],
+    });
+    expect(far.xs).toEqual([0, 0, 0, 28, 0, 60, 120]);
+  });
+
   it('a new orientation or a tracker stop/restart starts a new motion', () => {
     const K2: CameraIntrinsics = { ...K, width: 480, height: 640, cx: 239.5, cy: 319.5 };
     const turned = setup({});
@@ -243,6 +364,208 @@ describe('raw pose spikes', () => {
   it('is not applied to the smoothed pose (the filter gates it)', () => {
     const { xs } = run([pose(0), pose(1), pose(60)], { pose: 'smoothed' });
     expect(xs).toEqual([0, 1, 60]);
+  });
+});
+
+describe('motion is timed on the capture intervals, not on the timestamps', () => {
+  // a camera frame every 33.3 ms, moving 12 mm each; the screen shows some 16.7 and then 50 ms apart
+  const STEP_MS = 1000 / 30;
+  const stamps = [0, 33.3, 66.7, 83.4, 133.4, 166.7, 183.4, 233.4];
+
+  it('synced: a steady motion on uneven timestamps is no spike', () => {
+    const { tracker, camera, ar } = setup({});
+    stamps.forEach((t, i) => {
+      tracker.grab(i + 1, null);
+      tracker.pose(i + 1, pose(12 * i), K, pose(12 * i), t, i ? STEP_MS : null);
+      ar.update();
+      expect(camera.position.x * 1000).toBeCloseTo(12 * i, 6);
+    });
+  });
+
+  it('timed on the timestamps (a tracker that gives no interval) the same poses are taken for spikes', () => {
+    const { tracker, camera, ar } = setup({});
+    const drawn: number[] = [];
+    stamps.forEach((t, i) => {
+      tracker.grab(i + 1, null);
+      tracker.pose(i + 1, pose(12 * i), K, pose(12 * i), t);
+      ar.update();
+      drawn.push(camera.position.x * 1000);
+    });
+    // 12 mm in 16.7 ms carried over the next 50 ms: 36 mm on, 24 mm past the pose
+    expect(drawn[3]).toBeCloseTo(36, 6);
+    expect(drawn[4]).toBeCloseTo(72, 0);
+  });
+
+  it('synced: a frame without a pose is carried one capture interval on, whatever its timestamp', () => {
+    const { tracker, camera, ar } = setup({});
+    for (const [id, t, raw] of [
+      [1, 0, pose(0)],
+      [2, 16.7, pose(12)],
+      [3, 66.7, null],
+    ] as const) {
+      tracker.grab(id, null);
+      tracker.pose(id, pose(0), K, raw, t, id > 1 ? STEP_MS : null);
+      ar.update();
+    }
+    expect(camera.position.x * 1000).toBeCloseTo(24, 6);
+  });
+
+  it('a timestamp that runs backwards ends the motion: a frame without a pose is not carried on', () => {
+    const { tracker, camera, ar } = setup({});
+    for (const [id, t, raw] of [
+      [1, 100, pose(0)],
+      [2, 133, pose(12)],
+      [3, 120, null],
+    ] as const) {
+      tracker.grab(id, null);
+      tracker.pose(id, pose(12), K, raw, t);
+      ar.update();
+    }
+    expect(camera.position.x * 1000).toBeCloseTo(12, 6);
+  });
+
+  it('live: the velocity is over the capture interval, the reach ahead over the timestamps', () => {
+    const { video, tracker, camera, ar } = setup({ background: 'live' });
+    tracker.pose(1, pose(0), K, pose(0), 0);
+    ar.update();
+    tracker.pose(2, pose(12), K, pose(12), 16.7, STEP_MS);
+    video.present(50); // 33.3 ms after the newest pose's timestamp: one more step
+    ar.update();
+    expect(camera.position.x * 1000).toBeCloseTo(24, 1);
+  });
+});
+
+describe('carriedMs: how long the drawn camera has gone without a pose of its own', () => {
+  const STEP_MS = 1000 / 30;
+
+  it('0 on a frame with its own pose, the time since the last such frame on the ones between', () => {
+    const { tracker, ar } = setup({});
+    expect(ar.update().carriedMs).toBe(Infinity);
+    const got: number[] = [];
+    for (const [id, raw] of [
+      [1, pose(0)],
+      [2, pose(10)],
+      [3, null],
+      [4, null],
+      [5, pose(40)],
+    ] as const) {
+      tracker.grab(id, null);
+      // stamped unevenly: the capture intervals count
+      tracker.pose(id, pose(0), K, raw, id * 40 + (id % 2) * 10, id > 1 ? STEP_MS : null);
+      got.push(ar.update().carriedMs);
+    }
+    expect(got[0]).toBe(0);
+    expect(got[1]).toBe(0);
+    expect(got[2]).toBeCloseTo(STEP_MS, 6);
+    expect(got[3]).toBeCloseTo(2 * STEP_MS, 6);
+    expect(got[4]).toBe(0);
+  });
+
+  it('a pose taken for a spike counts as carried', () => {
+    const { tracker, camera, ar } = setup({});
+    const got: number[] = [];
+    [pose(0), pose(1), pose(2), pose(200), pose(4)].forEach((raw, i) => {
+      tracker.grab(i + 1, null);
+      tracker.pose(i + 1, pose(0), K, raw);
+      got.push(ar.update().carriedMs);
+      if (i === 3) expect(camera.position.x * 1000).toBeCloseTo(3, 6);
+    });
+    expect(got.slice(0, 3)).toEqual([0, 0, 0]);
+    expect(got[3]).toBeCloseTo(STEP_MS, 6);
+    expect(got[4]).toBe(0);
+  });
+
+  it('a trusted pose far from the prediction is the frame’s own: not carried, synced or live', () => {
+    const seen = tagsSeen(4);
+    const used = seen.map((d) => d.id);
+    const synced = setup({});
+    const got: number[] = [];
+    [pose(0), pose(1), pose(2), pose(200)].forEach((raw, i) => {
+      synced.tracker.grab(i + 1, null);
+      synced.tracker.pose(i + 1, pose(0), K, raw, i * STEP_MS, i ? STEP_MS : null, used, seen);
+      got.push(synced.ar.update().carriedMs);
+    });
+    expect(got).toEqual([0, 0, 0, 0]);
+    expect(synced.camera.position.x * 1000).toBeCloseTo(200, 6);
+
+    const live = setup({ background: 'live' });
+    [pose(0), pose(1), pose(2), pose(200)].forEach((raw, i) => {
+      live.tracker.pose(i + 1, pose(0), K, raw, i * STEP_MS, i ? STEP_MS : null, used, seen);
+      live.ar.update();
+    });
+    // the frame on screen is the pose's own: the camera is at it, carried 0 ms
+    live.video.present(3 * STEP_MS);
+    expect(live.ar.update().carriedMs).toBeCloseTo(0, 6);
+    expect(live.camera.position.x * 1000).toBeCloseTo(200, 6);
+  });
+
+  it('Infinity on a hold pose with no frame to count from, and after a loss', () => {
+    const { tracker, ar } = setup({});
+    tracker.grab(1, null);
+    tracker.pose(1, pose(10), K, null);
+    expect(ar.update()).toMatchObject({ tracking: true, carriedMs: Infinity });
+    tracker.grab(2, null);
+    tracker.pose(2, pose(10), K, pose(10));
+    expect(ar.update().carriedMs).toBe(0);
+    tracker.grab(3, null);
+    tracker.pose(3, null, K, null); // lost
+    expect(ar.update()).toMatchObject({ tracking: false, carriedMs: Infinity });
+    tracker.grab(4, null);
+    tracker.pose(4, pose(10), K, null);
+    expect(ar.update().carriedMs).toBe(Infinity);
+  });
+
+  it("pose: 'smoothed': a pose the filter rejected as a jump is carried too (its output held)", () => {
+    const { tracker, ar } = setup({ pose: 'smoothed' });
+    const got: number[] = [];
+    // the smoothed pose stays at 0 while the frames' own poses are 100 mm away, then follows
+    for (const [id, smoothed, raw] of [
+      [1, pose(0), pose(0)],
+      [2, pose(0), pose(100)],
+      [3, pose(0), pose(100)],
+      [4, pose(0), null],
+      [5, pose(98), pose(100)],
+    ] as const) {
+      tracker.grab(id, null);
+      tracker.pose(id, smoothed, K, raw);
+      got.push(ar.update().carriedMs);
+    }
+    expect(got[0]).toBe(0);
+    expect(got[1]).toBeCloseTo(STEP_MS, 6);
+    expect(got[2]).toBeCloseTo(2 * STEP_MS, 6);
+    expect(got[3]).toBeCloseTo(3 * STEP_MS, 6);
+    expect(got[4]).toBe(0);
+  });
+
+  it('live: counts to the video frame the camera is carried on to, also when no pose event comes', () => {
+    const { video, tracker, ar } = setup({ background: 'live' });
+    tracker.pose(1, pose(0), K, pose(0), 0);
+    ar.update();
+    tracker.pose(2, pose(1), K, pose(1), STEP_MS, STEP_MS);
+    video.present(50);
+    expect(ar.update().carriedMs).toBeCloseTo(50 - STEP_MS, 6);
+    video.present(150); // the worker stalls: the same pose, an older and older one
+    expect(ar.update().carriedMs).toBeCloseTo(150 - STEP_MS, 6);
+    tracker.pose(3, pose(1), K, null, 166.7, STEP_MS); // a frame without a pose
+    video.present(183.3);
+    expect(ar.update().carriedMs).toBeCloseTo(150, 0);
+  });
+
+  it("pose: 'smoothed': the filter's hold counts as carried", () => {
+    const { tracker, ar } = setup({ pose: 'smoothed' });
+    const got: number[] = [];
+    for (const [id, raw] of [
+      [1, pose(0)],
+      [2, null],
+      [3, pose(2)],
+    ] as const) {
+      tracker.grab(id, null);
+      tracker.pose(id, pose(id), K, raw);
+      got.push(ar.update().carriedMs);
+    }
+    expect(got[0]).toBe(0);
+    expect(got[1]).toBeCloseTo(STEP_MS, 6);
+    expect(got[2]).toBe(0);
   });
 });
 
