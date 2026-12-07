@@ -2351,3 +2351,8 @@ right after Start, seen as a colour shift (not brighter or darker).
   in the recordings before). At 258's light that is about 7 % brighter (one
   small correction, no clipping) instead of 30 %. Not seen on the phone yet:
   TASKS.md DV9.
+
+Then with the first step aiming low (`/v/2026-12-08-0331/` with
+`?exposure=4&edgeGamma=2.6&outline`; TASKS.md DV9). The maintainer, after a
+Start on the same phone: "looks good". No recording, so the ISO it settled at
+isn't known.
