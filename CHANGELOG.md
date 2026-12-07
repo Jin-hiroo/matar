@@ -16,7 +16,9 @@ paper and the video lagged behind the camera.
   The worker reports each frame's mean gray value (`stats.camera.brightness`, a new
   required field of `TrackerStats`; `result.brightness`), the tracker takes its mean
   under the automatic exposure as the reference and, under the short one, changes the
-  ISO when the mean over 0.5 s is more than 6 % off; with the ISO at its lowest the
+  ISO when the mean over 0.5 s (0.25 s until it first matches after the first step) is
+  more than 6 % off, by (reference / mean) to the power the camera's last change showed
+  (2.5 before the first, 1–4); with the ISO at its lowest the
   time gets shorter, with it at its highest the time gets longer than the maximum, up
   to 33 ms (new `ExposureState` `'long'`). This also corrects a first step whose ISO
   was scaled from a report that wasn't the gain in use (too dark or too bright a
@@ -28,7 +30,11 @@ paper and the video lagged behind the camera.
   frames. On that phone (2026-11-13, `?exposure=4`): 4 ms taken at the first request,
   the ISO corrected from 624 to 385 in 2 s and then moved between 263 and 433 while
   the sheet was shaded, the mean gray value within 125–158 of 255, a pose on all 1450
-  frames of 48 s with quick pans.
+  frames of 48 s with quick pans. On 2026-12-08 the first step on the same phone was
+  too bright (gray 186 against 139) and the keeper, then changing by a fixed power 1.6
+  over 0.5 s, took three steps and 3.2 s to bring it back: the phone's picture
+  responds less to the exposure than a plain tone curve. Through that phone's
+  measured response the keeper now takes two steps, about 1.5 s (simulated).
 
 - `MatarThree` drives the camera with each frame's own pose by default (`pose: 'raw'`);
   the smoothed pose only bridges frames without one. Content no longer trails the
@@ -236,10 +242,11 @@ paper and the video lagged behind the camera.
   Not measured on a phone yet.
 - Demo: `?rs=0` sets `rollingShutter: false` to compare, and the report has a
   `readout` line with the readout in use.
-- Demo: `?bright=1.5` draws the camera picture brighter (three.js
-  `scene.backgroundIntensity`, which `matar/three` leaves to the app); the tracker's
-  image is unchanged. On an Android phone the picture under `?exposure=4`, held as
-  bright as the automatic exposure, felt dark.
+- Demo: the camera picture is drawn brighter, `?bright=1.5` by default (three.js
+  `scene.backgroundIntensity`, which `matar/three` leaves to the app; `?bright=1`
+  draws it as the camera gives it); the tracker's image is unchanged. On an Android
+  phone the picture under `?exposure=4`, held as bright as the automatic exposure,
+  felt dark, and 1.5 looked right.
 - `MatarThree.update()` returns `carriedMs`: 0 when the frame on screen is drawn with
   its own pose, otherwise how long before it the last such frame was captured (the
   frame had no pose, or its pose was taken for a spike, and the last poses were

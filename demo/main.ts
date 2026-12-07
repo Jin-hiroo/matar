@@ -22,10 +22,10 @@
  * long after the last frame with a pose of its own, ms: a frame without one
  * is drawn with the last poses carried on, which strays as the phone speeds
  * up; `?carry=300` shows it for as long as the tracker holds on, as before),
- * `?bright=1.5` (the camera picture drawn brighter: three.js
+ * `?bright=1.5` (the default: the camera picture drawn brighter, three.js
  * `scene.backgroundIntensity`, a factor on its linear light, so 1.5 lifts a
- * mid-gray by about a fifth and paper white clips first; what the tracker
- * analyses is unchanged), `?fresh` (forget the saved calibration). The focal length the tracker
+ * mid-gray by about a fifth and paper white clips first; `?bright=1` draws it
+ * as the camera gives it; what the tracker analyses is unchanged), `?fresh` (forget the saved calibration). The focal length the tracker
  * measures is saved in `localStorage` with the camera's label; the next
  * Start opens that camera and begins from it (`TrackerOptions.intrinsics`),
  * unless `?fov=` or `?fresh` is given. After
@@ -116,12 +116,15 @@ const carryMs =
     : DEFAULT_CARRY_MS;
 /**
  * `?bright=`: `scene.backgroundIntensity`, how much brighter the camera
- * picture is drawn (a factor on linear light; 1 = as the camera gives it).
+ * picture is drawn (a factor on linear light; `?bright=1`: as the camera
+ * gives it; default 1.5).
  * Display only: the automatic exposure of a mostly white sheet looks dim on a
  * phone, and a brighter exposure would mean more noise for the tracker.
  */
 const brightParam = Number(params.get('bright'));
-const backgroundIntensity = brightParam > 0 && brightParam <= 4 ? brightParam : 1;
+/** what the picture is drawn at without `?bright=` (the Android test phone, DEVICE-TESTS.md 2026-12-08) */
+const DEFAULT_BRIGHT = 1.5;
+const backgroundIntensity = brightParam > 0 && brightParam <= 4 ? brightParam : DEFAULT_BRIGHT;
 /** `?clip`: offer the Clip button (a camera clip saved to a file) */
 const clipFlag = params.has('clip');
 /** how long a clip is, ms */

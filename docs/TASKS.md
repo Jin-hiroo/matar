@@ -345,6 +345,12 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       turns (22 poses in 48 s were drawn 110–280 px off before the rule); a
       recording, and how many poses `pnpm replay` says were taken for spikes.
       With `?clip`: a clip of the pan, for the detector under real blur.
+- [ ] **DV6** Start on the Android phone with `?exposure=4` and the demo's
+      default `?bright=1.5`, the phone still over the sheet: how long the
+      picture stays too bright after the first step (3.2 s before the keeper
+      measured the camera's response and settled on 0.25 s windows;
+      DEVICE-TESTS.md 2026-12-08),
+      and a recording.
 
 ## Later (not v0.1)
 

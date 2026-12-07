@@ -516,9 +516,11 @@ test('?bright= draws the camera picture brighter and keeps tracking', async ({ c
     await page.close();
     return mean;
   };
-  const plain = await meanOnScreen('');
+  const plain = await meanOnScreen('&bright=1');
   const bright = await meanOnScreen('&bright=4');
-  console.log(`e2e: mean on screen ${plain.toFixed(1)}, with ?bright=4 ${bright.toFixed(1)}`);
+  console.log(
+    `e2e: mean on screen with ?bright=1 ${plain.toFixed(1)}, with ?bright=4 ${bright.toFixed(1)}`,
+  );
   // × 4 linear light is × 1.88 in sRGB values where nothing clips (white paper clips).
   // The screenshots are of different video frames, whose mean differs by up to 13 %
   // (113–128): a margin well beyond that

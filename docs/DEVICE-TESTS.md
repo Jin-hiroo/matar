@@ -2240,3 +2240,42 @@ acceptable, and it followed the light. Read with `pnpm replay`.
   changes); readout −1.6 ms along x, −7.1 ms along y at the end; worker
   13.5 ms median, 24.2 ms 95th percentile; 1 frame hidden, 38 never on
   screen. No rotation rate from the motion sensor.
+
+### 2026-12-08, Android, Chrome 158: the brightness after the first step (Vercel)
+
+First, quick pans on `/v/2026-11-13-1225/` with
+`?exposure=4&edgeGamma=2.6&outline&clip` (TASKS.md DV5), no recording kept.
+The maintainer: the tracking is "good enough", but the picture "feels kinda
+dark". The demo then got `?bright=` (the picture drawn brighter, the
+tracker's image unchanged).
+
+Then a short recording on `/v/2026-12-08-0109/` with
+`?exposure=4&edgeGamma=2.6&outline&bright=1.5` (file
+`matar-recording-20261208-012057.json`: 6.9 s from Start, 206 analysed
+frames at 29.8 a second, the phone mostly still over the sheet). The
+maintainer: "first it is way too bright, but it gets better and calms down
+at good lighting". Read with `pnpm replay` and the frames' mean gray values.
+
+- **Exposure and brightness:** automatic 10 ms reported as ISO 250, mean
+  gray 139. The first step, 1.1 s after Start: 4 ms at ISO 624 (250 × 10 / 4),
+  gray 186 from the next frame on. The keeper then asked for ISO 392 (gray
+  163), 301 (149) and 269 (140), each about 1.05 s after the one before (0.5 s
+  waiting for the confirmation, then a 0.5 s window): 3.2 s from the first
+  step to the brightness of the automatic exposure. With `?bright=1.5` on top,
+  the first second looked nearly white.
+- **Why:** the reported ISO under the automatic exposure was 2.3 times the
+  gain that matched it (ISO 269 at 4 ms is 108 at 10 ms), as on 2026-11-13
+  (gray 139 → 170 at the first step). And the gray value went with the
+  exposure to the powers 1 / 3.4, 1 / 2.8 and 1 / 2.0 over the three steps,
+  where the keeper assumed 1 / 1.6, so each step fell short. A frame's mean
+  gray value stayed within a gray level from frame to frame between steps.
+- **Since:** the keeper changes the exposure by (reference / mean) to the
+  power its last change showed (2.5 before the first) and averages over
+  0.25 s until the picture first matches (ARCHITECTURE.md §6.1). Through the
+  response measured here (ISO 624 → 312 → 254, gray 186 → 151 → 136, read
+  off the four points above): two corrections after the first step instead
+  of three, about 1.5 s after it instead of 3.2 s. The too-bright first step
+  itself stays (nothing tells the keeper the real gain before it). The demo draws the picture at
+  `?bright=1.5` by default. Not seen on the phone yet: TASKS.md DV6.
+- **Other:** a pose on 206 of 206 frames; focal length 1130.3 px (saved);
+  readout −2.5 ms along x, −0.6 ms along y; replay identical.

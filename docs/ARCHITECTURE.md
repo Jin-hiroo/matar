@@ -634,11 +634,21 @@ frame's mean gray value (`meanGray`: every 8th pixel each way, 0–255;
 `result.brightness`, `stats.camera.brightness`), its running mean while the
 exposure was still automatic is the reference (unless it is under 24 or over
 240: a covered lens or a burnt-out picture is nothing to hold, and the first
-usable 0.5 s under the manual exposure is taken instead), and under the manual exposure
-the mean over each 0.5 s (at least 5 frames) is compared with it. More than
-6 % off, time × ISO is changed by (reference / mean)^1.6, at most × or ÷ 2 a
-step (a gray value goes with the light to a power of about 1 / 2.2; 1.6
-settles without overshooting): the ISO first, at the maximum time (or the camera's shortest, if
+usable window under the manual exposure is taken instead), and under the manual exposure
+the mean over each 0.5 s (at least 5 frames; 0.25 s from the first step until the
+picture is first as bright as the reference, so a wrong first step shows less long)
+is compared with it. More than 6 % off, time × ISO is changed by
+(reference / mean)^p, at most × or ÷ 2 a step. p starts at 2.5; after each change
+it is what that change showed (the gray value's change against the exposure's, from
+the window before it to the one after), within 1–4. A gray value goes with the
+light to a power of about 1 / 2.2 in a plain tone curve, and to 1 / 2 to 1 / 3.4 on
+the test phone's picture of the sheet, where a fixed 1.6 took three steps and 3.2 s
+to settle a too-bright first step; a fixed power more than twice the camera's own
+swings for ever, which the measured one doesn't (simulated:
+src/camera/exposure.test.ts). The ISO asked for is divided by what the camera made
+of the last one asked for (within the 10 % that counts as taken): a camera that
+always lands 8 % high would otherwise be asked for the same ISO for ever, 8 % too
+bright. The change goes to the ISO first, at the maximum time (or the camera's shortest, if
 that is longer); with the
 ISO at its lowest the time gets shorter; with it at its highest the time gets
 longer than the maximum, up to 33 ms (`long`: the blur comes back, the

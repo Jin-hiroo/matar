@@ -1,7 +1,7 @@
 /**
  * `ExposureKeeper` (src/camera/exposure.ts) against a simulated camera whose
  * picture gets brighter with light × exposure time × gain, the way a gray
- * value does (a power of 1 / 2.2, clipped at white): the brightness the
+ * value does (a power of 1 / 2.2 unless given, clipped at white): the brightness the
  * automatic exposure gave is held through changes of light, a wrong ISO
  * report and the ISO's limits, and a camera that refuses is left alone.
  */
@@ -49,19 +49,25 @@ class Camera {
   private manual: { ms: number; gain: number } | null = null;
   /** `exposureTime` of manual sets is taken (false: kept as it was, like the test phone at times) */
   takesTime = true;
+  /** the ISO a manual set gets, from the one asked for (default: that one) */
+  isoTaken: (asked: number) => number = (asked) => asked;
 
   private readonly white: number;
+  /** the gray value goes with light × time × gain to the power 1 / this */
+  private readonly gamma: number;
 
   constructor(o: {
     autoMs: number;
     autoGray?: number;
     reportedIso?: number;
     white?: number;
+    gamma?: number;
     caps?: Record<string, unknown>;
   }) {
     this.autoMs = o.autoMs;
     this.autoGray = o.autoGray ?? 110;
     this.white = o.white ?? WHITE;
+    this.gamma = o.gamma ?? 2.2;
     this.track = new FakeTrack('c0', 'camera 0, facing back', o.caps ?? CAPS, {});
     const reported = o.reportedIso;
     this.report = () => {
@@ -81,7 +87,7 @@ class Camera {
       else if (set.exposureMode === 'manual') {
         // `!`: the keeper always sends both
         const ms = this.takesTime ? set.exposureTime! / 10 : (this.manual?.ms ?? this.autoMs);
-        this.manual = { ms, gain: set.iso! };
+        this.manual = { ms, gain: this.isoTaken(set.iso!) };
       }
       this.report();
     };
@@ -93,13 +99,13 @@ class Camera {
 
   /** the gain the automatic exposure uses in this light for its aim */
   private autoGain(): number {
-    return (this.white * (this.autoGray / 255) ** 2.2) / (this.light * this.autoMs);
+    return (this.white * (this.autoGray / 255) ** this.gamma) / (this.light * this.autoMs);
   }
 
   /** mean gray value of the picture now */
   gray(): number {
     const { ms, gain } = this.manual ?? { ms: this.autoMs, gain: this.autoGain() };
-    return 255 * Math.min(1, (this.light * ms * gain) / this.white) ** (1 / 2.2);
+    return 255 * Math.min(1, (this.light * ms * gain) / this.white) ** (1 / this.gamma);
   }
 
   /** the manual sets asked so far */
@@ -200,6 +206,79 @@ describe('ExposureKeeper', () => {
     await s.frames(5);
     expectHeld(s.cam.gray(), 110);
     expect(s.keeper.exposure.timeMs).toBe(4);
+  });
+
+  it('a too-bright first step on a flat tone curve settles in one more step (the test phone)', async () => {
+    // DEVICE-TESTS.md 2026-12-08: automatic 10 ms reported as ISO 250, mean gray
+    // 139; 4 ms at ISO 625 gave 186, and 4 ms at ISO 269 matched. The picture's
+    // gray value went with the exposure to about the power 1 / 2.8 (here exactly
+    // that; through the four measured points it takes one more step)
+    const cam = new Camera({
+      autoMs: 10,
+      autoGray: 139,
+      reportedIso: 250,
+      gamma: 2.8,
+      white: (4 * 269) / (139 / 255) ** 2.8,
+    });
+    const s = new Session(cam);
+    await s.start();
+    expect(s.keeper.exposure).toMatchObject({ state: 'short', timeMs: 4, iso: 625 });
+    expect(cam.gray()).toBeGreaterThan(139 * 1.3);
+    // one window later (on the phone each step also waits 0.5 s for its
+    // confirmation): one correction, and it holds
+    await s.frames(0.4);
+    expect(cam.sets()).toHaveLength(2);
+    expectHeld(cam.gray(), 139);
+    await s.frames(3);
+    expect(cam.sets()).toHaveLength(2);
+  });
+
+  it('a camera whose gray value goes with the light itself: no swinging, the power is measured', async () => {
+    // the first step 25 % too bright: a fixed power of 2.5 swung between ISO 358
+    // and 716 for ever on this camera
+    const cam = new Camera({ autoMs: 10, autoGray: 100, reportedIso: 250, gamma: 1, white: 5100 });
+    const s = new Session(cam);
+    await s.start();
+    expect(cam.gray()).toBeGreaterThan(120);
+    await s.frames(4);
+    expectHeld(cam.gray(), 100);
+    const asked = cam.sets().length;
+    expect(asked).toBeLessThanOrEqual(4);
+    await s.frames(4);
+    expect(cam.sets()).toHaveLength(asked);
+    // and it follows the light with the power it measured
+    cam.light = 0.7;
+    await s.frames(3);
+    expectHeld(cam.gray(), 100);
+    expect(cam.sets().length - asked).toBeLessThanOrEqual(2);
+  });
+
+  it('a camera that takes every ISO 8 % high: the keeper allows for it, not asking the same for ever', async () => {
+    // within the 10 % that counts as taken; with the power measured as 1 the
+    // keeper asked for ISO 500 and got 540 again and again (8 % too bright)
+    const cam = new Camera({ autoMs: 10, autoGray: 100, reportedIso: 250, gamma: 1, white: 5100 });
+    cam.isoTaken = (asked) => Math.round(asked * 1.08);
+    const s = new Session(cam);
+    await s.start();
+    await s.frames(6);
+    expectHeld(cam.gray(), 100);
+    const asked = cam.sets().length;
+    expect(asked).toBeLessThanOrEqual(6);
+    await s.frames(10);
+    expect(cam.sets()).toHaveLength(asked);
+  });
+
+  it('once settled, something dark passing through the picture for 0.3 s moves nothing', async () => {
+    const s = new Session(new Camera({ autoMs: 10 }));
+    await s.start();
+    await s.frames(2);
+    const asked = s.cam.sets().length;
+    s.cam.light = 0.8;
+    await s.frames(0.3);
+    s.cam.light = 1;
+    await s.frames(3);
+    expect(s.cam.sets()).toHaveLength(asked);
+    expectHeld(s.cam.gray(), 110);
   });
 
   it('too dark for the maximum at the highest ISO: a longer time, and short again when the light is back', async () => {
@@ -359,10 +438,11 @@ describe('ExposureKeeper', () => {
     await s.start();
     s.cam.light = 0.5;
     s.keeper.frame(s.cam.gray(), 5000);
-    for (let i = 0; i < 10; i++) s.keeper.frame(s.cam.gray(), 100 + i * FRAME_MS); // 0.3 s: too short yet
+    // 0.13 s: shorter than a window yet (which the 5 s before it would have filled)
+    for (let i = 0; i < 5; i++) s.keeper.frame(s.cam.gray(), 100 + i * FRAME_MS);
     await settle();
     expect(s.cam.sets()).toHaveLength(1);
-    for (let i = 10; i < 20; i++) s.keeper.frame(s.cam.gray(), 100 + i * FRAME_MS);
+    for (let i = 5; i < 20; i++) s.keeper.frame(s.cam.gray(), 100 + i * FRAME_MS);
     await settle();
     expect(s.cam.sets()).toHaveLength(2);
   });
