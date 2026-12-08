@@ -6,6 +6,8 @@ All notable changes to matar. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
 ### Changed
 
 - `camera.maxExposureMs`'s first step asks for half the ISO that would keep the
