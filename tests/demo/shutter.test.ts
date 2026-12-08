@@ -129,11 +129,22 @@ function median(v: number[]): number {
   return s[Math.floor(s.length / 2)]!;
 }
 
+/** `fitShutter` on frames it must fit */
+function fitOf(frames: ShutterFrame[], axis: ShutterAxis): { readoutMs: number; fScale: number } {
+  const fit = fitShutter(frames, axis);
+  if (!fit) throw new Error('no fit');
+  return fit;
+}
+
 describe('fitShutter', () => {
+  it('gives no fit without frames', () => {
+    expect(fitShutter([], 'x')).toBeNull();
+  });
+
   it('finds a 20 ms readout across the width, and the poses it gives put content back', () => {
     const ss = samples('x', 20);
     const frames = ss.map((s) => s.frame);
-    const fit = fitShutter(frames, 'x');
+    const fit = fitOf(frames, 'x');
     expect(fit.readoutMs).toBeGreaterThan(18.5);
     expect(fit.readoutMs).toBeLessThan(21.5);
     expect(Math.abs(fit.fScale - 1)).toBeLessThan(0.01);
@@ -142,7 +153,7 @@ describe('fitShutter', () => {
     expect(after).toBeLessThan(0.3);
     expect(after).toBeLessThan(before / 2);
     // along the other axis it explains less
-    const other = fitShutter(frames, 'y');
+    const other = fitOf(frames, 'y');
     expect(shutterErrPx(frames, 'y', other.readoutMs, other.fScale)).toBeGreaterThan(after * 1.5);
     // the content above the paper: off by px with the tracker's pose, within a fraction of that after
     const moving = ss.slice(0, 16);
@@ -156,7 +167,7 @@ describe('fitShutter', () => {
 
   it('a reversed readout down the height, with the focal length 4 % off', () => {
     const frames = samples('y', -16, 1.04).map((s) => s.frame);
-    const fit = fitShutter(frames, 'y');
+    const fit = fitOf(frames, 'y');
     expect(fit.readoutMs).toBeGreaterThan(-17.5);
     expect(fit.readoutMs).toBeLessThan(-14.5);
     expect(fit.fScale * 1.04).toBeGreaterThan(0.99);
@@ -166,14 +177,14 @@ describe('fitShutter', () => {
   it('neighbours unevenly spaced (a dropped frame) while the motion speeds up', () => {
     // the rate grows 2 % per ms: (next − prev) / span would be the velocity 16 ms after the frame
     const frames = samples('x', 20, 1, 30, 10, 7, [16, 48, 0.02]).map((s) => s.frame);
-    const fit = fitShutter(frames, 'x');
+    const fit = fitOf(frames, 'x');
     expect(fit.readoutMs).toBeGreaterThan(18.5);
     expect(fit.readoutMs).toBeLessThan(21.5);
   });
 
   it('without a rolling shutter: about 0 ms, and the error stays the noise', () => {
     const frames = samples('x', 0).map((s) => s.frame);
-    const fit = fitShutter(frames, 'x');
+    const fit = fitOf(frames, 'x');
     expect(Math.abs(fit.readoutMs)).toBeLessThan(1.5);
     expect(shutterErrPx(frames, 'x', fit.readoutMs, fit.fScale)).toBeLessThan(0.25);
   });

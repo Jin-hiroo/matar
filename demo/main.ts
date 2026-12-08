@@ -444,8 +444,9 @@ async function start(): Promise<void> {
         `f ${fc.fx.toFixed(1)} px (${fc.source}${fc.stdDevPct === null ? '' : ` ±${fc.stdDevPct.toFixed(2)} %`})`,
       );
     }
-    report.addPose(e, performance.now());
-    recorder.addPose(e, performance.now(), window.screen.orientation?.angle ?? 0);
+    const angleDeg = window.screen.orientation?.angle ?? 0;
+    report.addPose(e, performance.now(), angleDeg);
+    recorder.addPose(e, performance.now(), angleDeg);
     const m = e.pose?.boardFromCamera;
     if (
       firstUsableMs === null &&

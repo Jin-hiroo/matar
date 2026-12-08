@@ -109,6 +109,12 @@ interface PoseSample {
   at: number;
   /** the frame's timestamp (ms) */
   frameT: number;
+  /** the tracker's frame number, to tell consecutive frames */
+  frameId: number;
+  /** the interval to the frame before on the capture clock where the frames carry one (`stats.shutter.dtMs`), ms */
+  captureDtMs: number | null;
+  /** the frame size, its rotation and the screen angle: the pixel grid, and which way the sensor reads out in it */
+  grid: string;
   tracked: boolean;
   total: number;
   gray: number;
@@ -230,7 +236,8 @@ export class Report {
     ];
   }
 
-  addPose(e: PoseEvent, at: number): void {
+  /** `screenAngleDeg`: `screen.orientation.angle` at this frame (a 180° turn keeps the size but reverses the readout) */
+  addPose(e: PoseEvent, at: number, screenAngleDeg = 0): void {
     const t = e.stats.timingsMs;
     // boardFromCamera, column-major, board Y up; the camera looks along its −Z (column 2)
     const m = e.pose?.boardFromCamera;
@@ -324,6 +331,9 @@ export class Report {
     push(this.poses, at, {
       at,
       frameT: e.timestampMs,
+      frameId: e.frameId,
+      captureDtMs: e.stats.shutter.dtMs,
+      grid: `${e.intrinsics.width}×${e.intrinsics.height} rot ${e.stats.frame.rotationDeg}@${screenAngleDeg}`,
       tracked: e.pose !== null,
       total: t.total,
       gray: t.gray,
@@ -431,42 +441,57 @@ export class Report {
   /**
    * The `shutter` line: the rolling-shutter fit (demo/shutter.ts) along each
    * image axis on up to SHUTTER_MOVING moving and SHUTTER_STILL still frames
-   * (each with its neighbours ≤ WOBBLE_GAP_MS away for the corners' motion),
+   * (each with its neighbours ≤ WOBBLE_GAP_MS away for the corners' motion,
+   * timed on the capture clock where the frames carry one; all in the pixel
+   * grid and screen angle with the most fast frames, as a turn of the phone
+   * changes which way the sensor reads out in the image),
    * the axis that fits better first: the readout (ms, signed), the focal
    * length fitted with it (if the views pin it down), the reprojection error of fast and still frames
    * without and with the readout, and how far the readout moves the demo
    * cube's top and its base in fast frames.
    */
   private shutterLine(poses: PoseSample[]): string {
-    const fast: ShutterFrame[] = [];
-    const moving: ShutterFrame[] = [];
-    const still: ShutterFrame[] = [];
+    const grids = new Map<
+      string,
+      { fast: ShutterFrame[]; moving: ShutterFrame[]; still: ShutterFrame[] }
+    >();
+    // the interval from `p` to the next frame `n`: the capture clock's, if `n` is the very next one the tracker timed
+    const gap = (p: PoseSample, n: PoseSample) =>
+      n.frameId === p.frameId + 1 && n.captureDtMs !== null ? n.captureDtMs : n.frameT - p.frameT;
     for (let i = 1; i + 1 < poses.length; i++) {
       // `!`: 1 ≤ i < length − 1
       const [a, b, c] = [poses[i - 1]!, poses[i]!, poses[i + 1]!];
-      const gaps = [b.frameT - a.frameT, c.frameT - b.frameT] as const;
+      const gaps = [gap(a, b), gap(b, c)] as const;
       if (!b.m || b.speedPxS === null || !gaps.every((g) => g > 0 && g <= WOBBLE_GAP_MS)) continue;
-      // corners in the same pixel grid (not across a rotation or a resolution change)
-      if (![a, c].every((n) => n.k.width === b.k.width && n.k.height === b.k.height)) continue;
+      // corners in the same pixel grid and readout direction (not across a turn or a resolution change)
+      if (a.grid !== b.grid || c.grid !== b.grid) continue;
       const f = shutterFrame(this.corners, a.dets, b.dets, c.dets, b.usedIds, ...gaps, b.k, b.m);
       if (!f) continue;
-      if (b.speedPxS >= SLOW_PX_S) moving.push(f);
-      else still.push(f);
-      if (b.speedPxS >= FAST_PX_S) fast.push(f);
+      let g = grids.get(b.grid);
+      if (!g) grids.set(b.grid, (g = { fast: [], moving: [], still: [] }));
+      if (b.speedPxS >= SLOW_PX_S) g.moving.push(f);
+      else g.still.push(f);
+      if (b.speedPxS >= FAST_PX_S) g.fast.push(f);
     }
+    const byFast = [...grids.values()].sort((p, q) => q.fast.length - p.fast.length);
+    const { fast, moving, still } = byFast[0] ?? { fast: [], moving: [], still: [] };
+    const otherFast = byFast.slice(1).reduce((s, g) => s + g.fast.length, 0);
+    const others = otherFast ? `; ${otherFast} more in other orientations or sizes left out` : '';
     if (fast.length < SHUTTER_MIN_FAST) {
-      return `- (${fast.length} frames at ≥ ${FAST_PX_S} px/s with ≥ 4 tags also found in the frames either side; move the phone quickly for ≥ ${SHUTTER_MIN_FAST})`;
+      return `- (${fast.length} frames at ≥ ${FAST_PX_S} px/s with ≥ 4 tags also found in the frames either side${others}; move the phone quickly for ≥ ${SHUTTER_MIN_FAST})`;
     }
     const fastSet = spread(fast, SHUTTER_MOVING);
     const stillSet = spread(still, SHUTTER_STILL);
     const frames = [...spread(moving, SHUTTER_MOVING), ...stillSet];
-    const fits = (['x', 'y'] as const).map((axis) => {
-      const { readoutMs, fScale } = fitShutter(frames, axis);
-      return { axis, readoutMs, fScale, err: shutterErrPx(fastSet, axis, readoutMs, fScale) };
+    const fits = (['x', 'y'] as const).flatMap((axis) => {
+      const fit = fitShutter(frames, axis);
+      if (!fit) return [];
+      const err = shutterErrPx(fastSet, axis, fit.readoutMs, fit.fScale);
+      return Number.isFinite(err) ? [{ axis, ...fit, err }] : [];
     });
     fits.sort((a, b) => a.err - b.err);
-    // `!`: two fits
-    const [best, other] = [fits[0]!, fits[1]!];
+    const [best, other] = fits;
+    if (!best || !other) return `- (no fit: the poses didn't converge on ${frames.length} frames)`;
     const err = (set: ShutterFrame[], t: number) =>
       shutterErrPx(set, best.axis, t, best.fScale).toFixed(2);
     const shifts = fastSet.map((f) =>
@@ -489,7 +514,7 @@ export class Report {
       : '';
     return `readout ${ms(best.readoutMs)} ${dir(best.axis)}, ${fText}; err without → with it: ${err(fastSet, 0)} → ${err(fastSet, best.readoutMs)} px on ${fast.length} frames ≥ ${FAST_PX_S} px/s${stillErr}; on those it moves the cube top ${mp(
       shifts.map((s) => s.topPx),
-    )} px and its base ${mp(shifts.map((s) => s.basePx))} px; along ${other.axis} instead ${ms(other.readoutMs)}, err ${other.err.toFixed(2)} px`;
+    )} px and its base ${mp(shifts.map((s) => s.basePx))} px; along ${other.axis} instead ${ms(other.readoutMs)}, err ${other.err.toFixed(2)} px${others}`;
   }
 
   /** The `calib` line: frames that pass each keyframe rule of the self-calibration, in this window. */

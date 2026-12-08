@@ -119,6 +119,13 @@ if (versions.filter((v) => v.ref === null).length !== 1)
   throw new Error('versions.json: exactly one version needs ref: null (served at /)');
 if (new Set(versions.map((v) => v.id)).size !== versions.length)
   throw new Error('versions.json: IDs repeat');
+// IDs name directories (cache, temp, /v/<id>/) and refs go to git as arguments: nothing that leaves the directory or reads as an option
+for (const v of versions) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v.id) || v.id.includes('..'))
+    throw new Error(`versions.json: ID ${JSON.stringify(v.id)} isn't a plain name`);
+  if (v.ref !== null && (v.ref.startsWith('-') || !v.ref.length))
+    throw new Error(`versions.json: ${v.id}: ref ${JSON.stringify(v.ref)} isn't a git ref`);
+}
 
 // only ever replace a previous output (or an empty directory)
 if (existsSync(out) && readdirSync(out).length && !existsSync(join(out, 'config.json'))) {

@@ -173,12 +173,17 @@ export function shutterErrPx(
   return n ? Math.sqrt(ss / n) : NaN;
 }
 
-/** The readout (ms, within ±`maxMs`) and focal-length scale that fit `frames` best along `axis`. */
+/**
+ * The readout (ms, within ±`maxMs`) and focal-length scale that fit `frames`
+ * best along `axis`; null without frames or when a refit doesn't converge (a
+ * non-finite error would steer every golden-section step the same way).
+ */
 export function fitShutter(
   frames: readonly ShutterFrame[],
   axis: ShutterAxis,
   maxMs = 50,
-): { readoutMs: number; fScale: number } {
+): { readoutMs: number; fScale: number } | null {
+  if (!frames.length) return null;
   let readoutMs = 0;
   let fScale = 1;
   for (let round = 0; round < ROUNDS; round++) {
@@ -186,6 +191,8 @@ export function fitShutter(
     const s = Math.log(F_SCALE_RANGE);
     fScale = Math.exp(golden(-s, s, (l) => shutterErrPx(frames, axis, readoutMs, Math.exp(l))));
   }
+  if (![0, readoutMs].every((t) => Number.isFinite(shutterErrPx(frames, axis, t, fScale))))
+    return null;
   return { readoutMs, fScale };
 }
 

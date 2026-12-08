@@ -3,8 +3,10 @@
  * events from a camera shaken at 3 Hz over the demo board, its corners read
  * out across the width over 20 ms, solved by `estimatePose` as the tracker
  * would. The line must give the readout and its direction, also when the
- * analysed frame changes size halfway, and leave out a focal length that
- * straight-down views can't pin down.
+ * analysed frame changes size halfway, when the display times jitter against
+ * the capture clock, and when the phone is turned 180° (same size, reversed
+ * readout), and leave out a focal length that straight-down views can't pin
+ * down.
  */
 import { describe, expect, it } from 'vitest';
 import { Report, type ReportContext } from '../../demo/report.js';
@@ -67,16 +69,27 @@ function scaled(
   ];
 }
 
-/** The `shutter` line of 5 s of `pose` read out across the width over `readoutMs`; from frame `resizeAt` on, frames twice the size. */
-function shutterText(pose: (tMs: number) => Mat4, readoutMs: number, resizeAt = Infinity): string {
+/**
+ * The `shutter` line of 5 s of `pose` read out across the width over
+ * `readoutMs`. From frame `resizeAt` on, frames twice the size; from frame
+ * `turnAt` on, the screen turned 180° (the readout reversed in the image);
+ * `jitterMs` delays every other frame's display time, not its capture.
+ */
+function shutterText(
+  pose: (tMs: number) => Mat4,
+  readoutMs: number,
+  { resizeAt = Infinity, turnAt = Infinity, jitterMs = 0 } = {},
+): string {
   const noise = normalSampler(mulberry32(3));
   const report = new Report(board);
   let now = 0;
   for (let i = 0; i < 150; i++) {
     const t = i * FRAME_MS;
-    const [k, detections] = scaled(K, detect(pose, t, 'x', readoutMs, noise), i < resizeAt ? 1 : 2);
+    const turned = i >= turnAt;
+    const dets = detect(pose, t, 'x', turned ? -readoutMs : readoutMs, noise);
+    const [k, detections] = scaled(K, dets, i < resizeAt ? 1 : 2);
     const est = estimatePose(detections, board, k);
-    now = 1000 + t;
+    now = 1000 + t + (i % 2 ? jitterMs : 0);
     const e = {
       frameId: i,
       timestampMs: now,
@@ -95,7 +108,7 @@ function shutterText(pose: (tMs: number) => Mat4, readoutMs: number, resizeAt = 
           exposure: { state: 'off', timeMs: null, iso: null },
         },
         focal: { fx: k.fx, source: 'provided', stdDevPct: null },
-        shutter: { readoutMs: [0, 0], dtMs: null, speedPxS: null },
+        shutter: { readoutMs: [0, 0], dtMs: i ? FRAME_MS : null, speedPxS: null },
         worker: 'inline',
         frame: {
           path: 'gray',
@@ -108,7 +121,7 @@ function shutterText(pose: (tMs: number) => Mat4, readoutMs: number, resizeAt = 
       debugFrameIndex: null,
       thumbnail: null,
     } as unknown as PoseEvent;
-    report.addPose(e, now);
+    report.addPose(e, now, turned ? 180 : 0);
   }
   return /shutter {2}(.*)/.exec(report.text(CONTEXT, now))?.[1] ?? '';
 }
@@ -133,10 +146,27 @@ describe('Report: shutter line', () => {
 
   it('pairs no frames across a change of frame size', () => {
     // twice the size from frame 76 on: velocities across it would mix two pixel grids
-    const line = shutterText(shaken(lookAtPose([0, 390, 225], [0, 0, 0])), 20, 76);
+    const line = shutterText(shaken(lookAtPose([0, 390, 225], [0, 0, 0])), 20, { resizeAt: 76 });
     const r = readout(line);
     expect(r, line).not.toBeNull();
     expect(Math.abs(r!.ms - 20), line).toBeLessThan(1.5);
+  });
+
+  it('times the motion on the capture clock when the display times jitter', () => {
+    // every other frame shown 16 ms late: display-time gaps alternate 49 / 17 ms, captures stay 33 ms apart
+    const line = shutterText(shaken(lookAtPose([0, 390, 225], [0, 0, 0])), 20, { jitterMs: 16 });
+    const r = readout(line);
+    expect(r, line).not.toBeNull();
+    expect(Math.abs(r!.ms - 20), line).toBeLessThan(1.5);
+  });
+
+  it('fits one screen orientation: a 180° turn reverses the readout in the image', () => {
+    // a third of the frames upside down, read out the other way across the same 720 × 1280
+    const line = shutterText(shaken(lookAtPose([0, 390, 225], [0, 0, 0])), 20, { turnAt: 100 });
+    const r = readout(line);
+    expect(r, line).not.toBeNull();
+    expect(Math.abs(r!.ms - 20), line).toBeLessThan(1.5);
+    expect(line).toMatch(/\d+ more in other orientations or sizes left out/);
   });
 
   it('leaves out the focal length when the views are straight down', () => {
