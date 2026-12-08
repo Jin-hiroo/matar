@@ -27,6 +27,12 @@
  * it from frame to frame: with the paper's outline fitted to the tags, where
  * a point above it appears on the paper depends only on the camera position,
  * so its jitter is the camera position's.
+ * The `shutter` line fits a rolling shutter to the moving frames
+ * (demo/shutter.ts): the readout time and direction that, with each tag
+ * corner moved back by its own motion over its readout delay, fit the poses
+ * best, and how far that moves the demo cube's top in the image. A skew the
+ * pose takes up with the camera position goes on smoothly with the motion, so
+ * the `wobble` line doesn't show it.
  * The `history` line (from the page) has the camera, focal-length and
  * exposure changes since the first frame. The `corners` line has one frame's
  * detected tag corners (the slowest-moving tracked one), to refit offline when
@@ -36,6 +42,14 @@ import { boardTagCornersMm } from '../src/board/index.js';
 import { homographyDlt } from '../src/math/homography.js';
 import { FOCAL_DEFAULTS, focalConstraints, pxPerMm } from '../src/pose/focal.js';
 import { estimatePose } from '../src/pose/index.js';
+import {
+  fitShutter,
+  shutterErrPx,
+  shutterFrame,
+  shutterShiftPx,
+  type ShutterAxis,
+  type ShutterFrame,
+} from './shutter.js';
 import type {
   Board,
   CameraIntrinsics,
@@ -66,6 +80,23 @@ const CENTRE_RANGE_PX = 80;
 const CUBE_MM = 50;
 const WOBBLE_GAP_MS = 50;
 const WOBBLE_UNEVEN_MS = 8;
+/**
+ * `shutter` line: the fewest frames at ≥ FAST_PX_S it needs, and at most how
+ * many moving (≥ SLOW_PX_S) and still frames it fits, spread over the window
+ * (each costs a pose refit per step of the search)
+ */
+const SHUTTER_MIN_FAST = 5;
+const SHUTTER_MOVING = 30;
+const SHUTTER_STILL = 10;
+/**
+ * `shutter` line: the focal length is given only if one SHUTTER_F_PROBE × off
+ * either way raises the error by SHUTTER_F_FLAT × or more. Straight down, the
+ * focal length trades off against the height and the error doesn't change
+ * (synthetic: 1.00); from 10° of tilt up it rose 1.2× and more, the focal
+ * length fitted within 0.3 %
+ */
+const SHUTTER_F_PROBE = 1.05;
+const SHUTTER_F_FLAT = 1.1;
 /** the image edge a tilted view of the paper recedes towards (its horizon is on that side) */
 const SIDES = ['top', 'bottom', 'left', 'right'] as const;
 type Side = (typeof SIDES)[number];
@@ -110,7 +141,9 @@ interface PoseSample {
   edgeRadial: number;
   /** a tilted frame's used tags and intrinsics, for the focal fit */
   fit: { dets: TagDetection[]; k: CameraIntrinsics } | null;
-  /** every tag found, the IDs the pose used and the intrinsics, for the `corners` line */
+  /** the pose (`boardFromCamera`, GL, mm, column-major), for the `shutter` line */
+  m: Mat4 | null;
+  /** every tag found, the IDs the pose used and the intrinsics, for the `corners` and `shutter` lines */
   dets: readonly TagDetection[];
   usedIds: readonly number[];
   k: CameraIntrinsics;
@@ -310,6 +343,7 @@ export class Report {
         tiltDeg !== null && tiltDeg >= FIT_MIN_TILT_DEG && used.length >= FIT_MIN_TAGS
           ? { dets: used, k: e.intrinsics }
           : null,
+      m: m ? (Float64Array.from(m) as Mat4) : null,
       dets: e.detections,
       usedIds: e.pose ? e.pose.usedTagIds : [],
       k: e.intrinsics,
@@ -386,6 +420,70 @@ export class Report {
           : `${label[i]} -`,
       )
       .join(', ')}`;
+  }
+
+  /**
+   * The `shutter` line: the rolling-shutter fit (demo/shutter.ts) along each
+   * image axis on up to SHUTTER_MOVING moving and SHUTTER_STILL still frames
+   * (each with its neighbours ≤ WOBBLE_GAP_MS away for the corners' motion),
+   * the axis that fits better first: the readout (ms, signed), the focal
+   * length fitted with it (if the views pin it down), the reprojection error of fast and still frames
+   * without and with the readout, and how far the readout moves the demo
+   * cube's top and its base in fast frames.
+   */
+  private shutterLine(poses: PoseSample[]): string {
+    const fast: ShutterFrame[] = [];
+    const moving: ShutterFrame[] = [];
+    const still: ShutterFrame[] = [];
+    for (let i = 1; i + 1 < poses.length; i++) {
+      // `!`: 1 ≤ i < length − 1
+      const [a, b, c] = [poses[i - 1]!, poses[i]!, poses[i + 1]!];
+      const gaps = [b.frameT - a.frameT, c.frameT - b.frameT] as const;
+      if (!b.m || b.speedPxS === null || !gaps.every((g) => g > 0 && g <= WOBBLE_GAP_MS)) continue;
+      // corners in the same pixel grid (not across a rotation or a resolution change)
+      if (![a, c].every((n) => n.k.width === b.k.width && n.k.height === b.k.height)) continue;
+      const f = shutterFrame(this.corners, a.dets, b.dets, c.dets, b.usedIds, ...gaps, b.k, b.m);
+      if (!f) continue;
+      if (b.speedPxS >= SLOW_PX_S) moving.push(f);
+      else still.push(f);
+      if (b.speedPxS >= FAST_PX_S) fast.push(f);
+    }
+    if (fast.length < SHUTTER_MIN_FAST) {
+      return `- (${fast.length} frames at ≥ ${FAST_PX_S} px/s with ≥ 4 tags also found in the frames either side; move the phone quickly for ≥ ${SHUTTER_MIN_FAST})`;
+    }
+    const fastSet = spread(fast, SHUTTER_MOVING);
+    const stillSet = spread(still, SHUTTER_STILL);
+    const frames = [...spread(moving, SHUTTER_MOVING), ...stillSet];
+    const fits = (['x', 'y'] as const).map((axis) => {
+      const { readoutMs, fScale } = fitShutter(frames, axis);
+      return { axis, readoutMs, fScale, err: shutterErrPx(fastSet, axis, readoutMs, fScale) };
+    });
+    fits.sort((a, b) => a.err - b.err);
+    // `!`: two fits
+    const [best, other] = [fits[0]!, fits[1]!];
+    const err = (set: ShutterFrame[], t: number) =>
+      shutterErrPx(set, best.axis, t, best.fScale).toFixed(2);
+    const shifts = fastSet.map((f) =>
+      shutterShiftPx(f, best.axis, best.readoutMs, best.fScale, CUBE_MM),
+    );
+    const f = median(frames.map((fr) => fr.k.fx)) * best.fScale;
+    const fErr = (s: number) => shutterErrPx(frames, best.axis, best.readoutMs, best.fScale * s);
+    const fPinned =
+      Math.min(fErr(SHUTTER_F_PROBE), fErr(1 / SHUTTER_F_PROBE)) >= SHUTTER_F_FLAT * fErr(1);
+    const fText = fPinned
+      ? `f ${f.toFixed(0)} px fitted with it`
+      : `f not fitted (these views fit any; tilt the phone more)`;
+    const dir = (axis: ShutterAxis) =>
+      axis === 'x'
+        ? 'across the width (x, + = left to right)'
+        : 'down the height (y, + = top to bottom)';
+    const ms = (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)} ms`;
+    const stillErr = stillSet.length
+      ? `, ${err(stillSet, 0)} → ${err(stillSet, best.readoutMs)} px on ${still.length} under ${SLOW_PX_S} px/s`
+      : '';
+    return `readout ${ms(best.readoutMs)} ${dir(best.axis)}, ${fText}; err without → with it: ${err(fastSet, 0)} → ${err(fastSet, best.readoutMs)} px on ${fast.length} frames ≥ ${FAST_PX_S} px/s${stillErr}; on those it moves the cube top ${mp(
+      shifts.map((s) => s.topPx),
+    )} px and its base ${mp(shifts.map((s) => s.basePx))} px; along ${other.axis} instead ${ms(other.readoutMs)}, err ${other.err.toFixed(2)} px`;
   }
 
   /** The `calib` line: frames that pass each keyframe rule of the self-calibration, in this window. */
@@ -627,6 +725,7 @@ export class Report {
       )}° from straight down`,
       `motion   board centre ${mp(speeds, 0)} px/s in the image${blur}`,
       `wobble   ${this.wobbleLine(poses)}`,
+      `shutter  ${this.shutterLine(poses)}`,
       `exposure ${ctx.exposure}`,
     );
     if (e) {
@@ -865,6 +964,12 @@ function toPaper(m: Mat4, k: CameraIntrinsics, u: number, v: number): Vec2 | nul
   const s = -m[13]! / dy;
   if (!(s > 0 && s < Infinity)) return null;
   return [m[12]! + s * dx, m[14]! + s * dz];
+}
+
+/** Up to `max` items of `v`, evenly spread over it. */
+function spread<T>(v: T[], max: number): T[] {
+  if (v.length <= max) return v;
+  return Array.from({ length: max }, (_, i) => v[Math.floor((i * v.length) / max)]!); // `!`: index < length
 }
 
 function median(v: number[]): number {
