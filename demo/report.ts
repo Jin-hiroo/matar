@@ -27,6 +27,10 @@
  * it from frame to frame: with the paper's outline fitted to the tags, where
  * a point above it appears on the paper depends only on the camera position,
  * so its jitter is the camera position's.
+ * The `readout` line has the sensor readout time the tracker measured from the
+ * tags' motion and corrects each frame's corners with (ARCHITECTURE.md §5.7):
+ * near 0 until the phone has moved for a few seconds, then the camera's
+ * rolling shutter along one image axis.
  * The `shutter` line fits a rolling shutter to the moving frames
  * (demo/shutter.ts): the readout time and direction that, with each tag
  * corner moved back by its own motion over its readout delay, fit the poses
@@ -192,6 +196,8 @@ export interface ReportContext {
   history: string;
   /** `?edgeGamma=` (`detector.edgeGamma`), null for the detector's default */
   edgeGamma: number | null;
+  /** `TrackerOptions.rollingShutter` (false with `?rs=0`) */
+  rollingShutter: boolean;
 }
 
 export class Report {
@@ -735,6 +741,7 @@ export class Report {
         `fit      ${this.focalFit(tracked)}`,
         `calib    ${this.calibLine(tracked)}`,
         `centre   ${this.centreLine()}`,
+        `readout  ${readoutLine(e.stats.shutter.readoutMs, ctx.rollingShutter)}`,
       );
     }
     if (ctx.history) lines.push(`history  ${ctx.history}`);
@@ -991,4 +998,11 @@ function mp(v: number[], digits = 1): string {
   const s = [...v].sort((a, b) => a - b);
   const q = (p: number) => s[Math.min(s.length - 1, Math.floor(p * s.length))]!; // `!`: in range
   return `${q(0.5).toFixed(digits)} / ${q(0.9).toFixed(digits)}`;
+}
+
+/** The `readout` line: the rolling-shutter readout in use (`stats.shutter`), or that it is switched off. */
+function readoutLine(readoutMs: Vec2, on: boolean): string {
+  if (!on) return 'not corrected (?rs=0): poses from the corners as detected';
+  const ms = (v: number) => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(1)}`;
+  return `${ms(readoutMs[0])} ms along x, ${ms(readoutMs[1])} ms along y across the frame (measured from the tags' motion; each frame's corners are moved to one instant with it; ?rs=0 turns that off)`;
 }

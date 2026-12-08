@@ -41,6 +41,7 @@ const CONTEXT: ReportContext = {
   exposureMs: null,
   history: '',
   edgeGamma: null,
+  rollingShutter: true,
 };
 
 /** `k` and `detections` for a frame `factor` × the size (pixel centres at integers) */
@@ -94,6 +95,7 @@ function shutterText(pose: (tMs: number) => Mat4, readoutMs: number, resizeAt = 
           exposure: { state: 'off', timeMs: null, iso: null },
         },
         focal: { fx: k.fx, source: 'provided', stdDevPct: null },
+        shutter: { readoutMs: [0, 0], dtMs: null, speedPxS: null },
         worker: 'inline',
         frame: {
           path: 'gray',

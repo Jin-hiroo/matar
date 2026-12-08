@@ -47,17 +47,19 @@ One-off checks of browser behaviour the design depends on (ARCHITECTURE.md §6.2
 §7.2). The demo's HUD (with `?debug`) shows the values; record yes/no and the
 value per device in the Notes column of the results.
 
-| Check               | What to look at                                                                                                                                                                                                                                                                             |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| VideoFrame format   | HUD `frame`: `format` (NV12 / I420 / RGBA / null), coded size, `rotation`                                                                                                                                                                                                                   |
-| Orientation         | in portrait, is the VideoFrame transposed vs `videoWidth × videoHeight`? If so, does rotating by `screen.orientation.angle` give an upright image (HUD thumbnail)?                                                                                                                          |
-| Lag: synced vs live | move the phone side to side in each **Mode** (`frame`, the default, and `live`) and press **Copy report** after each: paste both reports. Note whether the video lags behind reality, whether the cube slides off the paper, and whether it shakes when moving sideways or turning in place |
-| VideoFrame → WebGL  | background shows the camera with `?bg=frame` (VideoFrame upload) and with `?bg=video` (video-element upload)                                                                                                                                                                                |
-| Hidden video        | with the tracker-created 1 × 1 px video, frames keep arriving (fps ≥ 25)                                                                                                                                                                                                                    |
-| Worker              | HUD `worker: module` (not `inline`), and no requests other than the page's own origin in Web Inspector / DevTools                                                                                                                                                                           |
-| Lens labels         | every `videoinput` label (HUD list), and which one was pinned                                                                                                                                                                                                                               |
-| Rotated frames      | Android, portrait: with `?bg=frame`, is the background upright and aligned with the overlay (does the WebGL upload honour `VideoFrame.rotation`)? Compare `?bg=video`                                                                                                                       |
-| Render cost         | HUD `render ms` (`MatarThree.update()` + `renderer.render`) per frame; it should stay well under the frame interval                                                                                                                                                                         |
+| Check               | What to look at                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| VideoFrame format   | HUD `frame`: `format` (NV12 / I420 / RGBA / null), coded size, `rotation`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Orientation         | in portrait, is the VideoFrame transposed vs `videoWidth × videoHeight`? If so, does rotating by `screen.orientation.angle` give an upright image (HUD thumbnail)?                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Lag: synced vs live | move the phone side to side in each **Mode** (`frame`, the default, and `live`) and press **Copy report** after each: paste both reports. Note whether the video lags behind reality, whether the cube slides off the paper, and whether it shakes when moving sideways or turning in place                                                                                                                                                                                                                                                                                                        |
+| VideoFrame → WebGL  | background shows the camera with `?bg=frame` (VideoFrame upload) and with `?bg=video` (video-element upload)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Hidden video        | with the tracker-created 1 × 1 px video, frames keep arriving (fps ≥ 25)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Worker              | HUD `worker: module` (not `inline`), and no requests other than the page's own origin in Web Inspector / DevTools                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Lens labels         | every `videoinput` label (HUD list), and which one was pinned                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Rotated frames      | Android, portrait: with `?bg=frame`, is the background upright and aligned with the overlay (does the WebGL upload honour `VideoFrame.rotation`)? Compare `?bg=video`                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Render cost         | HUD `render ms` (`MatarThree.update()` + `renderer.render`) per frame; it should stay well under the frame interval                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Rolling shutter     | after Start, move the phone side to side and up and down for 10 s, then **Copy report**: the `readout` line (ms along x and y; one axis should settle at 10–33 ms, the other near 0). Then the same motion with `?rs=0`: paste both reports, and note whether the cube slides less with the correction and how far `?outline`'s squares leave the printed ones at the page's edge while moving                                                                                                                                                                                                     |
+| Pan                 | after Start (allow the motion sensor if the phone asks), stand still for 2 s, then turn the phone left and right where it stands, level, as if looking round, for 10 s: slowly at first, then as fast as shows the problem. Tap **Save recording** straight away (it keeps the last 60 s) and send the `matar-recording-*.json` file; it holds tag corners, poses and the turn rate, no image. Note whether the cube trails, sticks to the screen edge, or disappears and pops back. Optional: the same with `?clip`, tapping **Clip** before the pan (10 s of the camera picture as a video file) |
 
 ## Results
 
@@ -2085,3 +2087,272 @@ history  0.0 s camera camera 0, facing back · 0.0 s exposure pending · 0.0 s f
 corners  -1.5 s, outer corners 114 px/s, tilt 44°, 720×1280 fx 1108.8 fy 1108.8 cx 359.5 cy 639.5; id: TL TR BR BL px (* not used) · 170: 89.7,563.7 150.1,561.7 152.7,604.2 89.4,606.4 · 259: 198.7,698.8 264.4,696.2 271.6,748.7 202.8,752.4 · 287: 88.0,992.2 172.2,984.7 176.3,1065.9 87.7,1075.0 · 319: 192.6,626.0 254.8,624.2 261.0,671.2 196.4,673.7 · 389: 221.2,980.3 301.6,973.0 311.9,1051.6 227.8,1060.5 · 442: 205.1,781.1 275.3,776.5 283.3,836.0 210.0,841.5 · 478: 187.3,560.9 246.2,560.4 251.6,602.0 191.0,603.8 · 523: 212.6,873.8 287.6,868.0 296.8,936.4 218.2,943.2
 (median / 90th percentile; ages count from each frame’s expected display time, so < 0 = not on screen yet)
 ```
+
+### 2026-11-13, Android, Chrome 157: a pan, recorded (Vercel)
+
+The maintainer, the day before: "When I rotate my phone clockwise or
+counterclockwise while keeping it level, as if panning around, the cube can't
+keep up. It is as if the cube is stuck to the edge of the screen." One
+recording of that (**Save recording** on `/v/2026-11-13-0005/` with
+`?exposure=4&edgeGamma=2.6&outline`, file
+`matar-recording-20261113-080939.json`: 53.6 s from Start, 1599 analysed frames
+at 29.8 a second), read with `pnpm replay` and scripts on its frames. It holds
+no image, so what the camera saw on frames without a tag is inferred. The
+focal length was the saved 1121.1 px throughout.
+
+What is in it: slow moves and still stretches to 15 s; a pan at 15.2–22.6 s;
+still; 9.6 s without a single tag from 32.1 s (285 frames; the recording
+can't say why); a second pan at 44.2–53 s.
+
+- **Exposure:** `history` has `1.4 s exposure refused 10.0 ms ISO 624`: the
+  4 ms asked for was not taken, and the session ran at the automatic 10 ms.
+  The same request was taken on 2026-10-28 (`exposure short 4.0 ms ISO 624`).
+- **Motion sensor:** `devicemotion` events came without a rotation rate, so
+  the recording has no turn-rate samples. The rates below are from the poses.
+- **The pans:** the phone 440–460 mm above the paper at 35–41° from straight
+  down, swung ±17–27° about its place, one swing every 0.35 s. Of 220 and 262
+  frames, 154 and 176 had a pose and 66 and 86 found no tag, in 23 and 22 runs
+  of 133 and 200 ms (median; longest 233 ms), each in the middle of a swing.
+  Across a run the camera turned 18° and 21° (median): 123 and 102 °/s, which
+  is 24 and 20 px of blur at 10 ms and 10 and 8 px at 4 ms. The frames next to
+  a run found 3 and 5 tags (median).
+- **Tags found against blur** (frames with a pose, in both pans; blur = image
+  speed × 10 ms; share of the tags in view): 89 % at 0–3 px, 86 % at 3–9 px,
+  80 % at 9–12 px, 68 % at 12–15 px, 37 % at 15–20 px. Rendered frames
+  (tests/synthetic/pan.test.ts) keep all 16 at 12 px and 10 of 16 at 16 px, so
+  the phone loses them a little earlier than the simulation.
+- **What was drawn:** 85 and 105 frames with the last poses carried on, 20
+  and 21 of them frames whose own pose was taken for a spike (poses from 1–6
+  blurred tags; their cube top 26 and 40 px, median, from the drawn one). At
+  the end of a run without tags the cube's top was drawn 286 and 332 px
+  (median; 518 and 520 px 90th percentile; 585 and 641 px at most) from where
+  the next measured pose put it, in a frame 720 px wide: the turn, where the
+  phone is nearly still, gives the carried pose no velocity, so the cube
+  stayed where it was on the screen while the paper swung away. That is the
+  "stuck to the edge of the screen".
+- **While tracked** the cube is steady. Its top against the paper under it,
+  frame to frame beyond steady motion (median / 90th percentile): 0.04 /
+  0.07 px under 50 px/s, 0.10 / 0.35 px at 150–300, 0.13 / 0.50 px at 300–600,
+  0.23 / 0.88 px at 600–1000, 0.60 / 1.79 px above 1000 px/s (a median 9 tags
+  there).
+- **Rolling shutter:** the frames show little. Over the 267 frames at
+  300–1500 px/s with ≥ 8 tags seen in the frames before and after, a fixed
+  readout of 0 ms along x and 5–10 ms along y fits best (pose reprojection
+  0.85 px; 0.87 px with no correction; 1.38 px with 20 ms along x). The
+  estimator reported −8 ms along y and −10 to −4.5 ms along x, and replayed
+  with and without the correction the reprojection error at 600–1000 px/s was
+  0.83 against 0.73 px. The correction moved the cube's top by 0.9 px at
+  300–600 px/s and 2.9 px above 1000 px/s (median). No benefit measured on
+  this phone.
+- **Replay:** the recorded corners through the pipeline again give a pose on
+  the same 1158 frames, within 0.01 mm and 0.001°; 4 frames are drawn another
+  way.
+
+Since then: the short exposure is asked for up to 4 times before the tracker
+gives up, and the HUD says whether it is on; `MatarThree.update()` reports
+how long the camera has been carried on (`carriedMs`), and the demo hides the
+cube after 80 ms of it (`?carry=`). The recording is kept as
+`tests/recordings/matar-recording-20261113-080939.json` and replayed by
+`pnpm test`.
+
+The maintainer, the same day, on the picture with `?exposure=4` in earlier
+sessions: "The current exposure makes it difficult for users to see clearly",
+and it should follow small changes of light; the preview is to be the phone's
+automatic exposure. A track has one exposure for the preview and the tracker
+alike (ARCHITECTURE.md §6.1), so the next test was the same pan without
+`?exposure=` (the next entry).
+
+### 2026-11-13, Android, Chrome 157: pans on the automatic exposure (Vercel)
+
+A second recording the same morning, on `/v/2026-11-13-0857/` with
+`?edgeGamma=2.6&outline` and no `?exposure=` (file
+`matar-recording-20261113-100020.json`: 34.7 s from Start, 1042 analysed
+frames at 30.0 a second; the cube hidden after 80 ms without a pose of its
+own). Read with `pnpm replay`.
+
+- **Pose:** on 826 of 1042 frames (79 %). 750 drawn with their own pose, 150
+  with a carried-on one (52 of them frames whose pose was taken for a spike),
+  for at most 84 ms; 113 hidden; 29 never on screen.
+- **Losses:** 63 runs of frames without a pose, all with no tag found. Across
+  62 of them (a pose before and after) the tags' corners moved at 1943 px/s
+  in the image, from the frame before to the frame after (so at least that
+  fast: a turn back in between doesn't show; median; 826–2854 px/s 10th–90th percentile, 3390 px/s
+  fastest). For blur to stay under the 12 px at which the detector still finds
+  every tag, an exposure of 4 ms covers at most 58 of the 62, 6 ms 34, 8 ms 17 and
+  10 ms 11. In the first recording (47 runs, median 2007 px/s) 4 ms covers
+  all 47.
+- **Exposure:** the camera reported 30.0 ms, continuous, ISO 250 when the
+  recording was saved. That is one reading, taken at the end; the recording
+  has no exposure for the frames before it. (Recordings now log it once a
+  second, and each frame's mean gray value.)
+- **Rolling shutter:** the estimator's readout was 0.0 ms along x and −4.5 ms
+  along y at the end.
+- **Replay:** a pose on the same 826 frames, within 0.02 mm and 0.003°; 8
+  frames drawn another way.
+
+The maintainer asked for a choice between the automatic exposure and a short
+one that follows the light, given this recording. A short one: at 4 ms most of these losses
+are within what the detector takes by this estimate, and on the automatic
+exposure a fifth of the frames had no pose. `camera.maxExposureMs` now holds
+the picture as bright as the automatic one (ARCHITECTURE.md §6.1), which is
+simulated only; the phone test is TASKS.md DV4.
+
+### 2026-11-13, Android, Chrome 157: `?exposure=4` that follows the light (Vercel)
+
+A third recording, on `/v/2026-11-13-1039/` with
+`?exposure=4&edgeGamma=2.6&outline` (file
+`matar-recording-20261113-112310.json`: 48.5 s
+from Start, 1450 analysed frames at 29.9 a second). The maintainer shaded the
+sheet and panned at the same time, and on the picture: brightness and grain
+acceptable, and it followed the light. Read with `pnpm replay`.
+
+- **Exposure:** 10.0 ms, ISO 250 on the automatic exposure; 4.0 ms at the
+  first request, 1.3 s after Start (`exposure short 4.0 ms ISO 624`), and
+  4.0 ms in all 15 later readings (one a second, logged when it differed).
+- **Brightness:** the mean gray value was 139 on the automatic exposure and
+  170 in the second after the first step: the ISO scaled from the camera's
+  report (250 × 10 / 4) made the picture brighter, so the report wasn't the
+  gain in use. The keeper took the ISO to 440 and 385 in the next two
+  seconds (gray 155, then 142) and between 263 and 433 afterwards, through
+  the shading. Per second the mean gray value stayed within 121–155 after
+  those first seconds (median 140; 125–158 for the 5th–95th percentile of
+  the frames). The camera moved over the scene the whole time, so how much of
+  that is the light and how much the picture's content isn't separable here.
+- **Pose:** on 1450 of 1450 frames, against 79 % on the automatic exposure
+  the same morning. No frame without a tag; 5 frames with fewer than 4. On
+  the frames at 1500–3000 px/s (156 frames; 6–12 px of blur at 4 ms) 97 % of
+  the tags in view were found, the same as under 300 px/s. Image speed: 2143
+  px/s at the 90th percentile, 3826 at the 99th, 5642 px/s the fastest.
+- **Spikes:** 22 frames were drawn with the last motion carried on though
+  they had a pose (fitted to 3–16 tags, 21 of them to 4 or more; 0.7–3.1 px
+  rms): taken for spikes, 20 in turns at 126–242 °/s and 2 just after one
+  stopped, in runs of one or two. On 19 of them the cube's top was more than
+  80 px from where the frame's own pose puts it (164 px median over the 22,
+  283 px at most; 720 px wide). Their own poses were within 1–53 px of the
+  middle of their neighbours' poses. One pose from 2 tags was 82 px from its
+  neighbours and was drawn as it was.
+- **Since:** a pose fitted to 4 tags or more that don't lie along one line is
+  no longer taken for a spike (ARCHITECTURE.md §7.2). Replayed with that, 2
+  of the 1450 poses are (from 3 tags, and from 4 in a row); the first two
+  recordings of the day, replayed without and with the rule: 52 → 20 and
+  48 → 29 (18 and 24 of them from 1–3 tags). Not seen on the phone yet: TASKS.md DV5.
+- **Other:** focal length 1121.1 px (saved) → 1114.1 px (estimated, 3
+  changes); readout −1.6 ms along x, −7.1 ms along y at the end; worker
+  13.5 ms median, 24.2 ms 95th percentile; 1 frame hidden, 38 never on
+  screen. No rotation rate from the motion sensor.
+
+### 2026-12-08, Android, Chrome 158: the brightness after the first step (Vercel)
+
+First, quick pans on `/v/2026-11-13-1225/` with
+`?exposure=4&edgeGamma=2.6&outline&clip` (TASKS.md DV5), no recording kept.
+The maintainer: the tracking is "good enough", but the picture "feels kinda
+dark". The demo then got `?bright=` (the picture drawn brighter, the
+tracker's image unchanged).
+
+Then a short recording on `/v/2026-12-08-0109/` with
+`?exposure=4&edgeGamma=2.6&outline&bright=1.5` (file
+`matar-recording-20261208-012057.json`: 6.9 s from Start, 206 analysed
+frames at 29.8 a second, the phone mostly still over the sheet). The
+maintainer: "first it is way too bright, but it gets better and calms down
+at good lighting". Read with `pnpm replay` and the frames' mean gray values.
+
+- **Exposure and brightness:** automatic 10 ms reported as ISO 250, mean
+  gray 139. The first step, 1.1 s after Start: 4 ms at ISO 624 (250 × 10 / 4),
+  gray 186 from the next frame on. The keeper then asked for ISO 392 (gray
+  163), 301 (149) and 269 (140), each about 1.05 s after the one before (0.5 s
+  waiting for the confirmation, then a 0.5 s window): 3.2 s from the first
+  step to the brightness of the automatic exposure. With `?bright=1.5` on top,
+  the first second looked nearly white.
+- **Why:** the reported ISO under the automatic exposure was 2.3 times the
+  gain that matched it (ISO 269 at 4 ms is 108 at 10 ms), as on 2026-11-13
+  (gray 139 → 170 at the first step). And the gray value went with the
+  exposure to the powers 1 / 3.4, 1 / 2.8 and 1 / 2.0 over the three steps,
+  where the keeper assumed 1 / 1.6, so each step fell short. A frame's mean
+  gray value stayed within a gray level from frame to frame between steps.
+- **Since:** the keeper changes the exposure by (reference / mean) to the
+  power its last change showed (2.5 before the first) and averages over
+  0.25 s until the picture first matches (ARCHITECTURE.md §6.1). Through the
+  response measured here (ISO 624 → 312 → 254, gray 186 → 151 → 136, read
+  off the four points above): two corrections after the first step instead
+  of three, about 1.5 s after it instead of 3.2 s. The too-bright first step
+  itself stays (nothing tells the keeper the real gain before it). The demo draws the picture at
+  `?bright=1.5` by default. Not seen on the phone yet: TASKS.md DV6.
+- **Other:** a pose on 206 of 206 frames; focal length 1130.3 px (saved);
+  readout −2.5 ms along x, −0.6 ms along y; replay identical.
+
+The same night, after that change (`/v/2026-12-08-0143/` with
+`?exposure=4&edgeGamma=2.6&outline`, the picture at the new default
+`?bright=1.5`; file `matar-recording-20261208-015330.json`: 4.8 s from Start,
+143 frames, the phone still; TASKS.md DV6). The maintainer: it "flickers
+once".
+
+- **Exposure and brightness:** automatic 10 ms reported as ISO 250, mean
+  gray 140. The first step: 4 ms at ISO 624, gray 188 from the next frame.
+  One correction 0.75 s later, to ISO 312: gray 149, which the keeper took
+  as settled, and so it stayed to the end. Too bright for 0.75 s instead of
+  3.2 s; the flicker is that first step.
+- **Since:** the demo keeps that flash off the screen (demo/flash.ts): from
+  the first step's request (`exposure.asking`, new: the tracker reports the
+  exposure `pending` until the camera confirms it, 0.5 s after the frames
+  show it) it draws each frame as much darker as it is brighter than the
+  automatic picture was, until the keeper has brought it back, then fades to
+  the picture as it is over 0.5 s. Through this recording's frames: the screen
+  at 140 throughout the flash, then 140 → 150 over 0.5 s, at most 0.9 gray
+  levels from one frame to the next. Not seen on the phone yet: TASKS.md DV7.
+- **Other:** a pose on 143 of 143 frames; focal length 1151.6 px (saved).
+
+Then with that guard (`/v/2026-12-08-0226/` with
+`?exposure=4&edgeGamma=2.6&outline`; file
+`matar-recording-20261208-024439.json`: 5.3 s from Start, 160 frames, the
+phone still; TASKS.md DV7). The maintainer: "slight flickering".
+
+- **Exposure and brightness:** automatic 10 ms reported as ISO 250, mean
+  gray 145. The first step: 4 ms at ISO 624, gray 196. Two corrections this
+  time: ISO 312 (gray 154, 0.8 s after the step) and 258 (gray 143, 0.8 s
+  after that); 1.6 s too bright in all.
+- **The flicker:** replayed through the guard (the recording has no
+  `asking`, so each request is put just before the frame that shows it and
+  its confirmation 0.5 s later), the screen was 145 through the first step
+  and the first correction. The guard then let go, as 154 was within 8 % of
+  145, and faded towards 150; the second correction 0.3 s later put 143 on
+  the screen: a step of 6 gray levels in one frame.
+- **Since:** the guard holds until the camera has gone 0.5 s on the short
+  exposure without a request (the keeper asks again within its 0.25 s
+  window while it is still correcting), and over at least 7 measured frames
+  (the keeper's 5 take longer on a slow camera), counted like the keeper's
+  window from the first measured one, then fades. Through this recording:
+  142.5–145 on the screen after the switch, at most 0.3 gray levels from one
+  frame to the next (0.8 through the previous recording). Not seen on the
+  phone yet: TASKS.md DV8.
+- **Other:** a pose on 160 of 160 frames; focal length 1133.7 px (saved).
+
+Then with the guard held until the keeper is done (`/v/2026-12-08-0302/` with
+`?exposure=4&edgeGamma=2.6&outline`; file
+`matar-recording-20261208-030758.json`: 5.6 s from Start, 167 frames, the
+phone still; TASKS.md DV8). The maintainer: "still has little flickering",
+right after Start, seen as a colour shift (not brighter or darker).
+
+- **Exposure and brightness:** automatic 10 ms reported as ISO 250, mean
+  gray 137. The first step: 4 ms at ISO 624, gray 178; one correction to ISO
+  318, gray 141 (within the keeper's tolerance, nothing more).
+- **On the screen:** replayed through the guard (each request put just
+  before the frame that shows it, confirmed 0.5 s later), 135 throughout the
+  step and the correction, then eased to 141 over 0.5 s, at most 0.6 gray
+  levels from one frame to the next. All 16 tags and a pose on every frame,
+  the cube never hidden, no frame skipped (the camera's own frame interval
+  was 50 ms 11 times).
+- **The colour shift:** the guard scales red, green and blue alike, so it
+  can't take one away. At 178 the white paper's brightest channel (red under
+  warm light) clips, and the camera's white balance may follow the jump: a
+  tint the mean gray value can't show. The recording has no colour, so which
+  of the two isn't measured.
+- **Since:** the first step asks for half the ISO (`FIRST_STEP_GAIN`): ISO
+  313 on this phone, about what the keeper settled at (318 here, 258 and 312
+  in the recordings before). At 258's light that is about 7 % brighter (one
+  small correction, no clipping) instead of 30 %. Not seen on the phone yet:
+  TASKS.md DV9.
+
+Then with the first step aiming low (`/v/2026-12-08-0331/` with
+`?exposure=4&edgeGamma=2.6&outline`; TASKS.md DV9). The maintainer, after a
+Start on the same phone: "looks good". No recording, so the ISO it settled at
+isn't known.

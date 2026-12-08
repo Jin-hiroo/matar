@@ -5,3 +5,5 @@ coverage
 test-results
 playwright-report
 tests/out
+tests/recordings/*.json
+.vercel

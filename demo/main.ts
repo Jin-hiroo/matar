@@ -11,18 +11,34 @@
  * of each frame's own pose), `?fov=85` (the long-side field of view to start
  * from instead of the 68° prior; the report's `fit` line suggests one),
  * `?exposure=4` (`camera.maxExposureMs`: a shorter exposure against motion
- * blur, ms, where the camera allows it, the ISO raised to keep the
- * brightness), `?edgeGamma=2.6` (`detector.edgeGamma`), `?centre=-2,19`
+ * blur, ms, where the camera allows it, the ISO following the light so the
+ * picture stays as bright as the automatic one), `?edgeGamma=2.6` (`detector.edgeGamma`), `?centre=-2,19`
  * (the lens centre, px from the image centre, set on the saved calibration),
  * `?outline` (each tag's outline drawn on the paper with the pose, like the
  * cube: it stays on the printed squares unless the picture and the pose
- * disagree), `?fresh` (forget the saved calibration). The focal length the tracker
+ * disagree), `?rs=0` (`rollingShutter: false`: poses from the corners as
+ * detected, to compare), `?clip` (a **Clip** button that saves 10 s of the
+ * camera picture as a video file), `?carry=80` (the cube stays visible this
+ * long after the last frame with a pose of its own, ms: a frame without one
+ * is drawn with the last poses carried on, which strays as the phone speeds
+ * up; `?carry=300` shows it for as long as the tracker holds on, as before),
+ * `?bright=1.5` (the default: the camera picture drawn brighter, three.js
+ * `scene.backgroundIntensity`, a factor on its linear light, so 1.5 lifts a
+ * mid-gray by about a fifth and paper white clips first; `?bright=1` draws it
+ * as the camera gives it; what the tracker analyses is unchanged), `?flash=0`
+ * (with `?exposure=`: show the flash of the first short exposure instead of
+ * drawing those frames as bright as the automatic ones, demo/flash.ts; not
+ * with `bg=live`),
+ * `?fresh` (forget the saved calibration). The focal length the tracker
  * measures is saved in `localStorage` with the camera's label; the next
  * Start opens that camera and begins from it (`TrackerOptions.intrinsics`),
  * unless `?fov=` or `?fresh` is given. After
  * Start, **Mode** switches between `frame`
- * and `live` without a reload, and **Copy report** copies the last 5 s of
- * timings (demo/report.ts).
+ * and `live` without a reload, **Copy report** copies the last 5 s of
+ * timings (demo/report.ts), and **Save recording** saves the last 60 s frame
+ * by frame as a JSON file (demo/record.ts: tag corners, poses, the phone's
+ * turn rate; no image), for tests/replay. Start asks for the motion sensor
+ * where the browser wants a permission for it (iOS).
  */
 import {
   AxesHelper,
@@ -53,6 +69,15 @@ import type {
   TrackerErrorEvent,
 } from '../src/types.js';
 import { DEMO_ORIGIN_MM, DEMO_PAGE_MM, demoBoard } from './board.js';
+import {
+  clipType,
+  fileStamp,
+  recordClip,
+  Recorder,
+  saveBlob,
+  type RecordingContext,
+} from './record.js';
+import { FlashGuard } from './flash.js';
 import { Report, type ReportContext } from './report.js';
 
 const params = new URLSearchParams(location.search);
@@ -66,6 +91,8 @@ const fovDeg = Number(params.get('fov'));
 const exposureReqMs = Number(params.get('exposure'));
 /** `?edgeGamma=`: `detector.edgeGamma`, the camera tone curve the detector assumes at tag edges */
 const edgeGamma = Number(params.get('edgeGamma'));
+/** `?rs=0`: no rolling-shutter correction (`rollingShutter: false`) */
+const rollingShutter = params.get('rs') !== '0';
 /**
  * `?centre=dx,dy`: the lens centre to start from, px from the image centre
  * (+ = right, down), set on the saved calibration (the frame size comes from
@@ -74,6 +101,43 @@ const edgeGamma = Number(params.get('edgeGamma'));
 const centreOffset = parseCentre(params.get('centre'));
 /** `?outline`: draw the tags' outlines on the paper */
 const outline = params.has('outline');
+/**
+ * `?carry=`: how long content stays visible after the last frame drawn with
+ * its own pose, ms (`MatarThreeUpdate.carriedMs`). The default covers two
+ * frames at 30 fps, as far as a carried pose stays near the paper in a quick
+ * turn (DEVICE-TESTS.md 2026-11-13).
+ */
+const DEFAULT_CARRY_MS = 80;
+/**
+ * `bg=live`: the camera is always carried on to the newest video frame, which
+ * is usually this far ahead of the newest pose (33 ms, 67 ms 90th percentile,
+ * DEVICE-TESTS.md 2026-10-21), so `carriedMs` there starts from about this, ms
+ */
+const LIVE_LEAD_MS = 70;
+const carryParam = params.get('carry');
+const carryMs =
+  carryParam !== null && carryParam !== '' && Number(carryParam) >= 0
+    ? Number(carryParam)
+    : DEFAULT_CARRY_MS;
+/**
+ * `?bright=`: `scene.backgroundIntensity`, how much brighter the camera
+ * picture is drawn (a factor on linear light; `?bright=1`: as the camera
+ * gives it; default 1.5).
+ * Display only: the automatic exposure of a mostly white sheet looks dim on a
+ * phone, and a brighter exposure would mean more noise for the tracker.
+ */
+const brightParam = Number(params.get('bright'));
+/** what the picture is drawn at without `?bright=` (the Android test phone, DEVICE-TESTS.md 2026-12-08) */
+const DEFAULT_BRIGHT = 1.5;
+const backgroundIntensity = brightParam > 0 && brightParam <= 4 ? brightParam : DEFAULT_BRIGHT;
+/** `?flash=0`: don't keep the first short exposure's flash off the screen (demo/flash.ts) */
+const flashGuardOn = params.get('flash') !== '0';
+/** `?clip`: offer the Clip button (a camera clip saved to a file) */
+const clipFlag = params.has('clip');
+/** how long a clip is, ms */
+const CLIP_MS = 10_000;
+/** the camera's exposure is read for the recording this often, ms */
+const EXPOSURE_READ_MS = 1000;
 /** what became of it (the newest pose event's `stats.camera.exposure`), for the report */
 let exposureStats: CameraExposure | null = null;
 
@@ -106,6 +170,9 @@ const hud = document.getElementById('hud') as HTMLPreElement;
 const thumb = document.getElementById('thumb') as HTMLCanvasElement;
 const modeButton = document.getElementById('mode') as HTMLButtonElement;
 const copyButton = document.getElementById('copy') as HTMLButtonElement;
+const saveButton = document.getElementById('save') as HTMLButtonElement;
+const clipButton = document.getElementById('clip') as HTMLButtonElement;
+const recorder = new Recorder(board);
 const reportBox = document.getElementById('report') as HTMLTextAreaElement;
 
 /** What the e2e test reads (debug only). */
@@ -149,6 +216,7 @@ function printBoard(): void {
 }
 
 async function start(): Promise<void> {
+  recorder.askMotion(); // first: iOS asks for the motion sensor only inside the tap
   // the saved camera's deviceId now; labels are listed before getUserMedia only
   // while camera permission is granted, which a one-time grant isn't on the
   // next load: then ask for it with a brief open of the back camera and look again
@@ -191,6 +259,7 @@ async function start(): Promise<void> {
       ...(exposureReqMs > 0 ? { maxExposureMs: exposureReqMs } : {}),
     },
     ...(edgeGamma > 0 ? { detector: { edgeGamma } } : {}),
+    rollingShutter,
   });
   tracker.addEventListener('intrinsics', (e) => {
     const { intrinsics, source } = e as IntrinsicsEvent;
@@ -208,6 +277,7 @@ async function start(): Promise<void> {
   renderer.setSize(window.innerWidth, window.innerHeight);
   document.getElementById('view')!.appendChild(renderer.domElement); // `!`: in index.html
   const scene = new Scene();
+  scene.backgroundIntensity = backgroundIntensity;
   const camera = new PerspectiveCamera(50, 1, 0.01, 10);
   const report = new Report(board);
   // time in the grab event (the synced texture upload): listeners run in order, so
@@ -259,19 +329,24 @@ async function start(): Promise<void> {
   let poseAgeMs: number | null = null;
   // frame times of the last poses, to age the one on screen
   const frameT = new Map<number, number>();
+  // the first short exposure's flash, kept off the screen: a factor on each frame's picture
+  const flashGuard = exposureReqMs > 0 && flashGuardOn ? new FlashGuard() : null;
+  const flashFactor = new Map<number, number>();
   // the newest camera frame, which the live background shows
   let cameraT: number | null = null;
   const video = tracker.video;
   const onCameraFrame = (now: number, meta: VideoFrameCallbackMetadata): void => {
     cameraT = meta.expectedDisplayTime || now;
     report.addCameraFrame(cameraT);
+    recorder.addCameraFrame(cameraT);
     video.requestVideoFrameCallback(onCameraFrame);
   };
   if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(onCameraFrame);
 
   document.getElementById('print')!.style.display = 'none'; // `!`: in index.html
   document.getElementById('start')!.style.display = 'none';
-  modeButton.style.display = copyButton.style.display = '';
+  modeButton.style.display = copyButton.style.display = saveButton.style.display = '';
+  if (clipFlag) clipButton.style.display = '';
   modeButton.textContent = `Mode: ${bg}`;
   modeButton.addEventListener('click', () => {
     bg = bg === 'live' ? 'frame' : 'live';
@@ -297,9 +372,44 @@ async function start(): Promise<void> {
     );
   });
   reportBox.addEventListener('blur', () => (reportBox.style.display = 'none'));
+  saveButton.addEventListener('click', () => {
+    const rec = recorder.build(recordingContext(video, last), performance.now());
+    saveBlob(
+      `matar-recording-${fileStamp()}.json`,
+      new Blob([JSON.stringify(rec)], { type: 'application/json' }),
+    );
+    flash(saveButton, `Saved ${rec.frames.length} frames`, 'Save recording');
+  });
+  let clipping = false;
+  clipButton.addEventListener('click', () => {
+    const stream = video.srcObject as MediaStream | null;
+    if (clipping || !stream) return;
+    if (!clipType()) return flash(clipButton, 'No recorder here', 'Clip');
+    clipping = true;
+    const until = performance.now() + CLIP_MS;
+    const countdown = setInterval(() => {
+      clipButton.textContent = `Clip ${Math.max(0, (until - performance.now()) / 1000).toFixed(0)} s`;
+    }, 250);
+    recordClip(stream, CLIP_MS)
+      .then(
+        ({ blob, mime, startAt, stopAt }) => {
+          const file = `matar-clip-${fileStamp()}.${mime.startsWith('video/mp4') ? 'mp4' : 'webm'}`;
+          recorder.addClip({ file, mime, startAt, stopAt });
+          saveBlob(file, blob);
+          return 'Clip saved';
+        },
+        () => 'Clip failed',
+      )
+      .then((label) => {
+        clearInterval(countdown);
+        clipping = false;
+        flash(clipButton, label, 'Clip');
+      });
+  });
 
   let trackId: string | null = null;
   let focalKey = '';
+  let exposureReadAt = -Infinity;
   tracker.addEventListener('pose', (e) => {
     last = e;
     historyT0 ??= performance.now();
@@ -311,10 +421,21 @@ async function start(): Promise<void> {
     const exposure = e.stats.camera.exposure;
     if (exposureReqMs > 0 && exposure.state !== exposureStats?.state) {
       logEvent(
-        `exposure ${exposure.state}${exposure.timeMs === null ? '' : ` ${exposure.timeMs.toFixed(1)} ms`}${exposure.iso === null ? '' : ` ISO ${exposure.iso}`}`,
+        `exposure ${exposure.state}${exposure.timeMs === null ? '' : ` ${exposure.timeMs.toFixed(1)} ms`}${exposure.iso === null ? '' : ` ISO ${exposure.iso}`}${exposure.attempts > 1 ? ` (asked ${exposure.attempts} times)` : ''}`,
       );
     }
     exposureStats = exposure;
+    // for the recording: what the camera reports, once a second (the automatic exposure moves too)
+    const at = performance.now();
+    if (track && at - exposureReadAt >= EXPOSURE_READ_MS) {
+      exposureReadAt = at;
+      const st = track.getSettings() as ExposureSettings;
+      recorder.addExposure(
+        at,
+        typeof st.exposureTime === 'number' ? st.exposureTime / 10 : null,
+        typeof st.iso === 'number' ? st.iso : null,
+      );
+    }
     // the focal length in use: the start value, then each change (also a reset)
     const fc = e.stats.focal;
     if (`${fc.fx} ${fc.source}` !== focalKey) {
@@ -324,6 +445,7 @@ async function start(): Promise<void> {
       );
     }
     report.addPose(e, performance.now());
+    recorder.addPose(e, performance.now(), window.screen.orientation?.angle ?? 0);
     const m = e.pose?.boardFromCamera;
     if (
       firstUsableMs === null &&
@@ -335,6 +457,11 @@ async function start(): Promise<void> {
     }
     frameT.set(e.frameId, e.timestampMs);
     if (frameT.size > 16) frameT.delete(frameT.keys().next().value!); // `!`: size > 0
+    if (flashGuard) {
+      const cam = e.stats.camera;
+      flashFactor.set(e.frameId, flashGuard.frame(cam.exposure, cam.brightness, e.timestampMs));
+      if (flashFactor.size > 16) flashFactor.delete(flashFactor.keys().next().value!); // `!`: size > 0
+    }
     const s = e.smoothed;
     if (s) {
       recent.push([s[12]!, s[13]!, s[14]!]); // `!`: Mat4 has 16 entries
@@ -373,7 +500,11 @@ async function start(): Promise<void> {
   renderer.setAnimationLoop(() => {
     const t0 = performance.now();
     const u = ar.update();
-    content.visible = u.tracking;
+    // `bg=frame`/`video` draw that frame's own picture; `live` a newer one, which
+    // the factor of an older frame would get wrong
+    const flash = bg === 'live' ? 1 : (flashFactor.get(u.frameId) ?? 1);
+    scene.backgroundIntensity = backgroundIntensity * flash;
+    content.visible = u.tracking && u.carriedMs <= carryMs + (bg === 'live' ? LIVE_LEAD_MS : 0);
     renderer.render(scene, camera);
     const now = performance.now();
     renderMs += 0.1 * (now - t0 - renderMs);
@@ -381,6 +512,7 @@ async function start(): Promise<void> {
     poseAgeMs = poseT === undefined ? null : t0 - poseT;
     bgAgeMs = bg === 'live' ? (cameraT === null ? null : t0 - cameraT) : poseAgeMs;
     report.addRender({ at: now, renderMs: now - t0, bgAgeMs, poseAgeMs });
+    recorder.addRender(now, u.frameId, content.visible, camera);
     // the HUD is text layout: refresh it 5× a second, not every frame
     if (last && now - hudAt > 200) {
       hudAt = now;
@@ -512,11 +644,40 @@ function reportContext(video: HTMLVideoElement): ReportContext {
     pose: poseKind,
     query: location.search,
     edgeGamma: edgeGamma > 0 ? edgeGamma : null,
+    rollingShutter,
     calibration: calibrationNote + firstEstimateNote,
     history: historyText(),
     device: navigator.userAgent,
     screen: `${s.width}×${s.height} css px, dpr ${window.devicePixelRatio}, ${s.orientation?.type ?? '?'}`,
     ...exposureInfo(video),
+  };
+}
+
+/** What a saved recording says about the session (demo/recording.ts). */
+function recordingContext(video: HTMLVideoElement, last: PoseEvent | null): RecordingContext {
+  const ctx = reportContext(video);
+  return {
+    page: location.pathname + location.search,
+    device: ctx.device,
+    screen: ctx.screen,
+    options: {
+      bg,
+      pose: poseKind,
+      rollingShutter,
+      fovDeg: fovDeg > 10 && fovDeg < 170 ? fovDeg : null,
+      exposureMs: exposureReqMs > 0 ? exposureReqMs : null,
+      edgeGamma: edgeGamma > 0 ? edgeGamma : null,
+      inline,
+      carryMs,
+    },
+    camera: {
+      label: last?.stats.camera.label ?? '',
+      lens: last?.stats.camera.lens ?? 'unknown',
+      exposure: ctx.exposure,
+      exposureMs: ctx.exposureMs,
+    },
+    calibration: ctx.calibration,
+    history: ctx.history,
   };
 }
 
@@ -543,6 +704,7 @@ const EXPOSURE_STATES: Record<CameraExposure['state'], string> = {
   unsupported: 'no manual exposure with ISO control here',
   auto: 'the automatic exposure was already that short',
   short: 'set',
+  long: 'too dark for it at the highest ISO: set longer, as bright as the automatic one',
   refused: 'refused or not applied: back to automatic',
 };
 
@@ -649,8 +811,21 @@ function hudText(
     `frame   ${f.path} ${f.format ?? '-'} ${f.codedWidth}×${f.codedHeight} rot ${f.rotationDeg}°  analysed ${e.intrinsics.width}×${e.intrinsics.height}`,
     `tags ${e.detections.length}  err ${e.pose ? e.pose.rmsErrPx.toFixed(2) : '-'} px  jitter ${jitter === null ? '-' : jitter.toFixed(2)} mm (hold still)`,
     `f ${s.focal.fx.toFixed(1)} px (${s.focal.source}${s.focal.stdDevPct === null ? '' : ` ±${s.focal.stdDevPct.toFixed(2)} %`})`,
+    ...(exposureReqMs > 0 ? [exposureHud(s.camera.exposure, s.camera.brightness)] : []),
     e.smoothed ? 'tracking' : 'searching…',
   ].join('\n');
+}
+
+/** The HUD's line on `?exposure=`: whether the short exposure is on, so a blur test isn't run without it. */
+function exposureHud(x: CameraExposure, brightness: number | null): string {
+  const gray = brightness === null ? '' : `, gray ${brightness.toFixed(0)}`;
+  const now = `${x.timeMs === null ? '?' : x.timeMs.toFixed(1)} ms${x.iso === null ? '' : ` ISO ${x.iso}`}`;
+  const asked = x.attempts > 1 ? `, asked ${x.attempts} times` : '';
+  if (x.state === 'short' || x.state === 'auto') return `exposure ${now} (short${asked})${gray}`;
+  if (x.state === 'pending') return `exposure: asking for ${exposureReqMs} ms…${gray}`;
+  if (x.state === 'long')
+    return `exposure ${now}: LONGER than ${exposureReqMs} ms (too dark)${gray}`;
+  return `exposure ${now}: NOT SHORT (${x.state}${asked})${x.state === 'refused' ? '; reload to ask again' : ''}${gray}`;
 }
 
 function drawThumb(w: number, h: number, gray: Uint8Array): void {

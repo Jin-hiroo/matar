@@ -22,5 +22,6 @@ export default defineConfig([
     'playwright-report/**',
     'tests/out/**',
     'tests/smoke/**',
+    '.vercel/**',
   ]),
 ]);
