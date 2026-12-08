@@ -142,7 +142,15 @@ paper and the video lagged behind the camera.
   by board speed (where content above the paper appears on it depends only on the
   camera position, so this is that position's jitter), and `?outline` draws each
   tag's outline on the paper with the pose: it stays on the printed squares while
-  the picture on screen and the pose agree.
+  the picture on screen and the pose agree. A `shutter` line fits a rolling shutter
+  to the moving frames: the readout time and direction (and the focal length with
+  it, unless the views are too straight-on to pin it down) that best fit the poses
+  once each tag corner is moved back by its own motion over its readout delay
+  (neighbouring frames unevenly spaced allowed for; none across a size change),
+  the reprojection error of fast and still frames without and with it, and how far
+  it moves the cube's top and base. On a synthetic 20 ms readout it finds 19.8 ms
+  (21.3 ms on a 3 Hz shake, where the frame-to-frame motion undercounts the peak
+  speed).
 - `TrackerOptions.camera.maxExposureMs` (opt-in): a shorter exposure against motion
   blur. About 1 s after the camera opens, an automatic exposure longer than this is
   set to it with the ISO raised by the same factor (Image Capture manual exposure,

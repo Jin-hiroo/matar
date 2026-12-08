@@ -1,0 +1,345 @@
+{
+  "versions": [
+    {
+      "id": "2026-12-08-0331",
+      "ref": "refs/demo-versions/2026-12-08-0331",
+      "when": "2026-12-08 03:31",
+      "title": "No colour flicker after Start (no shake fix)",
+      "note": "The 12-08 03:02 version plus: with ?exposure=4 the camera's first step after Start asks for half the ISO it did, about what it settled at on the Android test phone, so the picture shouldn't get brighter or change colour at all (before, it was too bright for 0.8 s and its brightest parts clipped). Open it with ?exposure=4&edgeGamma=2.6&outline. Simulated only so far. Commit a548718."
+    },
+    {
+      "id": "2026-12-08-0302",
+      "ref": "refs/demo-versions/2026-12-08-0302",
+      "when": "2026-12-08 03:02",
+      "title": "No flicker between the brightness corrections (no shake fix)",
+      "note": "The 12-08 02:26 version plus: the picture is held as bright as before Start until the camera has stopped correcting its exposure (0.5 s without a change), then eases to its own brightness. In 02:26 it let go between two corrections, a slight flicker. ?flash=0 shows the flicker, to compare. Open it with ?exposure=4&edgeGamma=2.6&outline. Replayed on the recordings only so far. Commit bdaef26."
+    },
+    {
+      "id": "2026-12-08-0226",
+      "ref": "refs/demo-versions/2026-12-08-0226",
+      "when": "2026-12-08 02:26",
+      "title": "No flicker when the short exposure starts (no shake fix)",
+      "note": "The 12-08 01:43 version plus: with ?exposure=4 the too-bright moment right after Start is drawn as bright as before it, and the picture eases to its own brightness once the camera has settled. ?flash=0 shows the flicker, to compare. Open it with ?exposure=4&edgeGamma=2.6&outline. Simulated only so far. Commit 95814b7."
+    },
+    {
+      "id": "2026-12-08-0143",
+      "ref": "refs/demo-versions/2026-12-08-0143",
+      "when": "2026-12-08 01:43",
+      "title": "Brightness settles faster after Start (no shake fix)",
+      "note": "The 12-08 01:09 version plus: with ?exposure=4 the too-bright first second after Start is brought back in two steps (about 1.5 s) instead of three (3.2 s): the keeper measures how the camera's picture responds instead of assuming it. The picture is drawn at ?bright=1.5 by default (?bright=1: as the camera gives it). Open it with ?exposure=4&edgeGamma=2.6&outline. Simulated only so far. Commit 00914ec."
+    },
+    {
+      "id": "2026-12-08-0109",
+      "ref": "refs/demo-versions/2026-12-08-0109",
+      "when": "2026-12-08 01:09",
+      "title": "Brighter picture with ?bright= (no shake fix)",
+      "note": "The 11-13 12:25 version plus: ?bright=1.5 draws the camera picture brighter on screen (1 = as the camera gives it, up to 4; white paper washes out first). Only the display changes; what the tracker sees is the same. Open it with ?exposure=4&edgeGamma=2.6&outline&bright=1.5 and try 1.3 or 2. Commit a14330a."
+    },
+    {
+      "id": "2026-11-13-1225",
+      "ref": "refs/demo-versions/2026-11-13-1225",
+      "when": "2026-11-13 12:25",
+      "title": "Cube no longer jumps in quick turns (no shake fix)",
+      "note": "The 11-13 10:39 version plus: a pose fitted to 4 or more tags that are not in one row is drawn as it is. Before, quick turns made the cube jump for a frame or two because correct poses were taken for glitches (22 times in a 48 s session at ?exposure=4). Open it with ?exposure=4. Replayed on recordings only so far. Commit 37a914a."
+    },
+    {
+      "id": "2026-11-13-1039",
+      "ref": "refs/demo-versions/2026-11-13-1039",
+      "when": "2026-11-13 10:39",
+      "title": "Short exposure that stays as bright as the automatic one (no shake fix)",
+      "note": "The 11-13 08:57 version plus: with ?exposure=4 the picture is held as bright as the phone's automatic exposure made it and follows changes of light (the ISO moves; the time gets longer only when the ISO runs out). The HUD's exposure line shows the state and the picture's mean gray value. Recordings log the exposure and each frame's brightness. Simulated only so far. Commit c4160a5."
+    },
+    {
+      "id": "2026-11-13-0857",
+      "ref": "refs/demo-versions/2026-11-13-0857",
+      "when": "2026-11-13 08:57",
+      "title": "Cube hides instead of sticking in fast pans (no shake fix)",
+      "note": "The 11-13 00:05 version plus: when the tags are lost for more than 80 ms (blur in a fast pan) the cube is hidden until they are found again, instead of standing still on screen (?carry=300 gives the old behaviour). Open it without ?exposure= to keep the phone's automatic exposure. With ?exposure=4 the short exposure is now asked for up to 4 times and the HUD says whether it is on. Commit becde90."
+    },
+    {
+      "id": "2026-11-13-0005",
+      "ref": "refs/demo-versions/2026-11-13-0005",
+      "when": "2026-11-13 00:05",
+      "title": "Save recording, ?clip, steadier cube in fast pans (no shake fix)",
+      "note": "The 11-12 13:25 version (rolling-shutter correction, no shake fix) plus: Save recording saves the last 60 s as a file on your phone (tag corners, poses, turn rate; no picture) for me to replay; ?clip adds a Clip button that saves 10 s of camera video. Fast moves no longer make the cube jump for a frame because correct poses were taken for glitches. Allow the motion sensor if asked at Start. Commit 4471020."
+    },
+    {
+      "id": "2026-11-12-1325",
+      "ref": "refs/demo-versions/2026-11-12-1325",
+      "when": "2026-11-12 13:25",
+      "title": "Rolling-shutter correction, steadier focal length (no shake fix)",
+      "note": "Built on the Oct 28 22:28 code, so without the shake fix: no ?nopose= and no shutter line. The camera's rolling shutter is measured from the tags' own motion and taken out before the pose, so the cube should slide less while the phone moves (?rs=0 turns it off; the report has a readout line). The focal length no longer follows moving frames. While moving, ?outline's squares can leave the printed ones at the page's edge. Commit 84cf85c."
+    },
+    {
+      "id": "latest",
+      "ref": null,
+      "when": "2026-12-08 03:42",
+      "title": "Stability on Android (latest)",
+      "note": "matar main 768080c: the 12-08 03:31 version merged with 0.2.0. With ?exposure=4 the first step after Start aims low and the keeper holds the brightness; ?bright=1.5 by default and the flash guard (?flash=0 to compare). Open it with ?exposure=4&edgeGamma=2.6&outline. The Android phone: \"looks good\". The shake fix (round 7) that was here is at /v/2026-10-30-1402/."
+    },
+    {
+      "id": "2026-10-30-1402",
+      "ref": "refs/demo-versions/2026-10-30-1402",
+      "when": "2026-10-30 14:02",
+      "title": "Shake fix round 7",
+      "note": "Frames without a pose carry on for up to 100 ms (?nopose=hold or ?nopose=hide to compare); a refused ?exposure cap is asked for twice more. Was the front page until 2026-12-08.",
+      "deployedIndex": "index-DE1vsbdF.js"
+    },
+    {
+      "id": "2026-10-30-0929",
+      "ref": "refs/demo-versions/2026-10-30-0929",
+      "when": "2026-10-30 09:29",
+      "title": "Shake fix round 6 (your Oct 30 test)",
+      "note": "Re-finding blurred tags hardened against glare, dark patches and long searches. Frames without a pose slow to a stop, as since Oct 29 21:29.",
+      "deployedIndex": "index-C95TCHOD.js"
+    },
+    {
+      "id": "2026-10-29-2154",
+      "ref": "refs/demo-versions/2026-10-29-2154",
+      "when": "2026-10-29 21:54",
+      "title": "Shake fix, first version (shutter line fixed)",
+      "note": "21:29 with review fixes to the report's shutter line.",
+      "deployedIndex": "index-BVurZ27U.js"
+    },
+    {
+      "id": "2026-10-29-2129",
+      "ref": "refs/demo-versions/2026-10-29-2129",
+      "when": "2026-10-29 21:29",
+      "title": "Shake fix, first version",
+      "note": "Re-finds known tags in blurred frames (?recover=0 turns it off), a tighter spike gate, and frames without a pose slow to a stop.",
+      "deployedIndex": "index-BIqj9Th4.js"
+    },
+    {
+      "id": "2026-10-29-1057",
+      "ref": "refs/demo-versions/2026-10-29-1057",
+      "when": "2026-10-29 10:57",
+      "title": "Shutter line",
+      "note": "Oct 28 22:28 plus the report's shutter line (a rolling-shutter fit to the moving frames).",
+      "deployedIndex": "index-DmyPRAxe.js"
+    },
+    {
+      "id": "2026-10-28-2228",
+      "ref": "refs/demo-versions/2026-10-28-2228",
+      "when": "2026-10-28 22:28",
+      "title": "Wobble line and ?outline (= commit 38b2543)",
+      "note": "The last version before the shake fix.",
+      "deployedIndex": "index-Ce57Hqxc.js"
+    },
+    {
+      "id": "2026-10-25-0140",
+      "ref": "refs/demo-versions/2026-10-25-0140",
+      "when": "2026-10-25 01:40",
+      "title": "?centre (= commit 9114552)",
+      "note": "?centre=dx,dy offsets the saved lens centre; the calibration diagnostics as merged.",
+      "deployedIndex": "index-ColQw5_W.js"
+    },
+    {
+      "id": "2026-10-25-0111",
+      "ref": "refs/demo-versions/2026-10-25-0111",
+      "when": "2026-10-25 01:11",
+      "title": "?centre, first try",
+      "note": "?centre=dx,dy to offset the saved lens centre.",
+      "deployedIndex": "index-DlIbRshM.js"
+    },
+    {
+      "id": "2026-10-24-1738",
+      "ref": "refs/demo-versions/2026-10-24-1738",
+      "when": "2026-10-24 17:38",
+      "title": "Report: centre line",
+      "note": "The report's centre line: one-frame focal length by the edge the paper recedes towards, and a lens-centre fit.",
+      "deployedIndex": "index-D46ck8JQ.js"
+    },
+    {
+      "id": "2026-10-24-1311",
+      "ref": "refs/demo-versions/2026-10-24-1311",
+      "when": "2026-10-24 13:11",
+      "title": "Report and ?edgeGamma tweaks",
+      "note": "Small changes to 13:04.",
+      "deployedIndex": "index-BRpwjW_I.js"
+    },
+    {
+      "id": "2026-10-24-1304",
+      "ref": "refs/demo-versions/2026-10-24-1304",
+      "when": "2026-10-24 13:04",
+      "title": "?edgeGamma and the edges line",
+      "note": "?edgeGamma (the tone curve the detector assumes at tag edges) and the report's edges line. Two of its files were only on Vercel.",
+      "deployedIndex": "index--Ggnpkkb.js"
+    },
+    {
+      "id": "2026-10-24-1247",
+      "ref": "refs/demo-versions/2026-10-24-1247",
+      "when": "2026-10-24 12:47",
+      "title": "Report: corners line",
+      "note": "The report's corners line (one frame's tag corners, to refit offline).",
+      "deployedIndex": "index-DA9-vYyZ.js"
+    },
+    {
+      "id": "2026-10-24-0904",
+      "ref": "refs/demo-versions/2026-10-24-0904",
+      "when": "2026-10-24 09:04",
+      "title": "Android accuracy merged (= commit 7a667cd)",
+      "note": "A frame's result is posted before the focal estimate it led to; the saved calibration after a one-time grant.",
+      "deployedIndex": "index-C2G5ZqwI.js"
+    },
+    {
+      "id": "2026-10-24-0828",
+      "ref": "refs/demo-versions/2026-10-24-0828",
+      "when": "2026-10-24 08:28",
+      "title": "Report: history line",
+      "note": "The report's history line (camera, focal-length and exposure changes) and the speed split.",
+      "deployedIndex": "index-mIes3-v4.js"
+    },
+    {
+      "id": "2026-10-24-0313",
+      "ref": "refs/demo-versions/2026-10-24-0313",
+      "when": "2026-10-24 03:13",
+      "title": "Shorter exposure (= commit 9f86071)",
+      "note": "?exposure=4 as the library's camera.maxExposureMs.",
+      "deployedIndex": "index-CbglwrOj.js"
+    },
+    {
+      "id": "2026-10-24-0300",
+      "ref": "refs/demo-versions/2026-10-24-0300",
+      "when": "2026-10-24 03:00",
+      "title": "Shorter exposure, first try",
+      "note": "camera.maxExposureMs in the library replaces the demo's own ?exposure and ?iso.",
+      "deployedIndex": "index-Cg6OSJ6g.js"
+    },
+    {
+      "id": "2026-10-23-2343",
+      "ref": "refs/demo-versions/2026-10-23-2343",
+      "when": "2026-10-23 23:43",
+      "title": "Android tracking fixes (= commit 93bdeeb)",
+      "note": "Everything from Oct 21-23 as committed: the relaxed consensus, the spike gate, the lens rule, calibrating up close, blur and calibration diagnostics.",
+      "deployedIndex": "index-DavBZ9xJ.js"
+    },
+    {
+      "id": "2026-10-23-2255",
+      "ref": "refs/demo-versions/2026-10-23-2255",
+      "when": "2026-10-23 22:55",
+      "title": "Focal calibration: restart on jumps",
+      "note": "Keyframe-quality frames far from the focal length in use restart the calibration.",
+      "deployedIndex": "index-Bs14T9DB.js"
+    },
+    {
+      "id": "2026-10-23-2246",
+      "ref": "refs/demo-versions/2026-10-23-2246",
+      "when": "2026-10-23 22:46",
+      "title": "Focal calibration tweak",
+      "note": "Small changes to 22:35.",
+      "deployedIndex": "index-B616leuv.js"
+    },
+    {
+      "id": "2026-10-23-2235",
+      "ref": "refs/demo-versions/2026-10-23-2235",
+      "when": "2026-10-23 22:35",
+      "title": "Calibrate up close",
+      "note": "The focal self-calibration takes close-up frames (error in mm on the paper as well as px).",
+      "deployedIndex": "index-Cco-1qyW.js"
+    },
+    {
+      "id": "2026-10-23-2200",
+      "ref": "refs/demo-versions/2026-10-23-2200",
+      "when": "2026-10-23 22:00",
+      "title": "Report: calibration detail",
+      "note": "More in the report's calib line.",
+      "deployedIndex": "index-CzewI6oA.js"
+    },
+    {
+      "id": "2026-10-23-1801",
+      "ref": "refs/demo-versions/2026-10-23-1801",
+      "when": "2026-10-23 18:01",
+      "title": "Report: calib line",
+      "note": "The report's calib line (frames that pass each self-calibration rule).",
+      "deployedIndex": "index-Dz3eLeJ4.js"
+    },
+    {
+      "id": "2026-10-23-1755",
+      "ref": "refs/demo-versions/2026-10-23-1755",
+      "when": "2026-10-23 17:55",
+      "title": "Saved calibration and ?fresh",
+      "note": "The measured focal length is saved for the camera; ?fresh forgets it.",
+      "deployedIndex": "index-Bw3wxTwg.js"
+    },
+    {
+      "id": "2026-10-23-1743",
+      "ref": "refs/demo-versions/2026-10-23-1743",
+      "when": "2026-10-23 17:43",
+      "title": "?exposure tweaks",
+      "note": "Small changes to 17:37.",
+      "deployedIndex": "index-DfJuDXYi.js"
+    },
+    {
+      "id": "2026-10-23-1737",
+      "ref": "refs/demo-versions/2026-10-23-1737",
+      "when": "2026-10-23 17:37",
+      "title": "?exposure and ?iso (set by the demo)",
+      "note": "A manual exposure set by the demo itself, before the library option.",
+      "deployedIndex": "index-C0Zg1j-H.js"
+    },
+    {
+      "id": "2026-10-23-1722",
+      "ref": "refs/demo-versions/2026-10-23-1722",
+      "when": "2026-10-23 17:22",
+      "title": "Android lens choice",
+      "note": "The lens rule matches current Chrome camera labels.",
+      "deployedIndex": "index-UgcX__2g.js"
+    },
+    {
+      "id": "2026-10-23-1707",
+      "ref": "refs/demo-versions/2026-10-23-1707",
+      "when": "2026-10-23 17:07",
+      "title": "Report tweaks",
+      "note": "Small changes to the report.",
+      "deployedIndex": "index-BIDmPuZ6.js"
+    },
+    {
+      "id": "2026-10-23-0014",
+      "ref": "refs/demo-versions/2026-10-23-0014",
+      "when": "2026-10-23 00:14",
+      "title": "?fov and the fit line",
+      "note": "?fov= starts from another field of view; the report's fit line (the best focal length for tilted frames).",
+      "deployedIndex": "index-DEl6qMyn.js"
+    },
+    {
+      "id": "2026-10-22-2358",
+      "ref": "refs/demo-versions/2026-10-22-2358",
+      "when": "2026-10-22 23:58",
+      "title": "Blur consensus and the spike gate",
+      "note": "A relaxed consensus pass keeps motion-blurred tags; a raw pose 20 mm or 5° off the motion is gated; report: motion, exposure, focus.",
+      "deployedIndex": "index-DtHXTF-g.js"
+    },
+    {
+      "id": "2026-10-21-1549",
+      "ref": "refs/demo-versions/2026-10-21-1549",
+      "when": "2026-10-21 15:49",
+      "title": "Report: view line",
+      "note": "The report's view line (height above the paper and tilt).",
+      "deployedIndex": "index-CoPjqcmW.js"
+    },
+    {
+      "id": "2026-10-21-1341",
+      "ref": "refs/demo-versions/2026-10-21-1341",
+      "when": "2026-10-21 13:41",
+      "title": "Frame grab fix",
+      "note": "A follow-up to 13:31.",
+      "deployedIndex": "index-n17eikJB.js"
+    },
+    {
+      "id": "2026-10-21-1331",
+      "ref": "refs/demo-versions/2026-10-21-1331",
+      "when": "2026-10-21 13:31",
+      "title": "Frames that came while the worker was busy",
+      "note": "Such a frame is grabbed when the worker is free; 'auto' decimation skips its periodic full-resolution search.",
+      "deployedIndex": "index-CJWN4slb.js"
+    },
+    {
+      "id": "2026-10-21-1240",
+      "ref": "refs/demo-versions/2026-10-21-1240",
+      "when": "2026-10-21 12:40",
+      "title": "First Vercel deploy",
+      "note": "v0.1.0 with the Mode button and report; a frame without a pose gets the last raw poses carried on, not the lagging hold pose.",
+      "deployedIndex": "index-xJqzrbG4.js"
+    }
+  ]
+}
