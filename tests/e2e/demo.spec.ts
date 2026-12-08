@@ -449,6 +449,12 @@ test('Mode switches the background without a reload; Copy report copies the timi
   for (const m of wobble![1]!.matchAll(/([\d.]+) \/ [\d.]+ px \(/g)) {
     expect(Number(m[1]), report).toBeLessThan(1);
   }
+  // the fake camera has no rolling shutter: a readout fitted to its moving frames comes out near 0
+  const shutter = /shutter {2}(.*)/.exec(report);
+  expect(shutter, report).not.toBeNull();
+  console.log(`e2e ${shutter![0]}`);
+  const readout = /^readout −?([\d.]+) ms/.exec(shutter![1]!);
+  if (readout) expect(Number(readout[1]), report).toBeLessThan(3);
   expect(report).toMatch(/exposure \S/);
   // the report reprojects the used corners itself: small errors check its projection
   const rings =

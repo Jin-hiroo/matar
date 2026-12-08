@@ -6,6 +6,19 @@ All notable changes to matar. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Demo report: a `shutter` line fits a rolling shutter to the moving frames, apart
+  from the tracker's own correction (the `readout` line), as a cross-check: refitting
+  each pose to the corners as detected, the readout time and direction (and the focal
+  length with it, unless the views are too straight-on to pin it down) that best fit
+  the poses once each tag corner is moved back by its own motion over its readout
+  delay (neighbouring frames unevenly spaced allowed for; none across a size change),
+  the reprojection error of fast and still frames without and with it, and how far
+  it moves the cube's top and base. On a synthetic 20 ms readout it finds 19.8 ms
+  (21.3 ms on a 3 Hz shake, where the frame-to-frame motion undercounts the peak
+  speed).
+
 ## [0.3.0] - 2026-12-08
 
 ### Changed
