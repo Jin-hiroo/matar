@@ -1,6 +1,6 @@
 {
   "name": "@jinsa/matar",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Browser AR for printed paper mats: square-tag tracking from the phone camera, no WebXR, no app.",
   "license": "Apache-2.0",
   "author": "Jin-hiroo",
