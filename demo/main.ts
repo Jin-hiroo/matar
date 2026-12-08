@@ -138,6 +138,8 @@ const clipFlag = params.has('clip');
 const CLIP_MS = 10_000;
 /** the camera's exposure is read for the recording this often, ms */
 const EXPOSURE_READ_MS = 1000;
+/** grab-time screen angles kept for poses still to come (a few frames are in flight at most) */
+const GRAB_ANGLES_KEPT = 32;
 /** what became of it (the newest pose event's `stats.camera.exposure`), for the report */
 let exposureStats: CameraExposure | null = null;
 
@@ -410,6 +412,16 @@ async function start(): Promise<void> {
   let trackId: string | null = null;
   let focalKey = '';
   let exposureReadAt = -Infinity;
+  // the screen angle each frame was grabbed at, as the tracker solved it (a pose arrives a frame or
+  // two later, maybe after a turn: a 180° turn keeps the size and reverses the readout in the image)
+  const grabAngles = new Map<number, number>();
+  tracker.addEventListener('grab', (e) => {
+    grabAngles.set(e.frameId, window.screen.orientation?.angle ?? 0);
+    for (const id of grabAngles.keys()) {
+      if (grabAngles.size <= GRAB_ANGLES_KEPT) break;
+      grabAngles.delete(id); // the oldest: frames dropped without a pose
+    }
+  });
   tracker.addEventListener('pose', (e) => {
     last = e;
     historyT0 ??= performance.now();
@@ -444,8 +456,10 @@ async function start(): Promise<void> {
         `f ${fc.fx.toFixed(1)} px (${fc.source}${fc.stdDevPct === null ? '' : ` ±${fc.stdDevPct.toFixed(2)} %`})`,
       );
     }
-    report.addPose(e, performance.now());
-    recorder.addPose(e, performance.now(), window.screen.orientation?.angle ?? 0);
+    const angleDeg = grabAngles.get(e.frameId) ?? window.screen.orientation?.angle ?? 0;
+    grabAngles.delete(e.frameId);
+    report.addPose(e, performance.now(), angleDeg);
+    recorder.addPose(e, performance.now(), angleDeg);
     const m = e.pose?.boardFromCamera;
     if (
       firstUsableMs === null &&
