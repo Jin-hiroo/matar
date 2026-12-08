@@ -16,8 +16,9 @@
  * - Lifecycle (§6.4): hidden page or muted track → `paused`; visible and
  *   unmuted → `running`, re-acquiring the camera if the track ended meanwhile.
  * - `camera.maxExposureMs` (§6.1): `EXPOSURE_SETTLE_MS` after each camera
- *   opens (start or reacquire), `shortenExposure` (src/camera/exposure.ts);
- *   its outcome is `stats.camera.exposure`.
+ *   opens (start or reacquire), an `ExposureKeeper` (src/camera/exposure.ts)
+ *   shortens the exposure and from then on holds the brightness with every
+ *   result's mean gray value; its state is `stats.camera.exposure`.
  * - Worker failure (constructor throws, `error` before `ready`, or no `ready`
  *   in time) → `worker-failed` error event and the inline path; the state
  *   doesn't change.
@@ -30,7 +31,7 @@ import {
   checkCameraEnvironment,
   MatarError,
   openCamera,
-  shortenExposure,
+  ExposureKeeper,
   reopenCamera,
   stopStream,
   toCameraError,
@@ -151,11 +152,12 @@ export const EXPOSURE_SETTLE_MS = 1000;
 /** …then read the settings back this long after setting the exposure, ms */
 export const EXPOSURE_CONFIRM_MS = 500;
 
-const EXPOSURE_OFF: CameraExposure = Object.freeze({ state: 'off', timeMs: null, iso: null });
-const EXPOSURE_PENDING: CameraExposure = Object.freeze({
-  state: 'pending',
+const EXPOSURE_OFF: CameraExposure = Object.freeze({
+  state: 'off',
   timeMs: null,
   iso: null,
+  attempts: 0,
+  asking: false,
 });
 
 const EMPTY_FRAME: FrameInfo = {
@@ -173,7 +175,8 @@ class TrackerImpl extends EventTarget implements Tracker {
   private _intrinsics: CameraIntrinsics | null = null;
   private board: Board;
   private camera: OpenedCamera | null = null;
-  private exposure: CameraExposure = EXPOSURE_OFF;
+  /** `camera.maxExposureMs` on the open camera; null: not asked for, or no camera */
+  private keeper: ExposureKeeper | null = null;
   private port: WorkerPort | null = null;
   private ownsPort = false;
   private source: FrameSource;
@@ -335,7 +338,7 @@ class TrackerImpl extends EventTarget implements Tracker {
     for (const c of this.trackCleanups.splice(0)) c();
     if (this.camera) stopStream(this.camera.stream);
     this.camera = null;
-    this.exposure = EXPOSURE_OFF;
+    this.keeper = null;
     this.video.srcObject = null;
   }
 
@@ -348,16 +351,18 @@ class TrackerImpl extends EventTarget implements Tracker {
     const current = () =>
       this.live(gen) && this.camera === camera && camera.track.readyState === 'live';
     if (!current()) return;
-    this.exposure = EXPOSURE_PENDING;
+    const wait = () => this.env.sleep(EXPOSURE_CONFIRM_MS);
+    // from here on it sees every result (onResult): the picture under the
+    // automatic exposure is what it holds the brightness to afterwards
+    const keeper = new ExposureKeeper(camera.track, maxMs, wait, current);
+    this.keeper = keeper;
     try {
       await this.env.sleep(EXPOSURE_SETTLE_MS);
       if (!current()) return;
-      const wait = () => this.env.sleep(EXPOSURE_CONFIRM_MS);
-      const result = await shortenExposure(camera.track, maxMs, wait, current);
-      if (result && current()) this.exposure = Object.freeze(result);
+      await keeper.start();
     } catch {
       // only the settle wait can throw here; nothing was applied
-      if (current()) this.exposure = EXPOSURE_OFF;
+      if (this.keeper === keeper) this.keeper = null;
     }
   }
 
@@ -493,6 +498,7 @@ class TrackerImpl extends EventTarget implements Tracker {
     const o: WorkerOptions = {
       fovPriorDeg: this.opts.fovPriorDeg ?? 68,
       autoFocal: this.opts.autoFocal ?? true,
+      rollingShutter: this.opts.rollingShutter ?? true,
       debug: this.opts.debug ?? false,
     };
     const d = this.opts.detector;
@@ -553,6 +559,7 @@ class TrackerImpl extends EventTarget implements Tracker {
       ? this.filter.update(msg.pose?.boardFromCamera ?? null, t)
       : (msg.pose?.boardFromCamera ?? null);
     const cam = this.camera;
+    this.keeper?.frame(msg.brightness ?? null, t);
     const stats: TrackerStats = {
       fps: this.fps,
       workerMs: msg.timingsMs.total,
@@ -561,9 +568,15 @@ class TrackerImpl extends EventTarget implements Tracker {
         label: cam?.label ?? '',
         lens: cam?.lens ?? 'unknown',
         devices: cam?.devices.map((d) => d.label) ?? [],
-        exposure: this.exposure,
+        exposure: this.keeper?.exposure ?? EXPOSURE_OFF,
+        brightness: msg.brightness ?? null,
       },
       focal: { fx: msg.intrinsics.fx, source: this.focal.source, stdDevPct: this.focal.stdDevPct },
+      shutter: {
+        readoutMs: msg.readoutMs ?? [0, 0],
+        dtMs: msg.motionDtMs ?? null,
+        speedPxS: msg.speedPxS ?? null,
+      },
       worker: this.port?.kind ?? 'inline',
       frame: msg.frame ?? EMPTY_FRAME,
     };

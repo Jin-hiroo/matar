@@ -169,6 +169,21 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       20–60°, σ = 0.3 px: f within 0.3 %; 3 views: within 1 %; fronto-parallel
       only views → no estimate; accept/limit/jump rules unit-tested; prior from
       `fovPriorDeg` correct for portrait and landscape.
+- [x] **P7 Rolling shutter**: §5.7 `createShutterEstimator` (`ShutterEstimator`
+      in `src/types.ts`), wired into `FrameProcessor` before the pose, and the
+      focal gate of §5.5 step 2. _Accept_ (demo board, 720 × 1280, hand-held
+      at 520 mm, σ = 0.2 px, 3 % of tags missed): readouts of 20 / −30 ms along
+      x and 25 / −12 ms along y within 15 % after 12 s of quick movement, the
+      other axis within 3 ms; within 5 ms with f 14 % short or 16 % long;
+      |T| < 1.5 ms with a global shutter and the cube's top no more than
+      0.15 px worse; the cube's top against the frame ≥ 2× (slight) and
+      ≥ 2.5× (quick) closer than uncorrected; through `FrameProcessor`, the
+      focal length in use within 4 % of the truth and 2 % of itself once
+      measured, from the prior, from 2 % long and from 16 % long; frames
+      200 ms apart held still leave the prior, and a turn at 90°/s (no mean
+      shift, 358 px/s at the corners) offers the focal length nothing.
+      Measured: readouts within 1 ms; cube top 1.4 → 0.4 px and 5.1 → 0.9 px;
+      focal 949 → 1134 px then within 1 %.
 
 ## WS-C Camera, worker, tracker, demo
 
@@ -204,6 +219,48 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       camera and emits pose events; no requests outside the page origin; no
       request bodies.
 
+- [x] **C6 Session recorder** (`demo/recording.ts`, `demo/record.ts`; §9.3):
+      **Save recording** (the last 60 s as JSON: corners, poses, shutter stats,
+      drawn camera, motion sensor; no image) and `?clip` (**Clip**: 10 s of
+      the camera as a video file). _Accept_ (e2e): the saved file replays in
+      Node to the recorded poses within 0.05 mm / 1e-4 rad; the clip is a
+      file of ≥ 20 kB listed in the recording; no requests off the page's
+      origin, no request bodies; no Clip button without `?clip`.
+- [x] **C10 Spike gate only for poses from few tags** (`src/three/trust.ts`,
+      `src/three/matar-three.ts`, §7.2 "Spikes"): a raw pose fitted to 4 tags
+      or more that don't lie along one line is drawn as it is. _Accept_: a
+      turn back at 30 mm a frame is drawn frame by frame from 4 tags, and as
+      two spikes from 3 or from 6 in a row; after a trusted pose 28 mm off, a
+      right pose from 1 tag is taken and the 28 mm leave the velocity; a pose
+      from 1 tag near neither of the last two poses is still a spike; in every recording in
+      `tests/recordings/` no trusted pose is drawn with a carried-on one.
+- [x] **C9 Exposure that follows the light** (`ExposureKeeper`,
+      `src/camera/exposure.ts`, `meanGray` in `src/worker/process.ts`; §6.1):
+      under `camera.maxExposureMs` the picture stays as bright as the
+      automatic exposure made it. _Accept_ (a simulated camera): the mean gray
+      value is back within 6.5 % of the automatic picture's after the light
+      changes four times between × 0.5 and × 1.4, in ≤ 12 requests, and after a first step
+      scaled from an ISO report that wasn't the gain in use; nothing is asked
+      for a change within 6 %; too dark for the maximum at the highest ISO
+      gives a longer time (`long`, ≤ 33 ms) and `short` again when the light
+      is back; a camera that stops taking the time ends on automatic after 4
+      attempts; the tracker feeds it every result's `brightness`.
+- [x] **C8 Exposure asked again** (`src/camera/exposure.ts`, §6.1): up to 4
+      attempts when the camera reports another time than the one asked for;
+      `stats.camera.exposure.attempts`; the demo's HUD line. _Accept_: a track
+      that takes the time on the third request ends `short` with
+      `attempts: 3`; one that never does ends `refused` after 4 and is back
+      on `continuous`.
+- [x] **C7 Replay** (`tests/replay/`, `scripts/replay.ts`,
+      `scripts/clip-to-recording.ts`; §9.3). _Accept_: a simulated 10 s
+      session saved through JSON replays to the same poses (0.05 mm,
+      1e-4 rad), focal length (0.02 px), readout (0.02 ms) and drawn kind on
+      every frame; without the rolling-shutter correction the replayed cube
+      top is ≥ 1.67× further off; in a simulated pan the motion sensor matches
+      the poses' turn rate (r > 0.95, gain within 10 %), losses with ≥ 8 tags
+      in view are told from the sheet leaving (< 2 in view), and the cube's
+      stray on carried-on frames is within 25 % + 3 px of the truth.
+
 ## WS-3 three.js adapter (`src/three/`)
 
 - [x] **T3-1 Camera sync**: `MatarThree.update()`: pose → `camera.matrix` →
@@ -219,6 +276,23 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       pose N.
 - [x] **T3-3 Taps**: `pointerToNdc`, `raycaster`. _Accept_: tapping the
       projection of a board point gives a ray through it (1e-6 mm).
+- [x] **T3-5 `carriedMs`** (§7.2, Carried poses): `update()` reports how long
+      the drawn camera has gone without a pose of the frame's own; the demo
+      hides the cube after 80 ms (`?carry=`). _Accept_: 0 on frames with
+      their own pose, the capture time since the last one on frames without
+      (also on a pose taken for a spike and on the filter's hold), `Infinity`
+      with nothing to count from; in the simulated phone pan the cube's top
+      is under 60 px off (90th percentile) on the frames still shown.
+- [x] **T3-4 Motion on the capture clock** (§7.2, Timing): velocities, spike
+      gate and extrapolation limits over `stats.shutter.dtMs`. _Accept_:
+      frames captured 33.3 ms apart and stamped 16.7 / 50 ms apart, moving
+      12 mm each, are all drawn at their own pose (on timestamps one is
+      replaced by a prediction 24 mm past it); a frame without a pose is
+      carried one capture interval on; `live` reaches ahead by the
+      timestamps with the capture-interval velocity. Simulated pan
+      (`tests/synthetic/pan.test.ts`, 84 °/s, display times on 60 Hz
+      refreshes): every frame has a pose and is drawn with it, cube top
+      within 3 px.
 
 ## Batch 3: integration (lead)
 
@@ -245,16 +319,65 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       imports matar during prerendering (SSR safe).
 - [x] **I4 Release v0.1.0**: README usage, CHANGELOG, `pnpm pack` tarball for
       integrators; tag `v0.1.0`.
+- [ ] **I5 Release v0.2.0 on npm**: package metadata, README install from npm,
+      CHANGELOG; `pnpm publish` from `main` and tag `v0.2.0`.
 
 ## Device (maintainer)
 
 - [ ] **DV1** DEVICE-TESTS smoke test on one iPhone (Safari) and one Android
       phone (Chrome); rows recorded. Results feed back into RESEARCH.md
       (camera labels, fps, EIS crop, timings) and the filter defaults.
+- [ ] **DV2** Rolling shutter (§5.7) on both phones: the `readout` line after
+      moving the phone for 10 s, and the cube with and without `?rs=0`
+      (DEVICE-TESTS.md, Platform checks).
+- [ ] **DV3** A pan on both phones (DEVICE-TESTS.md, Platform checks, "Pan"):
+      a recording saved right after panning, put in `tests/recordings/`, and
+      what `pnpm replay` says its losses were (blur or the sheet leaving),
+      whether the motion sensor gave samples and matched the poses, and how
+      many correct poses were taken for spikes. Android: done 2026-11-13
+      (blur at a 10 ms exposure; no rotation rate from the motion sensor).
+      iPhone: open.
+- [x] **DV4** The same pan on the Android phone with `?exposure=4` (C8, C9):
+      a recording. Done 2026-11-13 (DEVICE-TESTS.md): 4 ms at the first
+      attempt, brightness and grain acceptable to the maintainer, the ISO
+      followed the shading, a pose on 1450 of 1450 frames (79 % on the
+      automatic exposure).
+- [ ] **DV5** Quick pans on the Android phone with `?exposure=4` and the
+      trusted poses (C10): does the cube still jump for a frame in the
+      turns (22 poses in 48 s were drawn 110–280 px off before the rule); a
+      recording, and how many poses `pnpm replay` says were taken for spikes.
+      With `?clip`: a clip of the pan, for the detector under real blur.
+- [x] **DV6** Start on the Android phone with `?exposure=4` and the demo's
+      default `?bright=1.5`, the phone still over the sheet: how long the
+      picture stays too bright after the first step (3.2 s before the keeper
+      measured the camera's response and settled on 0.25 s windows;
+      DEVICE-TESTS.md 2026-12-08),
+      and a recording.
+      Done 2026-12-08: 0.75 s, one correction (DEVICE-TESTS.md).
+- [x] **DV7** Start on the Android phone with `?exposure=4` (the demo's
+      flash guard on by default): is the first short exposure's flash off
+      the screen (`?flash=0` shows it, to compare); a recording.
+      Done 2026-12-08: "slight flickering", the guard let go between two
+      corrections (DEVICE-TESTS.md).
+- [x] **DV8** The same with the guard held until the keeper is done: any
+      flicker left after Start; a recording.
+      Done 2026-12-08: "still has little flickering", right after Start, a
+      colour shift (the first step's clipping; DEVICE-TESTS.md).
+- [x] **DV9** The same with the first step aiming low (`FIRST_STEP_GAIN`):
+      any flicker or colour change after Start, and the ISO it settles at;
+      a recording.
+      Done 2026-12-08: "looks good" (no recording; DEVICE-TESTS.md).
 
 ## Later (not v0.1)
 
 ROI tracking · WASM SIMD stages · a degrees-of-freedom-aware ambiguity
 threshold for single small tags (§5.2) · worker-side `MediaStreamTrackProcessor` ·
 principal point and k1 in the focal bundle · per-tile offset estimation for
-tiled boards · gravity to break the planar ambiguity · more families.
+tiled boards · gravity to break the planar ambiguity · more families ·
+frame intervals snapped to the camera's frame period where only display times
+exist (§5.7 step 5) · a rolling-shutter-aware overlay for content far from the
+middle of the mat (§5.7) · a pose from tags blurred past decoding (their
+outlines, matched to the board by where the last pose puts them), for the
+middle of a quick pan at a 10 ms exposure (DEVICE-TESTS.md 2026-11-13) · poses
+carried through frames without tags by the phone's gyroscope, where it has
+one.

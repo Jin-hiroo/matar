@@ -4,7 +4,7 @@
 and three.js content stays put on the paper, in iPhone Safari and Android Chrome alike.
 No WebXR, no app, no server.
 
-[![Version 0.1.0](https://img.shields.io/badge/version-0.1.0-blue)](CHANGELOG.md)
+[![npm](https://img.shields.io/npm/v/@jinsa/matar)](https://www.npmjs.com/package/@jinsa/matar)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![Runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)](package.json)
 [![Size: 35 KB min+gzip including the worker](https://img.shields.io/badge/size-35%20KB%20gzip-brightgreen)](.size-limit.json)
@@ -51,20 +51,20 @@ you control what's printed: a mat, a poster, a game board, a museum label.
 
 Requirements: an ESM bundler that understands `new Worker(new URL(…, import.meta.url))`.
 Checked with Next.js 16 (Turbopack and webpack), Vite 8. `three ≥ 0.173` if you use
-`matar/three`.
-
-matar isn't on npm yet. Build the tarball and install it in your app:
+`@jinsa/matar/three`.
 
 ```bash
-git clone <this repo> matar && cd matar && pnpm install && pnpm build && pnpm pack
-cd ../your-app && pnpm add ../matar/matar-0.1.0.tgz three
+pnpm add @jinsa/matar three   # or: npm install @jinsa/matar three
 ```
+
+`three` is needed only for `@jinsa/matar/three`. The npm package is scoped because npm
+doesn't accept the bare name `matar` (too close to `tar`).
 
 ## Usage
 
 ```ts
-import { boardSvg, createBoard, createTracker, layoutBorderTags, pickTagIds } from 'matar';
-import { MatarThree } from 'matar/three';
+import { boardSvg, createBoard, createTracker, layoutBorderTags, pickTagIds } from '@jinsa/matar';
+import { MatarThree } from '@jinsa/matar/three';
 import * as THREE from 'three';
 
 // 1. A board: 16 tags of 32 mm around an A4 page, origin at the page centre.
@@ -122,7 +122,13 @@ The demo prints its board (**Print board**), tracks it with a cube on the origin
 a debug HUD (camera, fps, timings, reprojection error, jitter, focal length).
 After Start, **Mode** switches between the analysed frame behind the content (`frame`)
 and the newest camera frame with an extrapolated pose (`live`), and **Copy report**
-copies the last 5 s of timings for a device-test note. `?inline` runs without a worker,
+copies the last 5 s of timings for a device-test note. **Save recording** saves the last
+60 s frame by frame as a JSON file on the device (tag corners, poses, the phone's turn
+rate; no image, nothing uploaded); `pnpm replay <file>` prints what happened in it and
+runs the pose pipeline on it again. `?clip` adds a **Clip** button that saves 10 s of the
+camera picture as a video file, which `pnpm clip <file>` (needs `ffmpeg`) runs through
+the detector. `?carry=80` sets how long the cube stays visible after the last frame with a
+pose of its own (ms). `?inline` runs without a worker,
 `?debug` adds a thumbnail of the analysed frame, `?bg=video` uploads the `<video>`
 instead of the `VideoFrame`.
 

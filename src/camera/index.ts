@@ -23,7 +23,13 @@ export {
   toCameraError,
 } from './errors.js';
 export { isRearCamera, listCameras, toCameraList, type CameraInfo } from './list.js';
-export { readExposure, shortenExposure, type ExposureTrack } from './exposure.js';
+export {
+  EXPOSURE_ATTEMPTS,
+  ExposureKeeper,
+  readExposure,
+  shortenExposure,
+  type ExposureTrack,
+} from './exposure.js';
 export {
   openCamera,
   reopenCamera,
