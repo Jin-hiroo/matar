@@ -39,9 +39,9 @@ export class MotionRing {
     const i = this.next * STRIDE;
     const a = this.data;
     a[i] = this.lastMs = timeMs;
-    a[i + 1] = r?.beta ?? NaN;
-    a[i + 2] = r?.gamma ?? NaN;
-    a[i + 3] = r?.alpha ?? NaN;
+    a[i + 1] = r?.alpha ?? NaN;
+    a[i + 2] = r?.beta ?? NaN;
+    a[i + 3] = r?.gamma ?? NaN;
     a[i + 4] = g?.x ?? NaN;
     a[i + 5] = g?.y ?? NaN;
     a[i + 6] = g?.z ?? NaN;

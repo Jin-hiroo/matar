@@ -593,7 +593,7 @@ an orientation change or a non-forward clock breaks the chain.
    40 ms, magnitude 8.8–10.8 m/s² and |z| > 1 m/s². Assuming a level sheet
    and a downward view, orient up towards GL +Z and normalize it for §5.2.
    A rotation rate is unnecessary. Linear acceleration can bias this cue.
-3. For `gyro`, integrate beta, gamma, alpha (x, y, z in °/s) over each
+3. For `gyro`, integrate alpha, beta, gamma (x, y, z in °/s) over each
    capture interval. Split at sample midpoints and right-multiply each
    local Rodrigues rotation into the last GL camera rotation. Keep the
    camera centre fixed in mm. Require two samples and coverage within

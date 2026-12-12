@@ -65,6 +65,40 @@ function sequence(motion?: MotionOptions, intervalMs = 32) {
 }
 
 describe('DeviceMotion cues', () => {
+  // Positive local turns move Y towards Z (X), Z towards X (Y), X towards Y (Z).
+  // Columns are the camera axes in board coordinates. Check signs independently
+  // of both the screen-angle conversion and the synthetic pan generator.
+  it.each([
+    [0, 'alpha', 1, 2, 1],
+    [0, 'beta', 2, 0, 1],
+    [0, 'gamma', 0, 1, 1],
+    [90, 'alpha', 2, 0, 1],
+    [90, 'beta', 1, 2, -1],
+    [90, 'gamma', 0, 1, 1],
+    [270, 'alpha', 2, 0, -1],
+    [270, 'beta', 1, 2, 1],
+    [270, 'gamma', 0, 1, 1],
+  ] as const)(
+    'at %i degrees maps positive %s to the expected camera turn',
+    (angle, axis, from, to, sign) => {
+      const s = sequence({ gyro: true });
+      const rate = sample(
+        axis === 'alpha' ? 125 : 0,
+        axis === 'beta' ? 125 : 0,
+        axis === 'gamma' ? 125 : 0,
+      );
+      s.frame(start, rate, angle);
+      const out = s.frame(undefined, rate, angle).gyroPose!;
+      const turn = (sign * 4 * Math.PI) / 180;
+      for (let i = 0; i < 3; i++) {
+        expect(out[4 * from + i]).toBeCloseTo(
+          Math.cos(turn) * start[4 * from + i]! + Math.sin(turn) * start[4 * to + i]!,
+          8,
+        );
+      }
+    },
+  );
+
   it('follows an accelerating pan using the shutter intervals and a display lag estimate', () => {
     const path = panPath(520, 40, 17, 0.7);
     const options = { gyro: true, captureLagMs: 70 };
@@ -76,7 +110,7 @@ describe('DeviceMotion cues', () => {
       const shown = t + 70 - (i % 2 ? 16 : 0);
       for (; next <= shown; next += 10) {
         const [x, y, z] = trueTurnRate(path, next);
-        ring.push(sample(z, x, y), next);
+        ring.push(sample(x, y, z), next);
       }
       const samples = ring.read();
       motion.begin(samples, 0, shown, i ? 32 : null);
@@ -115,7 +149,7 @@ describe('DeviceMotion cues', () => {
 
   it('carries a turn over missed tags on the capture clock and expires without refreshing the anchor', () => {
     const s = sequence({ gyro: true, maxCarryMs: 100 });
-    const rate = sample(125);
+    const rate = sample(0, 0, 125);
     s.frame(start, rate);
     for (let i = 1; i <= 3; i++) {
       const f = s.frame(undefined, rate);
@@ -138,7 +172,7 @@ describe('DeviceMotion cues', () => {
       [1000, 250],
     ] as const) {
       const s = sequence({ gyro: true, maxCarryMs: requested }, 50);
-      const rate = sample(125);
+      const rate = sample(0, 0, 125);
       s.frame(start, rate);
       for (let age = 50; age <= limit; age += 50) {
         expect(s.frame(undefined, rate).carriedMs).toBe(age);
@@ -161,7 +195,7 @@ describe('DeviceMotion cues', () => {
 
   it('blends a 4° drift back to the visual pose over 80 ms without modifying raw measurements', () => {
     const s = sequence({ gyro: true });
-    const rate = sample(125);
+    const rate = sample(0, 0, 125);
     s.frame(start, rate);
     const gap = s.frame(undefined, rate);
     for (const [i, residual] of [2.4, 0.8, 0].entries()) {
@@ -184,7 +218,7 @@ describe('DeviceMotion cues', () => {
       expect(s.frame(undefined, event).gyroPose).toBeUndefined();
     }
     const s = sequence({ gyro: true });
-    const rate = sample(125);
+    const rate = sample(0, 0, 125);
     s.frame(start, rate);
     expect(s.frame(undefined, rate).gyroPose).toBeTruthy();
     s.frame();
@@ -205,7 +239,7 @@ describe('DeviceMotion cues', () => {
     const ring = new MotionRing(options);
     const motion = new PoseMotion(options);
     for (let t = 0; t <= 200; t += 5) {
-      ring.push(t <= 120 ? sample(0, 100, 0, 5.886, 0, 7.848) : sample(0, -100, 0, 0, 0, 15), t);
+      ring.push(t <= 120 ? sample(100, 0, 0, 5.886, 0, 7.848) : sample(-100, 0, 0, 0, 0, 15), t);
     }
     const samples = ring.read(80);
     expect(motion.begin(samples, 90, 160, null)?.upCamera?.[1]).toBeCloseTo(0.6, 8);

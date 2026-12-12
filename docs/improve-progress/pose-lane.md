@@ -25,3 +25,9 @@
   main. It does not estimate a pose. The budget and renderer are unchanged.
 - No physical phone was used. The Android recording contains no rotation
   rates. Live gyro alignment and demo smoothness still need a device check.
+
+## Review fixes
+
+- Corrected the live and replay rotation rates and synthetic fixtures to
+  [W3C DeviceMotion order](https://www.w3.org/TR/orientation-event/#devicemotionrotationrate).
+  All nine signed axis tests at 0?, 90? and 270? failed before the fix.
