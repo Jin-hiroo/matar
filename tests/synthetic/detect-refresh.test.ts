@@ -113,6 +113,23 @@ it.each([false, true])(
   },
 );
 
+it('aborts a dense ROI at the strip budget and returns the complete same-frame scan', () => {
+  const layout = squareGrid(6, 6);
+  const intrinsics = { ...k, width: 400, height: 400, cx: 199.5, cy: 199.5 };
+  const image = renderBoard({
+    board: layout,
+    intrinsics,
+    boardFromCamera: lookAtPose([0, 400, 0], [0, 0, 0]),
+    blurSigmaPx: 0.8,
+  });
+  const p = worker(layout, intrinsics);
+  expect(p.process(image).result.detections).toHaveLength(36);
+  using find = vi.spyOn(Outline.prototype, 'find');
+  expect(p.process(image).result.detections).toHaveLength(36);
+  expect(find.mock.calls.length).toBeLessThanOrEqual(33);
+  expect(p.scans).toHaveLength(2);
+});
+
 it('backs off on repeated failed searches and resumes after occlusion', () => {
   const image = renderBoard({
     board,
@@ -127,7 +144,7 @@ it('backs off on repeated failed searches and resumes after occlusion', () => {
   for (let i = 0; i < 64; i++) expect(p.process(occluded).result.detections).toHaveLength(6);
   expect(p.scans).toHaveLength(64);
   expect(find.mock.calls.length).toBeGreaterThan(0);
-  expect(find.mock.calls.length).toBeLessThan(9 * 12);
+  expect(find.mock.calls.length).toBeLessThan(3 * 12);
   for (let i = 0; i < 48; i++) expect(p.process(image).result.detections).toHaveLength(9);
   expect(p.scans.length).toBeLessThan(64 + 38);
 });

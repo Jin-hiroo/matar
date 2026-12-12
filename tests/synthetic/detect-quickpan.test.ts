@@ -26,6 +26,9 @@ it(
   'recovers three 10 ms exposures without granting C10 trust, rejects inconsistent matches (seed 7)',
   { timeout: 240_000 },
   () => {
+    // Geometry is deterministic even on a loaded test runner. Exercise
+    // the actual deadline separately below with a slow full scan.
+    using timer = vi.spyOn(performance, 'now').mockReturnValue(0);
     const full = new FrameProcessor(defaultStages, BOARD, k, options);
     const guided = new FrameProcessor(defaultStages, BOARD, k, {
       ...options,
@@ -86,6 +89,18 @@ it(
         }
       }
     }
+
+    const slow = new FrameProcessor(defaultStages, BOARD, k, {
+      ...options,
+      roi: true,
+      quickPan: true,
+    });
+    slow.process(images[0]!, 0, 0, frame, 0);
+    slow.process(images[1]!, 1, FRAME_MS, frame, 0);
+    timer.mockReturnValueOnce(0).mockReturnValue(13);
+    const late = slow.process(images[2]!, 2, 2 * FRAME_MS, frame, 0).result;
+    expect(late.detections).toHaveLength(0);
+    expect(late.pose).toBeNull();
 
     // Reuse the frames to inject an incorrect timing prediction, a false
     // match with low residual and a high residual at the correct camera.
@@ -162,6 +177,7 @@ it(
   'carries from the last decode across an outline and a blank, then reacquires before ROI',
   { timeout: 120_000 },
   () => {
+    using timer = vi.spyOn(performance, 'now').mockReturnValue(0);
     const motion = { gyro: true, gravity: true };
     const ring = new MotionRing(motion);
     const p = new FrameProcessor(defaultStages, BOARD, k, {
@@ -196,6 +212,7 @@ it(
     expect(blurred.gyroPose).toBeUndefined();
 
     const gap = step({ ...sharp, data: new Uint8Array(sharp.data.length).fill(200) });
+    expect(timer).toHaveBeenCalled();
     expect(gap.pose).toBeNull();
     expect(gap.carriedMs).toBeCloseTo(2 * FRAME_MS);
     expect(poseError(gap.gyroPose!, pan(1.5 * FRAME_MS)).rotDeg).toBeLessThan(0.1);

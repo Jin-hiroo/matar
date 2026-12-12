@@ -12,7 +12,11 @@ const REACH = 10;
 const PAN_REACH = 22;
 const WIDTH = PAN_REACH + REACH + 1;
 
+/** One shared allowance for ROI and outlines, enough for 32 sharp quads. */
+export const STRIP_SAMPLES = 32 * 4 * SAMPLES * (2 * REACH + 1);
+
 export class Outline {
+  remaining = 0;
   private readonly lines = new Float64Array(16);
   private readonly samples = Array.from({ length: 4 }, () => ({
     profiles: new Float32Array(WIDTH * SAMPLES),
@@ -32,6 +36,9 @@ export class Outline {
     blurred = false,
   ): boolean | null {
     if (!this.fits(image, predicted, blurred)) return null;
+    // Reserve all four strips before reading a pixel, including failed fits.
+    this.remaining -= 4 * SAMPLES * (blurred ? WIDTH : 2 * REACH + 1);
+    if (this.remaining < 0) return false;
     this.paper = 0;
     for (let i = 0; i < 4; i++) {
       if (!this.side(image, predicted, i, blurred)) return false;
