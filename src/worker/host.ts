@@ -104,6 +104,8 @@ function postResult(
   const transfer: Transferable[] = [];
   if (result.returned) transfer.push(result.returned);
   if (result.thumbnail) transfer.push(result.thumbnail.data);
+  // PoseMotion returns an independent snapshot. Give it to the consumer.
+  if (result.gyroPose) transfer.push(result.gyroPose.buffer);
   // the result first: it carries the intrinsics this frame was solved with and
   // their source, from before the frame updated the estimate; posted after the
   // update, it would put the tracker's focal source back to 'prior'

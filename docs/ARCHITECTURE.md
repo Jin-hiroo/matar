@@ -580,10 +580,13 @@ on iOS Safari (if not, step 5 falls back to display times there).
 
 Both `motion.gyro` and `motion.gravity` default off. The integrator handles
 permission in a user gesture (RESEARCH.md §1.6). Only while running with
-either enabled, the tracker listens to `devicemotion`. Its fixed ring stores
-32 event timestamps in ms and device-axis readings. One reusable snapshot
-per frame goes with the frame message. No sensor messages between frames.
-The worker does all integration. A pause, a new board, a camera restart,
+either enabled, the tracker listens to `devicemotion`. Each frame sends only
+new readings, at most 32, in a reusable buffer sized to the batch. A row
+holds seven doubles (56 bytes). Once readings start, a frame with no new
+events still sends its timing and filter feedback. No sensor messages
+between frames. The worker keeps the latest 32 readings for delayed
+captures, integrates them and transfers each independent carry or blend
+matrix to the tracker. A pause, a new board, a camera restart,
 an orientation change or a non-forward clock breaks the chain.
 
 1. Use the frame callback's `captureTime` on the event clock when available,

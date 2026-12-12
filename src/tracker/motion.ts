@@ -4,16 +4,23 @@
  * gravity (m/s²). The worker aligns them to the displayed orientation.
  * No permission calls and no objects created in the event handler.
  */
-import type { MotionBatch } from '../pose/motion.js';
+import {
+  MOTION_ROWS as CAPACITY,
+  MOTION_STRIDE as STRIDE,
+  type MotionBatch,
+} from '../pose/motion.js';
 import type { MotionOptions } from '../types.js';
-
-const CAPACITY = 32;
-const STRIDE = 7;
 
 export class MotionRing {
   private readonly data = new Float64Array(STRIDE * CAPACITY);
+  // A subarray would clone its entire backing store. Reuse one exact-size
+  // buffer per batch length, safe because only one frame is in flight.
+  private readonly buffers = Array.from(
+    { length: CAPACITY + 1 },
+    (_, n) => new Float64Array(STRIDE * n),
+  );
   private readonly samples: MotionBatch = {
-    data: new Float64Array(this.data.length),
+    data: this.data,
     count: 0,
     next: 0,
     generation: 0,
@@ -41,7 +48,7 @@ export class MotionRing {
     const r = this.options.gyro ? e.rotationRate : null;
     const g = this.options.gravity ? e.accelerationIncludingGravity : null;
     // Some phones emit only empty events. Keep their frame messages small.
-    if (!this.count && r?.alpha == null && g?.z == null) return;
+    if (this.lastMs === -Infinity && r?.alpha == null && g?.z == null) return;
     if (!(timeMs > this.lastMs)) return;
     const i = this.next * STRIDE;
     const a = this.data;
@@ -56,14 +63,17 @@ export class MotionRing {
     if (this.count < CAPACITY) this.count++;
   }
 
-  /** One frame in flight. Freeze the ring for the asynchronous inline reader too. */
+  /** Drain only new events. An empty batch still carries the capture clock. */
   read(captureTimeMs?: number): MotionBatch | undefined {
-    if (!this.count) return undefined;
+    if (this.lastMs === -Infinity) return undefined;
     const s = this.samples;
-    s.data.set(this.data);
+    const data = this.buffers[this.count]!; // count is capped at CAPACITY
+    for (let i = 0; i < data.length; i++) data[i] = this.data[i]!; // matching prefix
+    s.data = data;
     s.generation = this.generation;
     s.count = this.count;
-    s.next = this.next;
+    s.next = this.count === CAPACITY ? this.next : 0;
+    this.next = this.count = 0;
     s.captureTimeMs = captureTimeMs;
     s.rejectedPrevious = this.rejected;
     this.rejected = false;

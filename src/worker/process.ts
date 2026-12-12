@@ -191,7 +191,7 @@ export class FrameProcessor {
           samples && this.motion?.history,
         )
       : null;
-    const gyroPose = this.motion?.finish(samples, pose?.boardFromCamera);
+    const gyroPose = this.motion?.finish(pose?.boardFromCamera);
     this.previous = pose?.boardFromCamera ?? this.previous;
     if (pose && corrects) shutter.add(pose, this.board, k);
     const t2 = now();

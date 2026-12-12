@@ -42,3 +42,7 @@
   worker now waits for the tracker gate before committing an anchor. The
   regression checks the original position, 8° rotation and 64 ms of age
   across the rejected frame, then expiry at the 70 ms limit.
+- The worker keeps sensor history across frames. A structured clone of
+  two new rows now has a 112-byte backing buffer (previously 1,792 bytes).
+  The carry matrix transfers ownership. Two successive predictions survive
+  detachment in the host test.
