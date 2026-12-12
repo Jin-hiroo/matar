@@ -293,7 +293,9 @@ samples of each strip before reading pixels. After two failed searches,
 use full detection for 2 frames, doubling up to 32 between retries until
 success or prediction reset. Also scan the whole frame
 every 16th tracking attempt and after loss, board, intrinsics, frame size,
-orientation or clock discontinuities. Decimation applies to full scans.
+orientation or clock discontinuities. Accepted automatic focal changes
+also reset prediction. Decimation applies to full scans, using the preceding
+frame's decoded tags and counting ROI frames for the periodic ?1 check.
 The worker reuses the results until the next frame. The module transport
 copies them before reuse. Inline processing keeps the full detector.
 

@@ -85,3 +85,53 @@ it('backs off on repeated failed searches and resumes after occlusion', () => {
   for (let i = 0; i < 48; i++) expect(p.process(image).result.detections).toHaveLength(9);
   expect(p.scans.length).toBeLessThan(64 + 38);
 });
+
+it('refreshes at full resolution after projected sides shrink from 42.4 to 20.2 px', () => {
+  const p = worker(board, k);
+  const full = worker(board, k, false);
+  for (let i = 0; i <= 16; i++) {
+    const sidePx = i === 16 ? 17 : 42.4 - (22.2 * i) / 15;
+    const heightMm = (40 * k.fx) / sidePx;
+    const image = renderBoard({
+      board,
+      intrinsics: k,
+      boardFromCamera: lookAtPose([0, heightMm, 0], [0, 0, 0]),
+      blurSigmaPx: 0.6,
+    });
+    expect(full.process(image).result.detections, 'full frame ' + i).toHaveLength(9);
+    expect(p.process(image).result.detections, 'ROI frame ' + i).toHaveLength(9);
+  }
+  expect(p.scans).toEqual([1, 1]);
+});
+
+it('reacquires after an automatic focal update with both options enabled', () => {
+  const p = worker(board, { ...k, fx: 390, fy: 390 }, true, true);
+  for (const eye of [
+    [0, 390, 220],
+    [220, 390, 0],
+    [-220, 390, 0],
+  ] as const) {
+    const image = renderBoard({
+      board,
+      intrinsics: k,
+      boardFromCamera: lookAtPose([...eye], [0, 0, 0]),
+      blurSigmaPx: 0.8,
+    });
+    // Drop the previous lock between viewpoints to isolate the focal reset
+    // from the retry delay after consecutive misses.
+    p.process({ ...image, data: new Uint8Array(k.width * k.height) });
+    for (let i = 0; i < 6; i++) {
+      const { intrinsics } = p.process(image);
+      if (!intrinsics) continue;
+      const scans = p.scans.length;
+      const next = p.process(image).result;
+      expect(next.intrinsics).toEqual(intrinsics.intrinsics);
+      expect(next.pose).not.toBeNull();
+      expect(p.scans).toHaveLength(scans + 1);
+      p.process(image);
+      expect(p.scans).toHaveLength(scans + 1);
+      return;
+    }
+  }
+  throw new Error('no focal estimate');
+});

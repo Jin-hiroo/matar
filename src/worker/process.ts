@@ -53,8 +53,12 @@ import type {
 } from '../types.js';
 import { readFrameIndex } from './gray.js';
 
+interface WorkerDetector extends Detector {
+  rememberForAuto?(detections: readonly TagDetection[]): void;
+}
+
 export interface Stages {
-  createDetector(opts: DetectorOptions): Detector;
+  createDetector(opts: DetectorOptions): WorkerDetector;
   estimatePose(
     detections: readonly TagDetection[],
     board: Board,
@@ -89,7 +93,7 @@ const NO_MOTION_MS = 1e6;
 
 export class FrameProcessor {
   private board: Board;
-  private detector: Detector | null = null;
+  private detector: WorkerDetector | null = null;
   private regions?: Regions;
   private readonly sizes = new Map<string, SizeState>();
   /** by frame size and screen angle */
@@ -166,7 +170,9 @@ export class FrameProcessor {
     const motionMs = this.tick(timestampMs, captureMs);
     const shutterKey = `${key}@${screenAngleDeg}`;
     if (this.regions && shutterKey !== this.shutterKey) this.regions.reset();
-    const detections = this.regions?.detect(gray, k, motionMs) ?? detector.detect(gray);
+    const decoded = this.regions?.detect(gray, k, motionMs);
+    if (decoded) detector.rememberForAuto?.(decoded);
+    const detections = decoded ?? detector.detect(gray);
     const outlines =
       !detections.length && this.regions ? this.regions.outlines(gray, k, motionMs) : null;
     const t1 = now();
@@ -190,6 +196,7 @@ export class FrameProcessor {
     if (pose && !outlines && still && this.options.autoFocal) {
       const est = state.focal.add(pose, tags, this.board);
       if (est) {
+        this.regions?.reset();
         intrinsicsMsg = {
           type: 'intrinsics',
           intrinsics: est.intrinsics,
@@ -277,7 +284,7 @@ export class FrameProcessor {
     return s;
   }
 
-  private detectorFor(width: number, height: number): Detector {
+  private detectorFor(width: number, height: number): WorkerDetector {
     if (!this.detector) {
       const o = this.options;
       const opts: DetectorOptions = {
