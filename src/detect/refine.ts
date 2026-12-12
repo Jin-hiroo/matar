@@ -73,7 +73,8 @@ export class EdgeRefiner {
     rangePx: number,
     minSidePx: number,
   ): boolean {
-    const half = Math.ceil(rangePx * STEPS_PER_PX) + STEPS_PER_PX; // profile half-length, steps
+    // Each gradient reads only half a pixel beyond the search interval.
+    const half = Math.round(rangePx * STEPS_PER_PX) + (STEPS_PER_PX >> 1);
     if (this.prof.length < 2 * half + 1) this.prof = new Float64Array(2 * half + 1);
     for (let i = 0; i < 8; i++) this.start[i] = q[i]!;
     for (let pass = 0; pass < PASSES; pass++) {
@@ -121,8 +122,8 @@ export class EdgeRefiner {
     const m = Math.max(4, Math.min(MAX_SAMPLES, Math.round(usable / SAMPLE_SPACING_PX)));
     const stepPx = 1 / STEPS_PER_PX;
     const gHalf = STEPS_PER_PX >> 1; // ±0.5 px for the gradient
-    const searchSteps = Math.round(rangePx * STEPS_PER_PX);
-    const reach = half * stepPx;
+    const searchSteps = half - gHalf;
+    const reach = rangePx + 1; // keep the one-pixel safety margin at the image boundary
     let ns = 0;
     for (let k = 0; k < m; k++) {
       const s = margin + ((k + 0.5) * usable) / m;

@@ -139,14 +139,14 @@ export function cornerErrorsPx(d: TagDetection, truth: TagTruth): number[] {
  * Worst corner distance between a quad and the truth, px, for the best of the
  * four cyclic corner shifts (candidate quads don't know the printed rotation).
  */
-export function bestCyclicMaxErrPx(q: readonly Vec2[], truth: TagTruth): number {
+export function bestCyclicMaxErrPx(q: Float64Array, truth: TagTruth): number {
   let best = Infinity;
   for (let s = 0; s < 4; s++) {
     let worst = 0;
     for (let i = 0; i < 4; i++) {
-      const p = q[(i + s) % 4]!;
+      const j = 2 * ((i + s) % 4);
       const t = truth.corners[i]!;
-      worst = Math.max(worst, Math.hypot(p[0] - t[0], p[1] - t[1]));
+      worst = Math.max(worst, Math.hypot(q[j]! - t[0], q[j + 1]! - t[1]));
     }
     best = Math.min(best, worst);
   }

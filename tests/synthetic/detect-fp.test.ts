@@ -88,7 +88,7 @@ describe('detector false positives (D4)', () => {
             `frame ${frame}: id ${d.id} (${d.hammingBits} bits, margin ${d.margin.toFixed(1)})`,
           );
         }
-        quadsRead += det.stats.read;
+        quadsRead += det.quadsRead;
 
         const truths = new Map(tagTruths(real, k, pose).map((t) => [t.id, t]));
         for (const d of all.detect(img)) {

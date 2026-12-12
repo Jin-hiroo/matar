@@ -37,16 +37,14 @@ export interface QuadFitOptions {
   decimate: number;
 }
 
-/** Quad fitting with preallocated scratch for contours of up to `maxPoints` points. */
+/** Quad fitting with preallocated scratch. */
 export class QuadFitter {
-  private readonly stack: Int32Array;
+  // Two initial arcs. Each split adds one pending arc and one vertex, so
+  // the stack never holds more arcs than the vertex limit.
+  private readonly stack = new Int32Array(2 * MAX_DP_VERTICES);
   private readonly verts = new Int32Array(MAX_DP_VERTICES);
   private readonly lines = new Float64Array(16); // per side: cx, cy, tx, ty
   private readonly corners = new Float64Array(8);
-
-  constructor(readonly maxPoints: number) {
-    this.stack = new Int32Array(2 * maxPoints + 8);
-  }
 
   /**
    * Fits a quad to the closed contour `xs`/`ys` (n points). On success writes
