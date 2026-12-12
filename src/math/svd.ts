@@ -26,8 +26,7 @@ export interface Svd3 {
 
 /**
  * SVD of a 3×3 row-major matrix. `u` and `v` are orthogonal but either may have
- * determinant −1 (callers that need rotations fix the sign, see
- * `nearestRotation`). Rank-deficient inputs get a completed orthonormal `u`.
+ * determinant −1. Rank-deficient inputs get a completed orthonormal `u`.
  */
 export function svd3(a: Mat3, out?: Svd3): Svd3 {
   const res = out ?? { u: new Float64Array(9), s: new Float64Array(3), v: new Float64Array(9) };
