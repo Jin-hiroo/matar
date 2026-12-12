@@ -66,16 +66,20 @@ export function tagPairConsensus(
 ): number {
   const lim2 = inlierPx * inlierPx;
   const count = search(tagBoard, tagNorm, nTags, fx, fy, lim2, false);
-  if (count < nTags) {
-    const i = bestI;
-    const j = bestJ;
-    if (search(tagBoard, tagNorm, nTags, fx, fy, lim2, true) > count) {
-      const n = mark(tagBoard, tagNorm, nTags, fx, fy, lim2, true, inlierOut);
-      if (2 * count < nTags || spread(tagBoard, inlierOut, nTags) >= 0.5) return n;
-    }
-    bestI = i;
-    bestJ = j;
+  if (count === nTags) {
+    // The strict search already checked every corner. No need to refit
+    // the winning homography just to recover an all-ones mask.
+    inlierOut.fill(1, 0, nTags);
+    return count;
   }
+  const i = bestI;
+  const j = bestJ;
+  if (search(tagBoard, tagNorm, nTags, fx, fy, lim2, true) > count) {
+    const n = mark(tagBoard, tagNorm, nTags, fx, fy, lim2, true, inlierOut);
+    if (2 * count < nTags || spread(tagBoard, inlierOut, nTags) >= 0.5) return n;
+  }
+  bestI = i;
+  bestJ = j;
   return mark(tagBoard, tagNorm, nTags, fx, fy, lim2, false, inlierOut);
 }
 
