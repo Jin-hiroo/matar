@@ -20,6 +20,7 @@ import {
   ippeRotations,
   ippeTranslation,
 } from '../../src/pose/index.js';
+import { estimateTrackedPose } from '../../src/pose/estimate.js';
 import { intrinsicsFromFov, lookAtPose, randomViewPose } from '../../src/synth/camera.js';
 import { mulberry32, normalSampler } from '../../src/synth/random.js';
 import type { Board, Mat4, TagDetection, Vec2, Vec3 } from '../../src/types.js';
@@ -237,7 +238,7 @@ describe('P3 planar ambiguity', () => {
     expect(correct / n, `seed ${seed}`).toBeGreaterThanOrEqual(0.9);
   });
 
-  it('the previous pose decides genuinely ambiguous views (20 mm tag at 60 cm, σ = 0.3 px)', () => {
+  it('uses residual DoF and measured up on ambiguous views (20 mm at 60 cm, σ = 0.3 px)', () => {
     const seed = 305;
     const rng = mulberry32(seed);
     const noise = normalSampler(mulberry32(seed + 1));
@@ -245,6 +246,8 @@ describe('P3 planar ambiguity', () => {
     const tag20 = singleTag(20);
     const n = 500;
     let withPrev = 0;
+    let fixed = 0;
+    let withGravity = 0;
     let without = 0;
     for (let i = 0; i < n; i++) {
       const truth = randomViewPose(rng, {
@@ -253,16 +256,23 @@ describe('P3 planar ambiguity', () => {
         rollDeg: [0, 360],
       });
       const dets = observe(tag20, K, truth, noise, 0.3);
-      const a = estimatePose(dets, tag20, K, perturbRotation(truth, 2, g))!;
+      const prev = perturbRotation(truth, 2, g);
+      const a = estimateTrackedPose(dets, tag20, K, prev, undefined, { disagreements: 0 })!;
       const b = estimatePose(dets, tag20, K)!;
+      const old = estimatePose(dets, tag20, K, prev)!;
+      // Row Y of the column-major boardFromCamera is board up in camera axes.
+      const upCamera: Vec3 = [prev[1]!, prev[5]!, prev[9]!];
+      const gravity = estimatePose(dets, tag20, K, undefined, { upCamera })!;
+      if (poseError(old.boardFromCamera, truth).rotDeg < CORRECT_DEG) fixed++;
+      if (poseError(gravity.boardFromCamera, truth).rotDeg < CORRECT_DEG) withGravity++;
       if (poseError(a.boardFromCamera, truth).rotDeg < CORRECT_DEG) withPrev++;
       if (poseError(b.boardFromCamera, truth).rotDeg < CORRECT_DEG) without++;
     }
     console.log(
-      `P3 hard views (seed ${seed}): correct with previous ${((100 * withPrev) / n).toFixed(1)} %, without ${((100 * without) / n).toFixed(1)} %`,
+      `P3 hard views (seed ${seed}, ${n} cases): correct with previous ${withPrev} (fixed ratio ${fixed}), gravity alone ${withGravity}, neither ${without}`,
     );
-    // reported, see the report: the 1.5 ratio rule is weak with a single tag's 2 residual DoF
-    expect(withPrev).toBeGreaterThan(without);
+    expect(withPrev, `seed ${seed}`).toBeGreaterThan(fixed + 0.08 * n);
+    expect(withGravity, `seed ${seed}`).toBeGreaterThan(0.97 * n);
   });
 });
 

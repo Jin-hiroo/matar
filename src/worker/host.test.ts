@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { createBoard, layoutBorderTags, pickTagIds } from '../board/index.js';
 import { intrinsicsFromFov, lookAtPose, renderBoard } from '../synth/index.js';
+import { MotionRing } from '../tracker/motion.js';
 import type { GrayImage, MainToWorker, WorkerOptions, WorkerToMain } from '../types.js';
 import type { VideoFrameLike } from './frame.js';
 import { rotateGray } from './gray.js';
@@ -93,6 +94,41 @@ async function run(msgs: MainToWorker[]): Promise<WorkerToMain[]> {
 const frameBase = { displayWidth: W, displayHeight: H, screenAngleDeg: 0 };
 
 describe('worker host with the real stages', () => {
+  it('transfers each carry snapshot without detaching the next prediction', async () => {
+    const motion = { gyro: true };
+    const ring = new MotionRing(motion);
+    const ages: number[] = [];
+    const handle = createHost((msg, transfer) => {
+      if (msg.type !== 'result' || !msg.gyroPose) return;
+      expect(transfer).toContain(msg.gyroPose.buffer);
+      const result = structuredClone(msg, { transfer });
+      expect(msg.gyroPose.byteLength).toBe(0);
+      expect(result.gyroPose?.byteLength).toBe(128);
+      ages.push(result.carriedMs ?? -1);
+    }, defaultStages);
+    await handle({ type: 'init', board, intrinsics: k, options: { ...OPTIONS, motion } });
+    for (const frameId of [1, 2, 3]) {
+      const timestampMs = 32 * frameId;
+      ring.push(
+        { rotationRate: { alpha: 0, beta: 0, gamma: 125 } } as DeviceMotionEvent,
+        timestampMs,
+      );
+      await handle({
+        type: 'frame',
+        frameId,
+        timestampMs,
+        ...frameBase,
+        motion: structuredClone(ring.read(timestampMs)),
+        gray: {
+          width: W,
+          height: H,
+          data: frameId === 1 ? image.data.slice().buffer : new ArrayBuffer(W * H),
+        },
+      });
+    }
+    expect(ages).toEqual([32, 64]);
+  });
+
   it('reads an NV12 VideoFrame with a padded stride and solves the pose', async () => {
     const vf = nv12Frame(withIndexStrip(image, 1234), 0);
     const out = await run([

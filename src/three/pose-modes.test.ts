@@ -83,6 +83,24 @@ function tagsSeen(n: number, line = false): TagDetection[] {
 }
 
 describe('pose source', () => {
+  it('draws gyro carry once and keeps its capture age through a skipped render', () => {
+    for (const kind of ['raw', 'smoothed'] as const) {
+      const { tracker, camera, ar } = setup({ pose: kind, background: 'none' });
+      tracker.pose(1, pose(0), K, pose(0));
+      ar.update();
+      tracker.pose(2, pose(0, 4), K, null, 50, 32, [], [], 32);
+      tracker.pose(3, pose(0, 8), K, null, 100, 32, [], [], 64);
+      expect(ar.update().carriedMs).toBe(64);
+      expect(yaw(camera.quaternion)).toBeCloseTo(8);
+      tracker.pose(4, pose(0, 10), K, pose(0, 12), 133, 32, [], [], 0);
+      expect(ar.update().carriedMs).toBe(0);
+      expect(yaw(camera.quaternion)).toBeCloseTo(10);
+      tracker.pose(5, null, K);
+      expect(ar.update().tracking).toBe(false);
+      ar.dispose();
+    }
+  });
+
   it('synced: the raw pose of the shown frame by default, the smoothed one on request', () => {
     for (const kind of ['raw', 'smoothed'] as const) {
       const { tracker, camera, ar } = setup(kind === 'raw' ? {} : { pose: 'smoothed' });

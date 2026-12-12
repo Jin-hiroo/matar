@@ -3,7 +3,9 @@
  * DEVICE-TESTS 2026-11-13). Camera poses are GL boardFromCamera, column-major
  * in mm. Non-null assertions index fixed-size matrices and the five renders.
  */
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { TagDetector } from '../../src/detect/detector.js';
+import { MotionRing } from '../../src/tracker/motion.js';
 import { trustedPose } from '../../src/three/trust.js';
 import type { GrayImage } from '../../src/types.js';
 import { FrameProcessor } from '../../src/worker/process.js';
@@ -121,5 +123,57 @@ it.each([
         }
       }
     }
+  },
+);
+
+it(
+  'carries from the last decode across an outline and a blank, then reacquires before ROI',
+  { timeout: 120_000 },
+  () => {
+    const motion = { gyro: true, gravity: true };
+    const ring = new MotionRing(motion);
+    const p = new FrameProcessor(defaultStages, BOARD, k, {
+      ...options,
+      roi: true,
+      quickPan: true,
+      motion,
+    });
+    const sharp = panImage(1);
+    let i = 0;
+    function step(image: GrayImage) {
+      const t = i * FRAME_MS;
+      const truth = pan(t - 1.5 * FRAME_MS);
+      ring.push(
+        {
+          rotationRate: { alpha: 0, beta: (2.3 * 180) / Math.PI, gamma: 0 },
+          accelerationIncludingGravity: {
+            x: 9.81 * truth[1]!,
+            y: 9.81 * truth[5]!,
+            z: 9.81 * truth[9]!,
+          },
+        } as DeviceMotionEvent,
+        t,
+      );
+      return p.process(image, i++, t, frame, 0, 0, t, ring.read(t)).result;
+    }
+    step(panImage(0));
+    expect(step(sharp).detections.length).toBeGreaterThan(10);
+    const blurred = step(panImage(2));
+    expect(blurred.detections).toHaveLength(0);
+    expect(blurred.pose).toBeTruthy();
+    expect(blurred.gyroPose).toBeUndefined();
+
+    const gap = step({ ...sharp, data: new Uint8Array(sharp.data.length).fill(200) });
+    expect(gap.pose).toBeNull();
+    expect(gap.carriedMs).toBeCloseTo(2 * FRAME_MS);
+    expect(poseError(gap.gyroPose!, pan(1.5 * FRAME_MS)).rotDeg).toBeLessThan(0.1);
+
+    using scan = vi.spyOn(TagDetector.prototype, 'detect');
+    const back = step(sharp);
+    expect(back.pose).toBeTruthy();
+    expect(back.carriedMs).toBe(0);
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(step(sharp).pose).toBeTruthy();
+    expect(scan).toHaveBeenCalledTimes(1);
   },
 );

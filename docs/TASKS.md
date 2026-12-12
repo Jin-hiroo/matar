@@ -185,6 +185,17 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       Measured: readouts within 1 ms; cube top 1.4 → 0.4 px and 5.1 → 0.9 px;
       focal 949 → 1134 px then within 1 %.
 
+- [x] **P8 Single-tag ambiguity** (§5.2). Bound the ratio test using the
+      residual degrees of freedom and corner noise. Seed 305, 20 mm at 60 cm,
+      500 views with a previous pose, 437 correct at fixed ratio and 500
+      with the noise floor. The solver also accepts a measured up vector.
+
+- [x] **P9 Optional phone motion** (§5.8). Gyro carry and blend on the
+      capture clock, and gravity for planar ties. Synthetic accelerating
+      pan within 0.1°, prediction stops at its limit, empty rates keep
+      visual tracking and acceleration alone resolves a mirror solution.
+      Demo flags `?gyro&carry=150`, `?gravity`. Phone verification still open.
+
 ## WS-C Camera, worker, tracker, demo
 
 - [x] **C1 Camera**: constraints, lens selection as a pure function of
@@ -377,12 +388,9 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       and 0.1°. Wrong matches and inconsistent fits rejected. Device clip
       validation is still open under DV5.
 
-WASM SIMD stages · a degrees-of-freedom-aware ambiguity
-threshold for single small tags (§5.2) · worker-side `MediaStreamTrackProcessor` ·
+WASM SIMD stages · worker-side `MediaStreamTrackProcessor` ·
 principal point and k1 in the focal bundle · per-tile offset estimation for
-tiled boards · gravity to break the planar ambiguity · more families ·
+tiled boards · more families ·
 frame intervals snapped to the camera's frame period where only display times
 exist (§5.7 step 5) · a rolling-shutter-aware overlay for content far from the
-middle of the mat (§5.7) · poses
-carried through frames without tags by the phone's gyroscope, where it has
-one.
+middle of the mat (§5.7).

@@ -5,6 +5,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { FakeMediaDevices, domError } from '../camera/__tests__/fake-media.js';
+import { FrameProcessor } from '../worker/process.js';
+import { defaultStages } from '../worker/stages.js';
 import type {
   Board,
   BoardPose,
@@ -119,6 +121,8 @@ class FakePort extends EventTarget implements WorkerPort {
     k: CameraIntrinsics = K,
     focalSource: FocalSource = 'prior',
     brightness?: number,
+    gyroPose?: Mat4 | null,
+    carriedMs?: number,
   ): void {
     this.reply({
       type: 'result',
@@ -128,6 +132,8 @@ class FakePort extends EventTarget implements WorkerPort {
       height: 480,
       detections: [],
       pose,
+      gyroPose,
+      carriedMs,
       intrinsics: k,
       focalSource,
       ...(brightness === undefined ? {} : { brightness }),
@@ -231,6 +237,119 @@ function pose(x: number): BoardPose {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe('tracker', () => {
+  it('carries from the last accepted pose across a rejected spike immediately before loss', async () => {
+    let emit: (event: DeviceMotionEvent) => void = () => {};
+    const h = harness({
+      onMotion(cb) {
+        emit = cb;
+        return () => {};
+      },
+    });
+    const motion = { gyro: true, maxCarryMs: 70 };
+    const tracker = createTracker({ board: BOARD, motion }, h.env);
+    const poses: PoseEvent[] = [];
+    tracker.addEventListener('pose', (e) => poses.push(e as PoseEvent));
+    await tracker.start();
+    let raw: BoardPose | null = null;
+    const processor = new FrameProcessor(
+      {
+        ...defaultStages,
+        createDetector: () => ({
+          detect: () => [
+            {
+              id: 0,
+              corners: [
+                [0, 0],
+                [1, 0],
+                [1, 1],
+                [0, 1],
+              ],
+              hammingBits: 0,
+              margin: 1,
+            },
+          ],
+          setIds() {},
+        }),
+        estimatePose: () => raw,
+      },
+      BOARD,
+      K,
+      { motion, fovPriorDeg: 65, autoFocal: false, debug: false, rollingShutter: false },
+    );
+    const gray = { width: 640, height: 480, data: new Uint8Array(0) };
+    const info = {
+      path: 'gray' as const,
+      format: null,
+      codedWidth: 640,
+      codedHeight: 480,
+      rotationDeg: 0,
+    };
+    function frame(t: number, measurement: BoardPose | null) {
+      raw = measurement;
+      emit({ timeStamp: t, rotationRate: { alpha: 0, beta: 0, gamma: 125 } } as DeviceMotionEvent);
+      h.video.tick(t);
+      const f = h.worker.frames().at(-1);
+      if (!f) throw new Error('missing frame');
+      h.worker.reply(processor.process(gray, f.frameId, t, info, 0, 0, undefined, f.motion).result);
+      return poses.at(-1);
+    }
+    frame(100, pose(1));
+    const spike = frame(132, pose(201));
+    expect(spike?.pose?.boardFromCamera[12]).toBe(201);
+    expect(spike?.smoothed?.[12]).toBe(1);
+    const gap = frame(164, null);
+    expect(gap?.smoothed?.[12]).toBe(1);
+    expect(gap?.smoothed?.[1]).toBeCloseTo(Math.sin((8 * Math.PI) / 180), 8);
+    expect(gap?.carriedMs).toBe(64);
+    expect(frame(196, null)?.smoothed).toBeNull();
+    tracker.stop();
+  });
+
+  it('listens only while opted in and running, with no carry from a silent sensor', async () => {
+    const listeners = new Set<(event: DeviceMotionEvent) => void>();
+    const h = harness({
+      onMotion(cb) {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    });
+    const off = createTracker({ board: BOARD }, h.env);
+    await off.start();
+    expect(listeners.size).toBe(0);
+    off.stop();
+    const tracker = createTracker({ board: BOARD, motion: { gyro: true } }, h.env);
+    const poses: PoseEvent[] = [];
+    tracker.addEventListener('pose', (e) => poses.push(e as PoseEvent));
+    await tracker.start();
+    expect(listeners.size).toBe(1);
+    h.video.tick(100);
+    h.worker.result(1, 100, pose(1));
+    for (const cb of listeners) cb({ timeStamp: 125, rotationRate: null } as DeviceMotionEvent);
+    h.video.tick(133);
+    expect(h.worker.frames()[1]?.motion).toBeUndefined();
+    h.worker.result(2, 133, null);
+    expect(poses[1]?.smoothed?.[12]).toBe(1);
+    expect(poses[1]?.gyro).toBeUndefined();
+    for (const cb of listeners)
+      cb({ timeStamp: 154, rotationRate: { alpha: 20, beta: 0, gamma: 0 } } as DeviceMotionEvent);
+    h.video.tick(166);
+    expect(h.worker.frames()[2]?.motion?.data[1]).toBe(20);
+    h.worker.result(3, 166, null, K, 'prior', undefined, pose(2).boardFromCamera, 64);
+    expect(poses[2]).toMatchObject({ gyro: 'carried', carriedMs: 64, pose: null });
+    expect(poses[2]?.smoothed?.[12]).toBe(2);
+    h.video.tick(200);
+    h.worker.result(4, 200, null, K, 'prior', undefined, null);
+    expect(poses[3]?.smoothed).toBeNull();
+    h.setHidden(true);
+    expect(listeners.size).toBe(0);
+    h.setHidden(false);
+    expect(listeners.size).toBe(1);
+    h.video.tick(233);
+    expect(h.worker.frames()[4]?.motion).toBeUndefined();
+    tracker.stop();
+    expect(listeners.size).toBe(0);
+  });
+
   it('starts, keeps one frame in flight, and turns results into pose events', async () => {
     const h = harness();
     const tracker = createTracker({ board: BOARD }, h.env);
