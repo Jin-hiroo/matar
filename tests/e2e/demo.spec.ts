@@ -416,8 +416,8 @@ test('Mode switches the background without a reload; Copy report copies the timi
   await page.getByRole('button', { name: 'Copy report' }).click();
   await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
   const report = await page.evaluate(() => navigator.clipboard.readText());
-  // Mode rewrites the URL: URLSearchParams writes `debug=`
-  expect(report).toMatch(/mode {5}bg live, pose raw, worker module, url \?debug=?&bg=live\n/);
+  // URLSearchParams writes `debug=`. The Windows clipboard uses CRLF.
+  expect(report).toMatch(/mode {5}bg live, pose raw, worker module, url \?debug=?&bg=live\r?\n/);
   const fps = /fps {6}camera ([\d.]+), analysed ([\d.]+)/.exec(report);
   expect(Number(fps?.[1])).toBeGreaterThan(5);
   expect(Number(fps?.[2])).toBeGreaterThan(5);
