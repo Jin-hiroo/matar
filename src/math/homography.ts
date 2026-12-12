@@ -23,6 +23,17 @@ import type { Mat3 } from '../types.js';
 import { choleskyFactor, choleskySolve } from './cholesky.js';
 import { symmetricEigen, type EigenScratch } from './svd.js';
 
+/** Hartley normalisation of n interleaved points: x' = s·(x − cx). `null` if all points coincide. */
+export function hartleyNormalisation(
+  pts: ArrayLike<number>,
+  n: number,
+): { cx: number; cy: number; s: number } | null {
+  const t = hartley(pts, n, 0, scratchT) ? scratchT : null;
+  return t ? { cx: t[0]!, cy: t[1]!, s: t[2]! } : null;
+}
+
+const scratchT = new Float64Array(3);
+
 /** Writes [cx, cy, s] into out at `o`; false if the spread is zero or not finite. */
 function hartley(pts: ArrayLike<number>, n: number, o: number, out: Float64Array): boolean {
   let cx = 0;

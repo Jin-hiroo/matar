@@ -35,8 +35,6 @@ function candidateRecall(o: {
     ids: 'all',
     decimate: o.decimate,
   });
-  const cands: Float64Array[] = [];
-  det.onCandidate = (quad) => cands.push(quad.slice());
   let instances = 0;
   const misses: string[] = [];
   for (let frame = 0; instances < o.minInstances && frame < 200; frame++) {
@@ -61,8 +59,8 @@ function candidateRecall(o: {
       seed: o.seed * 1000 + frame,
       supersample: 2, // candidates are checked to 2–3 px only
     });
-    cands.length = 0;
     det.detect(img);
+    const cands = det.lastCandidates();
     for (const t of tagTruths(board, K, pose)) {
       if (!t.inView || t.minCellPx < o.minCellPx || t.tiltDeg > 60) continue;
       instances++;
@@ -140,7 +138,8 @@ describe('detector candidates (D1)', { timeout: 120_000 }, () => {
                       : 20;
           }
           const img: GrayImage = { width: w, height: h, data };
-          expect(det.detect(img), `${w}×${h} ${fill} d${decimate}`).toEqual([]);
+          expect(() => det.detect(img), `${w}×${h} ${fill} d${decimate}`).not.toThrow();
+          expect(det.detect(img)).toEqual([]);
         }
       }
     }

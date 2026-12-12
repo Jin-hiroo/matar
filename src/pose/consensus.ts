@@ -44,8 +44,9 @@ import { homographyLsq } from '../math/homography.js';
 const h = new Float64Array(9);
 const src = new Float64Array(16);
 const dst = new Float64Array(16);
-let candidate = new Uint8Array(0);
-let relaxedMask = new Uint8Array(0);
+/** the winning pair of the last `search` (−1: none) */
+let bestI = -1;
+let bestJ = -1;
 
 /**
  * Marks consensus inliers in `inlierOut[0…nTags)` (1 = inlier) and returns
@@ -64,17 +65,39 @@ export function tagPairConsensus(
   inlierOut: Uint8Array,
 ): number {
   const lim2 = inlierPx * inlierPx;
-  if (candidate.length < nTags) {
-    // Match the solver's capacity, including room for more tags next frame.
-    candidate = new Uint8Array(inlierOut.length);
-    relaxedMask = new Uint8Array(inlierOut.length);
+  const count = search(tagBoard, tagNorm, nTags, fx, fy, lim2, false);
+  if (count < nTags) {
+    const i = bestI;
+    const j = bestJ;
+    if (search(tagBoard, tagNorm, nTags, fx, fy, lim2, true) > count) {
+      const n = mark(tagBoard, tagNorm, nTags, fx, fy, lim2, true, inlierOut);
+      if (2 * count < nTags || spread(tagBoard, inlierOut, nTags) >= 0.5) return n;
+    }
+    bestI = i;
+    bestJ = j;
   }
-  const count = search(tagBoard, tagNorm, nTags, fx, fy, lim2, false, inlierOut);
-  if (count === nTags) return count;
-  const n = search(tagBoard, tagNorm, nTags, fx, fy, lim2, true, relaxedMask, count);
-  if (n > count && (2 * count < nTags || spread(tagBoard, relaxedMask, nTags) >= 0.5)) {
-    for (let t = 0; t < nTags; t++) inlierOut[t] = relaxedMask[t]!;
-    return n;
+  return mark(tagBoard, tagNorm, nTags, fx, fy, lim2, false, inlierOut);
+}
+
+/** Marks the inliers of the pair `bestI`, `bestJ` under one test (none without a pair); returns their number. */
+function mark(
+  tagBoard: Float64Array,
+  tagNorm: Float64Array,
+  nTags: number,
+  fx: number,
+  fy: number,
+  lim2: number,
+  relaxed: boolean,
+  inlierOut: Uint8Array,
+): number {
+  inlierOut.fill(0, 0, nTags);
+  if (bestI < 0 || !pairHomography(tagBoard, tagNorm, bestI, bestJ)) return 0;
+  let count = 0;
+  for (let t = 0; t < nTags; t++) {
+    if (tagError(t, tagBoard, tagNorm, fx, fy, lim2, relaxed) >= 0) {
+      inlierOut[t] = 1;
+      count++;
+    }
   }
   return count;
 }
@@ -111,10 +134,7 @@ function spread(tagBoard: Float64Array, mask: Uint8Array, nTags: number): number
   return Math.sqrt(Math.max((a + c) / 2 - Math.hypot((a - c) / 2, b), 0)) / (side / n);
 }
 
-/**
- * Keep the winning mask directly. The relaxed pass must beat the strict
- * count, so pairs that can only tie that baseline need no further scoring.
- */
+/** Best pair under one test: returns its inlier count, the pair in `bestI`, `bestJ`. */
 function search(
   tagBoard: Float64Array,
   tagNorm: Float64Array,
@@ -123,12 +143,11 @@ function search(
   fy: number,
   lim2: number,
   relaxed: boolean,
-  best: Uint8Array,
-  baseline = 0,
 ): number {
-  let bestCount = baseline;
-  let bestErr = 0; // ties count only once a pair has improved on the baseline
-  best.fill(0, 0, nTags);
+  let bestCount = 0;
+  let bestErr = Infinity;
+  bestI = -1;
+  bestJ = -1;
   for (let i = 0; i < nTags - 1; i++) {
     for (let j = i + 1; j < nTags; j++) {
       if (!pairHomography(tagBoard, tagNorm, i, j)) continue;
@@ -136,22 +155,16 @@ function search(
       let err = 0;
       for (let t = 0; t < nTags; t++) {
         const e = tagError(t, tagBoard, tagNorm, fx, fy, lim2, relaxed);
-        candidate[t] = e >= 0 ? 1 : 0;
         if (e >= 0) {
           count++;
           err += e;
-        } else {
-          const possible = count + nTags - t - 1;
-          if (possible < bestCount || (possible === bestCount && err >= bestErr)) break;
         }
       }
       if (count > bestCount || (count === bestCount && count > 0 && err < bestErr)) {
         bestCount = count;
         bestErr = err;
-        // A full consensus has only one possible mask. The pose is refit
-        // from that mask, so a lower-error pair cannot change the result.
-        for (let t = 0; t < nTags; t++) best[t] = candidate[t]!;
-        if (count === nTags) return count;
+        bestI = i;
+        bestJ = j;
       }
     }
   }

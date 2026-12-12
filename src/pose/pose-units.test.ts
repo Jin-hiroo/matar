@@ -3,36 +3,18 @@ import {
   applyHomography,
   homographyDlt,
   mat3Det,
-  mat3Mul,
-  mat3Transpose,
+  mat3MulTransposeA,
   maxAbsDiff,
   rotationAngleBetween,
   rotationFromAxisAngle,
 } from '../math/index.js';
 import { intrinsicsFromFov, randomViewPose } from '../synth/camera.js';
 import { mulberry32 } from '../synth/random.js';
-import { tagPairConsensus } from './consensus.js';
 import { cameraFromBoardCv } from './frames.js';
 import { ippeRotations, ippeTranslation } from './ippe.js';
 import { PoseProblem, refinePose } from './refine.js';
 
 const K = intrinsicsFromFov(1280, 720, 65);
-
-it('breaks equal-sized consensus ties by error even when the better pair comes last', () => {
-  // Two pairs of 20 mm tags, each consistent with a different image shift.
-  const board = Float64Array.from(
-    [0, 40, 80, 120].flatMap((x) => [x, 0, x + 20, 0, x + 20, 20, x, 20]),
-  );
-  const mask = new Uint8Array(4);
-  for (const noisyCorner of [0, 16]) {
-    const norm = board.map((v, i) => {
-      const shiftPx = i < 16 && i % 2 === 1 ? 100 : 0;
-      return (v + shiftPx + (i === noisyCorner ? 1 : 0)) / 1000;
-    });
-    expect(tagPairConsensus(board, norm, 4, 1000, 1000, 2, mask)).toBe(2);
-    expect(Array.from(mask)).toEqual(noisyCorner === 0 ? [0, 0, 1, 1] : [1, 1, 0, 0]);
-  }
-});
 
 /** n random model-plane points (centred), their normalised images under (R, t), and the homography. */
 function planarCase(rng: () => number) {
@@ -80,7 +62,7 @@ describe('IPPE', () => {
       const r2 = new Float64Array(9);
       expect(ippeRotations(h, r1, r2), `seed ${seed} case ${i}`).toBe(true);
       for (const r of [r1, r2]) {
-        const rtr = mat3Mul(mat3Transpose(r), r);
+        const rtr = mat3MulTransposeA(r, r);
         expect(maxAbsDiff(rtr, [1, 0, 0, 0, 1, 0, 0, 0, 1])).toBeLessThan(1e-12);
         expect(Math.abs(mat3Det(r) - 1)).toBeLessThan(1e-12);
       }

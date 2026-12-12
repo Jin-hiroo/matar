@@ -51,6 +51,11 @@ export function cameraErrorCode(err: unknown): TrackerErrorCode {
   return BY_NAME[name] ?? 'unknown';
 }
 
+/** A readable default message for a code. */
+export function errorMessage(code: TrackerErrorCode): string {
+  return MESSAGES[code];
+}
+
 /** What the environment allows before `getUserMedia` is tried; null = fine. */
 export function checkCameraEnvironment(env: {
   /** `globalThis.isSecureContext`; undefined (old browsers) counts as secure */

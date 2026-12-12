@@ -48,3 +48,18 @@ export function choleskySolve(
   }
   return x;
 }
+
+/**
+ * Solves the SPD system `a·x = b`, destroying the lower triangle of `a`.
+ * Returns false (x untouched) if `a` is not positive definite.
+ */
+export function solveSpd(
+  a: Float64Array,
+  n: number,
+  b: ArrayLike<number>,
+  x: Float64Array,
+): boolean {
+  if (!choleskyFactor(a, n)) return false;
+  choleskySolve(a, n, b, x);
+  return true;
+}

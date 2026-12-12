@@ -32,9 +32,56 @@ export function mat4Mul(a: Mat4, b: Mat4, out: Mat4 = new Float64Array(16)): Mat
 
 const scratch = new Float64Array(16);
 
+/** General inverse by cofactors (column-major); `null` if singular. */
+export function mat4Invert(a: Mat4, out: Mat4 = new Float64Array(16)): Mat4 | null {
+  // m_rc = a[4c + r]
+  // prettier-ignore
+  const a00 = a[0]!, a10 = a[1]!, a20 = a[2]!, a30 = a[3]!;
+  // prettier-ignore
+  const a01 = a[4]!, a11 = a[5]!, a21 = a[6]!, a31 = a[7]!;
+  // prettier-ignore
+  const a02 = a[8]!, a12 = a[9]!, a22 = a[10]!, a32 = a[11]!;
+  // prettier-ignore
+  const a03 = a[12]!, a13 = a[13]!, a23 = a[14]!, a33 = a[15]!;
+  // 2×2 minors of the top two rows (s) and bottom two rows (c)
+  const s0 = a00 * a11 - a01 * a10;
+  const s1 = a00 * a12 - a02 * a10;
+  const s2 = a00 * a13 - a03 * a10;
+  const s3 = a01 * a12 - a02 * a11;
+  const s4 = a01 * a13 - a03 * a11;
+  const s5 = a02 * a13 - a03 * a12;
+  const c5 = a22 * a33 - a23 * a32;
+  const c4 = a21 * a33 - a23 * a31;
+  const c3 = a21 * a32 - a22 * a31;
+  const c2 = a20 * a33 - a23 * a30;
+  const c1 = a20 * a32 - a22 * a30;
+  const c0 = a20 * a31 - a21 * a30;
+  const det = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
+  if (det === 0 || !Number.isFinite(det)) return null;
+  const k = 1 / det;
+  // inverse element (r, c) goes to out[4c + r]
+  out[0] = (a11 * c5 - a12 * c4 + a13 * c3) * k;
+  out[4] = (-a01 * c5 + a02 * c4 - a03 * c3) * k;
+  out[8] = (a31 * s5 - a32 * s4 + a33 * s3) * k;
+  out[12] = (-a21 * s5 + a22 * s4 - a23 * s3) * k;
+  out[1] = (-a10 * c5 + a12 * c2 - a13 * c1) * k;
+  out[5] = (a00 * c5 - a02 * c2 + a03 * c1) * k;
+  out[9] = (-a30 * s5 + a32 * s2 - a33 * s1) * k;
+  out[13] = (a20 * s5 - a22 * s2 + a23 * s1) * k;
+  out[2] = (a10 * c4 - a11 * c2 + a13 * c0) * k;
+  out[6] = (-a00 * c4 + a01 * c2 - a03 * c0) * k;
+  out[10] = (a30 * s4 - a31 * s2 + a33 * s0) * k;
+  out[14] = (-a20 * s4 + a21 * s2 - a23 * s0) * k;
+  out[3] = (-a10 * c3 + a11 * c1 - a12 * c0) * k;
+  out[7] = (a00 * c3 - a01 * c1 + a02 * c0) * k;
+  out[11] = (-a30 * s3 + a31 * s1 - a32 * s0) * k;
+  out[15] = (a20 * s3 - a21 * s1 + a22 * s0) * k;
+  return out;
+}
+
 /**
  * Inverse of a rigid transform [R t; 0 1] (column-major): [Rᵀ −Rᵀt; 0 1].
- * Assumes the upper-left 3×3 is a rotation.
+ * Assumes the upper-left 3×3 is a rotation; use `mat4Invert` otherwise.
  */
 export function mat4InvertRigid(a: Mat4, out: Mat4 = new Float64Array(16)): Mat4 {
   // prettier-ignore
@@ -84,6 +131,20 @@ export function mat4GetRotation(m: Mat4, out: Mat3 = new Float64Array(9)): Mat3 
   for (let row = 0; row < 3; row++) {
     for (let col = 0; col < 3; col++) out[3 * row + col] = m[4 * col + row]!;
   }
+  return out;
+}
+
+/** `m · [p, 1]` for an affine `m` (no perspective divide). */
+export function mat4TransformPoint(
+  m: Mat4,
+  p: ArrayLike<number>,
+  out: Float64Array = new Float64Array(3),
+): Float64Array {
+  // prettier-ignore
+  const x = p[0]!, y = p[1]!, z = p[2]!;
+  out[0] = m[0]! * x + m[4]! * y + m[8]! * z + m[12]!;
+  out[1] = m[1]! * x + m[5]! * y + m[9]! * z + m[13]!;
+  out[2] = m[2]! * x + m[6]! * y + m[10]! * z + m[14]!;
   return out;
 }
 
