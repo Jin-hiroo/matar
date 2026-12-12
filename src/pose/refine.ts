@@ -30,16 +30,6 @@ export interface RefineOptions {
   minStep?: number;
 }
 
-/** Scaled two-component norm for the inner Huber loops, in pixels. */
-function residualPx(u: number, v: number): number {
-  const x = Math.abs(u);
-  const y = Math.abs(v);
-  const large = Math.max(x, y);
-  if (large === 0 || large === Infinity) return large;
-  const ratio = Math.min(x, y) / large;
-  return large * Math.sqrt(1 + ratio * ratio);
-}
-
 /** Projects board point (x, 0, z) through (R, t); returns Z (≤ 0 = behind the camera) and writes u, v. */
 function project(
   r: Mat3,
@@ -107,7 +97,7 @@ export class PoseProblem implements LmProblem {
     for (let i = 0; i < n; i++) {
       const Z = project(r, t, k, boardXz[2 * i]!, boardXz[2 * i + 1]!, uv);
       if (!(Z > 1e-9)) return Infinity;
-      const e = residualPx(uv[0]! - px[2 * i]!, uv[1]! - px[2 * i + 1]!);
+      const e = Math.hypot(uv[0]! - px[2 * i]!, uv[1]! - px[2 * i + 1]!);
       c += e <= huber ? 0.5 * e * e : huber * (e - 0.5 * huber);
     }
     return c;
@@ -135,7 +125,7 @@ export class PoseProblem implements LmProblem {
       const yn = Y * iz;
       const ru = fx * xn + k.cx - px[2 * i]!;
       const rv = fy * yn + k.cy - px[2 * i + 1]!;
-      const e = residualPx(ru, rv);
+      const e = Math.hypot(ru, rv);
       let w = 1;
       if (e <= huber) c += 0.5 * e * e;
       else {
