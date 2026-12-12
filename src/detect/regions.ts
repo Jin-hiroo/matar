@@ -5,13 +5,7 @@
  * All outputs are scratch until the next call (postMessage copies them).
  * Non-null assertions index fixed matrices, quads or one entry per tag.
  */
-import { mat3Mul, mat3MulTransposeA } from '../math/mat3.js';
-import { mat4FromRotationTranslation, mat4GetRotation } from '../math/mat4.js';
-import {
-  axisAngleFromRotation,
-  rotationAngleBetween,
-  rotationFromAxisAngle,
-} from '../math/rotation.js';
+import { PoseStep } from '../pose/prediction.js';
 import { boardCorners } from '../pose/estimate.js';
 import { cameraFromBoardCv } from '../pose/frames.js';
 import type {
@@ -34,10 +28,7 @@ export class Regions {
   private readonly outline: Outline;
   private readonly tags;
   private readonly found: TagDetection[];
-  private readonly r = new Float64Array(9);
-  private readonly t = new Float64Array(3);
-  private readonly lastR = new Float64Array(9);
-  private readonly delta = new Float64Array(9);
+  private readonly step = new PoseStep();
   private readonly predicted = new Float64Array(16);
   private readonly pixels = new Float64Array(8);
   private readonly quad = new Float64Array(8);
@@ -103,28 +94,15 @@ export class Regions {
   private predict(ms: number): void {
     const a = this.older;
     const b = this.last!; // detect checked the lock and capture interval
-    if (!a) {
-      this.predicted.set(b);
-    } else {
-      const ratio = (ms - this.lastMs) / this.dtMs;
-      const { r, t, lastR, delta } = this;
-      mat4GetRotation(a, r);
-      mat4GetRotation(b, lastR);
-      mat3MulTransposeA(r, lastR, delta);
-      axisAngleFromRotation(delta, t);
-      this.turnRad = Math.hypot(t[0]!, t[1]!, t[2]!);
-      for (let i = 0; i < 3; i++) t[i] = t[i]! * ratio;
-      rotationFromAxisAngle(t, delta);
-      mat3Mul(lastR, delta, r);
-      for (let i = 0; i < 3; i++) t[i] = b[12 + i]! + ratio * (b[12 + i]! - a[12 + i]!);
-      mat4FromRotationTranslation(r, t, this.predicted);
-    }
-    cameraFromBoardCv(this.predicted, this.r, this.t);
+    if (a) this.turnRad = this.step.move(b, a, (this.lastMs - ms) / this.dtMs, this.predicted);
+    else this.predicted.set(b);
+    cameraFromBoardCv(this.predicted, this.step.rotation, this.step.w);
     this.predictionReady = true;
   }
 
   private project(mm: Float64Array, k: CameraIntrinsics): boolean {
-    const { r, t, pixels } = this;
+    const { rotation: r, w: t } = this.step;
+    const pixels = this.pixels;
     for (let i = 0; i < 8; i += 2) {
       const x = mm[i]!;
       const z = mm[i + 1]!;
@@ -243,14 +221,7 @@ export class Regions {
     yy -= (y * y) / used.length;
     xy -= (x * y) / used.length;
     if (xx + yy - Math.hypot(xx - yy, 2 * xy) < side2 / 2) return false;
-    const m = pose.boardFromCamera;
-    const p = this.predicted;
-    const distanceMm = Math.hypot(m[12]! - p[12]!, m[13]! - p[13]!, m[14]! - p[14]!);
-    return (
-      distanceMm <= 8 &&
-      rotationAngleBetween(mat4GetRotation(m, this.r), mat4GetRotation(p, this.lastR)) <= 0.02 &&
-      !this.ambiguous(used)
-    );
+    return this.step.near(pose.boardFromCamera, this.predicted, 8, 0.02) && !this.ambiguous(used);
   }
 
   // Translating both camera and tags leaves all projected corners unchanged.

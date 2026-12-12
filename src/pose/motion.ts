@@ -6,13 +6,10 @@
  * Mat3 scratch is row-major. Non-null assertions index fixed-size vectors
  * and seven-number rows within the sample ring.
  */
-import { mat3Mul, mat3MulTransposeA } from '../math/mat3.js';
+import { mat3Mul } from '../math/mat3.js';
 import { mat4GetRotation } from '../math/mat4.js';
-import {
-  axisAngleFromRotation,
-  rotationAngleBetween,
-  rotationFromAxisAngle,
-} from '../math/rotation.js';
+import { rotationFromAxisAngle } from '../math/rotation.js';
+import { PoseStep } from './prediction.js';
 import type { Mat4, MotionOptions, MotionSamples, Vec3 } from '../types.js';
 import type { PoseOptions } from './estimate.js';
 
@@ -55,9 +52,7 @@ export class PredictionClock {
 export class PoseMotion {
   private readonly up: Vec3 = [0, 0, 0];
   private readonly hint: PoseOptions = { upCamera: this.up };
-  private readonly rotation = new Float64Array(9);
-  private readonly delta = new Float64Array(9);
-  private readonly w = new Float64Array(3);
+  private readonly step = new PoseStep();
   private readonly limitMs: number;
   private readonly samples: MotionSamples = {
     data: new Float64Array(MOTION_ROWS * MOTION_STRIDE),
@@ -99,11 +94,7 @@ export class PoseMotion {
   }
 
   /** Align sample lookup to a capture instant on the event clock, ms. */
-  begin(
-    batch: MotionBatch | undefined,
-    angleDeg: number,
-    timeMs: number,
-  ): PoseOptions | undefined {
+  begin(batch: MotionBatch | undefined, angleDeg: number, timeMs: number): PoseOptions | undefined {
     const samples = this.samples;
     if (!batch || batch.generation !== samples.generation || angleDeg !== this.angleDeg) {
       this.reset();
@@ -165,16 +156,14 @@ export class PoseMotion {
     }
     const dtMs = this.timeMs - this.lastMs;
     if (dtMs > 0 && (!raw || this.ageMs || this.remainingMs)) {
-      mat4GetRotation(this.last, this.rotation);
-      if (this.turn(this.samples, dtMs)) {
-        this.writeRotation(this.last);
+      if (this.turn(this.last, dtMs)) {
         this.lastMs = this.timeMs;
         // A lone jump on return must not buy another carry window. Compare
         // with the turned anchor, never with the interpolated display.
         const hold =
           raw &&
-          !this.near(raw, this.last) &&
-          !(this.unconfirmed && this.near(raw, this.candidate));
+          !this.step.near(raw, this.last) &&
+          !(this.unconfirmed && this.step.near(raw, this.candidate));
         this.unconfirmed = !!hold;
         if (!raw || hold) {
           if (raw) this.candidate.set(raw);
@@ -188,9 +177,7 @@ export class PoseMotion {
           this.remainingMs = BLEND_MS;
           this.display.set(this.last);
         } else {
-          mat4GetRotation(this.display, this.rotation);
-          this.turn(this.samples, dtMs);
-          this.writeRotation(this.display);
+          this.turn(this.display, dtMs);
         }
       } else this.remainingMs = 0;
     }
@@ -201,9 +188,7 @@ export class PoseMotion {
       this.pending = true;
       this.candidate.set(raw);
       if (dtMs < this.remainingMs) {
-        mat4GetRotation(this.display, this.rotation);
-        this.blend(raw, this.display, dtMs / this.remainingMs);
-        this.writeRotation(this.display);
+        this.step.move(this.display, raw, dtMs / this.remainingMs, this.display);
         this.remainingMs -= dtMs;
         return this.display.slice();
       }
@@ -214,23 +199,11 @@ export class PoseMotion {
     return this.ageMs ? null : undefined;
   }
 
-  /** Default jump tolerances (§5.6) on column-major GL poses, mm. */
-  private near(a: Mat4, b: Mat4): boolean {
-    return (
-      Math.hypot(a[12]! - b[12]!, a[13]! - b[13]!, a[14]! - b[14]!) <= 20 &&
-      rotationAngleBetween(mat4GetRotation(a, this.rotation), mat4GetRotation(b, this.delta)) <=
-        5 * DEG
-    );
-  }
-
-  private writeRotation(out: Mat4): void {
-    for (let i = 0; i < 3; i++) {
-      for (let j = 0; j < 3; j++) out[4 * i + j] = this.rotation[3 * j + i]!;
-    }
-  }
-
-  /** Nearest-sample integration split at adjacent time midpoints. */
-  private turn(samples: MotionSamples, dtMs: number): boolean {
+  /** Turn a column-major GL pose using nearest samples split at time midpoints. */
+  private turn(out: Mat4, dtMs: number): boolean {
+    const samples = this.samples;
+    const { rotation, delta, w } = this.step;
+    mat4GetRotation(out, rotation);
     const a = samples.data;
     const end = this.timeMs;
     let start = end - dtMs;
@@ -250,27 +223,19 @@ export class PoseMotion {
       const x = a[j + 1]!, y = a[j + 2]!, z = a[j + 3]!; // prettier-ignore
       if (!(Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) <= 2000)) return false;
       const k = ((until - start) * DEG) / 1000;
-      this.w[0] = (this.c * x - this.s * y) * k;
-      this.w[1] = (this.s * x + this.c * y) * k;
-      this.w[2] = z * k;
-      rotationFromAxisAngle(this.w, this.delta);
-      mat3Mul(this.rotation, this.delta, this.rotation);
+      w[0] = (this.c * x - this.s * y) * k;
+      w[1] = (this.s * x + this.c * y) * k;
+      w[2] = z * k;
+      rotationFromAxisAngle(w, delta);
+      mat3Mul(rotation, delta, rotation);
       start = until;
-      if (start >= end) return true;
+      if (start >= end) {
+        for (let c = 0; c < 3; c++) {
+          for (let r = 0; r < 3; r++) out[4 * c + r] = rotation[3 * r + c]!;
+        }
+        return true;
+      }
     }
     return false;
-  }
-
-  /** Move towards column-major raw along the shortest arc and linearly in mm. */
-  private blend(raw: Mat4, out: Mat4, fraction: number): void {
-    mat4GetRotation(raw, this.delta);
-    mat3MulTransposeA(this.rotation, this.delta, this.delta);
-    axisAngleFromRotation(this.delta, this.w);
-    for (let i = 0; i < 3; i++) {
-      this.w[i] = this.w[i]! * fraction;
-      out[12 + i] = out[12 + i]! + fraction * (raw[12 + i]! - out[12 + i]!);
-    }
-    rotationFromAxisAngle(this.w, this.delta);
-    mat3Mul(this.rotation, this.delta, this.rotation);
   }
 }
