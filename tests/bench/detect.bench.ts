@@ -2,6 +2,8 @@
  * Detector timing (TASKS.md D5: median ≤ 4 ms for 1280 × 720 with 15 tags on
  * M-series, reported). Run with `pnpm bench tests/bench/detect.bench.ts`
  * (vitest 5: `bench` is a test-context fixture, only in `*.bench.ts` files).
+ * MATAR_ROI=1 adds interleaved worker timings (--silent=false), including
+ * the periodic full scans. Use -t regions to run just that comparison.
  *
  * Frames: the 15-tag A4 ring seen from 50 cm (all tags in view, 4.7–8.5 px
  * per cell), clean (blur 0.8 px) and noisy (40 clutter patches + 2 DN noise),
@@ -64,6 +66,61 @@ for (const [name, img] of [
   ['clutter + 2 DN noise', noisy],
   ['close-up, clutter + 2 DN noise', closeUp],
 ] as const) {
+  if (process.env.MATAR_ROI === '1') {
+    for (const decimate of [1, 2, 'auto'] as const) {
+      test(`regions, ${name}, ${decimate}`, { timeout: 120_000 }, async () => {
+        const { FrameProcessor } = await import('../../src/worker/process.js');
+        const { defaultStages } = await import('../../src/worker/stages.js');
+        const frame = {
+          path: 'canvas' as const,
+          format: null,
+          codedWidth: k.width,
+          codedHeight: k.height,
+          rotationDeg: 0,
+        };
+        const runs = [
+          { roi: false, quickPan: false },
+          { roi: true, quickPan: false },
+          { roi: false, quickPan: true },
+          { roi: true, quickPan: true },
+        ].map(({ roi, quickPan }) => ({
+          roi,
+          quickPan,
+          processor: new FrameProcessor(defaultStages, board, k, {
+            fovPriorDeg: 65,
+            autoFocal: false,
+            debug: false,
+            roi,
+            quickPan,
+            decimate,
+          }),
+          detect: new Float64Array(240),
+          total: new Float64Array(240),
+        }));
+        for (let i = 0; i < 288; i++) {
+          // Rotate first position across the four modes including at refresh.
+          if (i % 16 !== 0) runs.push(runs.shift()!); // four runs
+          for (const run of runs) {
+            const { result } = run.processor.process(img, i, (i * 1000) / 30, frame, 0);
+            if (result.detections.length !== ids.length || !result.pose)
+              throw new Error('lost tags');
+            if (i < 48) continue;
+            run.detect[i - 48] = result.timingsMs.detect;
+            run.total[i - 48] = result.timingsMs.total;
+          }
+        }
+        for (const { roi, quickPan, detect, total } of runs) {
+          for (const times of [detect, total]) {
+            times.sort();
+            const ms = [119, 227, 239].map((i) => times[i]?.toFixed(3)).join(' / ');
+            console.log(
+              `${name}, ${decimate}, roi=${roi}, quickPan=${quickPan}, ${times === detect ? 'detect' : 'total'} p50/p95/max ms ${ms}`,
+            );
+          }
+        }
+      });
+    }
+  }
   test(`detect 1280 × 720, 15 tags, ${name}`, async ({ bench }) => {
     const d1 = detector(1, img);
     const d2 = detector(2, img);
