@@ -9,7 +9,7 @@
  * Small frames (320 × 240) and 2 × 2 supersampling: only false positives
  * matter here, not sub-pixel accuracy.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TagDetector } from '../../src/detect/detector.js';
 import {
   intrinsicsFromFov,
@@ -37,6 +37,8 @@ describe('detector false positives (D4)', () => {
       const all = new TagDetector({ width: W, height: H, family: 'tag36h11', ids: 'all' });
       const falsePositives: string[] = [];
       const wrong: string[] = [];
+      // Every successful cell read makes exactly one matcher call.
+      using matches = vi.spyOn(det.matcher, 'match');
       let quadsRead = 0;
       let realFound = 0;
       for (let frame = 0; frame < FRAMES; frame++) {
@@ -88,7 +90,8 @@ describe('detector false positives (D4)', () => {
             `frame ${frame}: id ${d.id} (${d.hammingBits} bits, margin ${d.margin.toFixed(1)})`,
           );
         }
-        quadsRead += det.stats.read;
+        quadsRead += matches.mock.calls.length;
+        matches.mockClear();
 
         const truths = new Map(tagTruths(real, k, pose).map((t) => [t.id, t]));
         for (const d of all.detect(img)) {
