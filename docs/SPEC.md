@@ -75,6 +75,12 @@ enables detection around predicted tag edges with periodic and same-frame
 full searches (§4.3 of ARCHITECTURE.md). It defaults to off pending phone
 measurements. Inline processing and standalone `createDetector` are unchanged.
 
+`detector: { quickPan: true }` independently enables short, motion-gated
+fits from blurred tag outlines in the module worker (default off, compatible
+with `roi`). A pose with empty `detections` means the IDs in `usedTagIds`
+were inferred from geometry. Only decoded tags can grant spike immunity.
+Use a clip to test this mode, since a recording saves only decoded corners.
+
 ## 5. Budgets (enforced or measured)
 
 | Budget                                  | Target                                                                                                                                       | How checked           |

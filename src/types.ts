@@ -260,6 +260,8 @@ export interface ShutterEstimator {
 export interface WorkerOptions {
   /** Search predicted edge regions between full scans (module worker only, default false). */
   roi?: boolean;
+  /** Recover undecodable tags from moving outlines (module worker only, default false). */
+  quickPan?: boolean;
   decimate?: 1 | 2 | 'auto';
   maxCorrectedBits?: number;
   minContrast?: number;
@@ -470,7 +472,7 @@ export interface TrackerOptions {
   /** detector settings passed to the worker */
   detector?: Pick<
     WorkerOptions,
-    'decimate' | 'maxCorrectedBits' | 'minContrast' | 'edgeGamma' | 'roi'
+    'decimate' | 'maxCorrectedBits' | 'minContrast' | 'edgeGamma' | 'roi' | 'quickPan'
   >;
   /** read test videos' frame-index strip (§9.2) */
   debug?: boolean;
