@@ -27,7 +27,7 @@ function sample(alpha: number | null, beta = 0, gamma = 0, x = 0, y = 0, z = 9.8
   } as DeviceMotionEvent;
 }
 
-function sequence(motion?: MotionOptions) {
+function sequence(motion?: MotionOptions, intervalMs = 32) {
   const ring = new MotionRing(motion ?? {});
   let detections: TagDetection[] = [];
   const processor = new FrameProcessor(
@@ -44,9 +44,9 @@ function sequence(motion?: MotionOptions) {
     processor,
     ring,
     frame(pose?: Mat4, event?: DeviceMotionEvent, angleDeg = 0) {
-      const capture = 1000 + 32 * i;
+      const capture = 1000 + intervalMs * i;
       if (event) {
-        for (let t = capture - 32; t <= capture; t += 4) ring.push(event, t);
+        for (let t = capture - intervalMs; t <= capture; t += 4) ring.push(event, t);
       }
       detections = pose ? observe(board, k, pose, null, 0) : [];
       const shown = capture + (i % 2 ? 64 : 80);
@@ -130,6 +130,33 @@ describe('DeviceMotion cues', () => {
     const short = sequence({ gyro: true, maxCarryMs: 20 });
     short.frame(start, rate);
     expect(short.frame(undefined, rate).gyroPose).toBeNull();
+  });
+
+  it('includes the last capture at the default limit and caps longer requests at 250 ms', () => {
+    for (const [requested, limit] of [
+      [undefined, 150],
+      [1000, 250],
+    ] as const) {
+      const s = sequence({ gyro: true, maxCarryMs: requested }, 50);
+      const rate = sample(125);
+      s.frame(start, rate);
+      for (let age = 50; age <= limit; age += 50) {
+        expect(s.frame(undefined, rate).carriedMs).toBe(age);
+      }
+      expect(s.frame(undefined, rate).gyroPose).toBeNull();
+    }
+  });
+
+  it('matches visual tracking through loss and return when both sensors stay silent', () => {
+    const visual = sequence();
+    const silent = sequence({ gyro: true, gravity: true });
+    for (const pose of [start, undefined, undefined, rollPose(start, 3)]) {
+      const expected = visual.frame(pose);
+      const actual = silent.frame(pose);
+      expect(actual.pose).toEqual(expected.pose);
+      expect(actual.gyroPose).toBeUndefined();
+      expect(actual.carriedMs).toBeUndefined();
+    }
   });
 
   it('blends a 4° drift back to the visual pose over 80 ms without modifying raw measurements', () => {
