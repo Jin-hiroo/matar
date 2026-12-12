@@ -272,9 +272,27 @@ step). Measured (D5, M2, Node 24, `pnpm bench --silent=false`): 50 cm clean
 close-up 4.7 / 3.3 ms (auto: 3.2 ms, p99 3.5 ms; it was 4.9 ms while every
 8th frame ran ×1 even with all 15 tags found). Hot loops bind imported constants locally (vitest wraps imported
 bindings in getters, which made the bench 7× slower). No published phone timings exist for JS tag detectors (RESEARCH.md
-§2.3): benchmark early (`tests/bench`). Later optimisations, only if device
-numbers demand them: ROI search from a constant-velocity prediction with a
-full-frame search every 8th frame, a WASM SIMD threshold/contour stage.
+§2.3): benchmark early (`tests/bench`). WASM SIMD threshold and contour
+stages remain possible later optimisations.
+
+### 4.3 Predicted regions
+
+`TrackerOptions.detector.roi` (default false) enables a module-worker
+shortcut. After a fit with at least 6 inliers and RMS ≤ 1.5 px, project every
+board tag at the last pose, extrapolating position and rotation with the
+last two poses when available (§7.2, capture clock, 4 to 100 ms, at most
+3 previous intervals). Search only strips padded by 10 px across the four
+predicted edges. For each side, locate the strongest outward step of 16
+averaged linear-light profiles, then fit a line to the gradient centres
+near that step. Intersect the lines and require the usual border, contrast
+and code checks, including the predicted ID and rotation.
+
+Run the full detector on the same frame if fewer than 6 tags or under
+80% of the predicted fully visible tags decode. Also scan the whole frame
+every 16th tracking attempt and after loss, board, intrinsics, frame size,
+orientation or clock discontinuities. Decimation applies to full scans.
+The worker reuses the results until the next frame. The module transport
+copies them before reuse. Inline processing keeps the full detector.
 
 ## 5. Pose (`src/pose/`, `src/math/`)
 

@@ -502,6 +502,8 @@ class TrackerImpl extends EventTarget implements Tracker {
       debug: this.opts.debug ?? false,
     };
     const d = this.opts.detector;
+    // Region results use worker scratch. Only the module transport copies them.
+    if (this.port?.kind === 'module' && d?.roi) o.roi = true;
     if (d?.decimate !== undefined) o.decimate = d.decimate;
     if (d?.maxCorrectedBits !== undefined) o.maxCorrectedBits = d.maxCorrectedBits;
     if (d?.minContrast !== undefined) o.minContrast = d.minContrast;
