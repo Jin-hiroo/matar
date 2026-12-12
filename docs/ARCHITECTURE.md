@@ -294,15 +294,19 @@ For every detected tag present in the board: four pairs
    Estimation") from the homography: two candidate rotations, each with its
    translation. One method for every case, including a single tag.
 3. Refine both candidates (§5.3); keep the one with lower reprojection error.
-   If e2/e1 < 1.5 (the two-fold planar ambiguity of small or near-fronto-
-   parallel views, Schweighofer & Pinz 2006) and a previous pose exists, keep
-   the candidate nearer the previous pose (rotation angle). A whole mat in view
-   resolves the ambiguity by itself; it matters for close-ups of 1–2 tags.
-   Known weakness: a single small, distant tag has only 2 residual degrees of
-   freedom, so the ratio is noisy (20 mm tag at 60 cm, σ 0.3 px: the right
-   branch 87 % of the time with a previous pose, 78 % without; a ratio of 10
-   gives 99.4 %). The test case (40 mm at 30 cm) is at 100 %. A threshold
-   scaled by residual degrees of freedom and noise is listed under Later.
+   Treat the solutions as ambiguous when the second RMS is below 1.5 times
+   the first (Schweighofer & Pinz 2006). For one tag the ratio is noisy.
+   With n = 4 corners, 2n − 6 = 2 residual degrees of freedom and coordinate
+   noise σ = 0.3 px, expected squared RMS is σ² (2n − 6) / n. Give the
+   threshold a floor of three times its square root (0.64 px). An explicit
+   `ambiguityRatio` selects a fixed ratio without the floor.
+   In a tie prefer the board normal nearest `PoseOptions.upCamera` (unit
+   up in GL camera axes, horizontal mat only) if its dot product exceeds
+   0.94 and beats the other by over 0.02. Otherwise prefer the rotation
+   nearest the previous pose if given. In 500 seeded views of a 20 mm tag
+   at 60 cm with 0.3 px noise, the correct branch was chosen 391 times
+   without a cue, 437 with a previous pose and fixed ratio, and 500 with
+   either the previous pose and floor or up alone and floor (2° cue error).
 
 The OpenCV IPPE port (`ippe.cpp`, BSD-3, Toby Collins) is a valid reference;
 if code is ported rather than re-derived from the paper, add its notice to
@@ -1127,7 +1131,7 @@ export function estimatePose(
   board: Board,
   intrinsics: CameraIntrinsics,
   previous?: Mat4, // boardFromCamera of the previous frame, for the ambiguity rule (§5.2)
-  options?: PoseOptions, // inlierPx 4, huberPx 1.5, ambiguityRatio 1.5, maxIterations 10,
+  options?: PoseOptions, // inlierPx 4, huberPx 1.5, ambiguityRatio and upCamera (§5.2), maxIterations 10,
   //                        dropMinPx 3, dropMedianFactor 3 (§5.2–5.4)
 ): BoardPose | null; // not re-entrant (module-level scratch buffers); one call at a time
 export function createPoseFilter(opts?: PoseFilterOptions): PoseFilter; // §5.6
