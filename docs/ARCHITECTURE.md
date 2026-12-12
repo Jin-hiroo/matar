@@ -329,6 +329,8 @@ its 4 corner errors under it. Two tests, in two passes: **strict**, every
 corner within `inlierPx` (default 4 px); **relaxed**, the tag's shift (the
 mean of its 4 error vectors) within `inlierPx` and every corner within 3 ×
 `inlierPx`. Each pass keeps its largest inlier set (ties: lower total error).
+Each pass can finish at the first pair that keeps every tag, since the
+inlier mask is then the same for every possible winner.
 The strict set goes to §5.2–5.3 unless it leaves tags out, the relaxed set is
 larger, and either the strict set has fewer than half the tags or the relaxed
 set's tags don't lie along one line (their centres' RMS distance from their
