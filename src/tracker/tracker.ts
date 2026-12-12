@@ -749,6 +749,8 @@ class TrackerImpl extends EventTarget implements Tracker {
       this.resetPrediction = false;
     }
     if (this.motion) msg.motion = this.motion.read(captureTimeMs);
+    if (!msg.motion && (this.opts.detector?.roi || this.opts.detector?.quickPan))
+      msg.captureTimeMs = captureTimeMs;
     this.inFlight = frameId;
     port.postMessage(msg, port.kind === 'module' ? transfer : []);
   }

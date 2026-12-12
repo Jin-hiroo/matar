@@ -4,7 +4,7 @@
  * Non-null assertions refer to the fixed pose entries and expected results.
  */
 import { describe, expect, it } from 'vitest';
-import { PoseMotion } from '../../src/pose/motion.js';
+import { PoseMotion, PredictionClock, type MotionBatch } from '../../src/pose/motion.js';
 import { intrinsicsFromFov, lookAtPose, rollPose } from '../../src/synth/camera.js';
 import { mulberry32, normalSampler } from '../../src/synth/random.js';
 import { MotionRing } from '../../src/tracker/motion.js';
@@ -25,6 +25,18 @@ function sample(alpha: number | null, beta = 0, gamma = 0, x = 0, y = 0, z = 9.8
     rotationRate: { alpha, beta, gamma },
     accelerationIncludingGravity: { x, y, z },
   } as DeviceMotionEvent;
+}
+
+function timedMotion(options: MotionOptions) {
+  const motion = new PoseMotion(options);
+  const clock = new PredictionClock();
+  return {
+    begin(batch: MotionBatch | undefined, angle: number, shownMs: number, dtMs: number | null) {
+      if (!clock.tick(shownMs, dtMs, batch?.captureTimeMs, options.captureLagMs)) motion.reset();
+      return motion.begin(batch, angle, clock.timeMs);
+    },
+    finish: motion.finish.bind(motion),
+  };
 }
 
 function sequence(motion?: MotionOptions, intervalMs = 32) {
@@ -125,7 +137,7 @@ describe('DeviceMotion cues', () => {
     const path = panPath(520, 40, 17, 0.7);
     const options = { gyro: true, captureLagMs: 70 };
     const ring = new MotionRing(options);
-    const motion = new PoseMotion(options);
+    const motion = timedMotion(options);
     let next = 0;
     for (let i = 0; i <= 4; i++) {
       const t = 165 + 32 * i;
@@ -299,7 +311,7 @@ describe('DeviceMotion cues', () => {
     (capture) => {
       const options = { gyro: true };
       const ring = new MotionRing(options);
-      const motion = new PoseMotion(options);
+      const motion = timedMotion(options);
       for (let t = 950; t <= 1050; t += 5) ring.push(sample(0, 0, 125), t);
       const first = ring.read(1000);
       motion.begin(first, 0, 1000, null);
@@ -381,7 +393,7 @@ describe('DeviceMotion cues', () => {
   it('maps landscape device axes, aligns to captureTime, and rejects dynamic or stale gravity', () => {
     const options = { gyro: true, gravity: true };
     const ring = new MotionRing(options);
-    const motion = new PoseMotion(options);
+    const motion = timedMotion(options);
     for (let t = 0; t <= 200; t += 5) {
       ring.push(t <= 120 ? sample(100, 0, 0, 5.886, 0, 7.848) : sample(-100, 0, 0, 0, 0, 15), t);
     }

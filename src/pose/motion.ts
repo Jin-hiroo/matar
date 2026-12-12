@@ -32,6 +32,26 @@ function row(s: MotionSamples, i: number): number {
   return ((s.next + i - s.count) * MOTION_STRIDE + s.data.length) % s.data.length;
 }
 
+/** Shared event-clock instant for guided search and phone motion (§5.8).
+ * VideoFrame timestamps have an arbitrary origin, so use only their intervals.
+ * A false return breaks prediction before either stage sees the frame. */
+export class PredictionClock {
+  timeMs = NaN;
+  private hasCapture = false;
+
+  tick(shownMs: number, dtMs: number | null, captureMs?: number, lagMs = 0): boolean {
+    const previous = this.timeMs;
+    const direct = captureMs !== undefined && Number.isFinite(captureMs);
+    const next = direct ? captureMs : previous + (dtMs ?? 0);
+    const estimate = shownMs - lagMs;
+    const drifted = !direct && !(Math.abs(next - estimate) <= FRESH_MS);
+    this.timeMs = drifted ? estimate : next;
+    const continuous = !!dtMs && direct === this.hasCapture && !drifted && next > previous;
+    this.hasCapture = direct;
+    return continuous;
+  }
+}
+
 export class PoseMotion {
   private readonly up: Vec3 = [0, 0, 0];
   private readonly hint: PoseOptions = { upCamera: this.up };
@@ -49,7 +69,6 @@ export class PoseMotion {
   private c = 1;
   private s = 0;
   private timeMs = NaN;
-  private hasCapture = false;
   readonly history = { disagreements: 0 };
   private visualMs = -Infinity;
   private last = new Float64Array(16);
@@ -70,6 +89,7 @@ export class PoseMotion {
   }
 
   reset(): void {
+    this.samples.count = this.samples.next = 0;
     this.history.disagreements = 0;
     this.visualMs = -Infinity;
     this.lastMs = NaN;
@@ -82,13 +102,11 @@ export class PoseMotion {
   begin(
     batch: MotionBatch | undefined,
     angleDeg: number,
-    shownMs: number,
-    dtMs: number | null,
+    timeMs: number,
   ): PoseOptions | undefined {
     const samples = this.samples;
-    if (!batch || !dtMs || batch.generation !== samples.generation || angleDeg !== this.angleDeg) {
+    if (!batch || batch.generation !== samples.generation || angleDeg !== this.angleDeg) {
       this.reset();
-      samples.count = samples.next = 0;
       if (!batch) return;
       samples.generation = batch.generation;
       this.angleDeg = angleDeg;
@@ -104,15 +122,6 @@ export class PoseMotion {
       samples.next = (samples.next + 1) % MOTION_ROWS;
       if (samples.count < MOTION_ROWS) samples.count++;
     }
-    // VideoFrame.timestamp has an arbitrary origin. Use rVFC captureTime
-    // when available, else anchor once and advance by the shutter intervals.
-    const capture = batch.captureTimeMs;
-    const estimate = shownMs - (this.options.captureLagMs ?? 0);
-    const hasCapture = capture !== undefined && Number.isFinite(capture);
-    const next = hasCapture ? capture : this.timeMs + (dtMs ?? 0);
-    const drifted = !hasCapture && !(Math.abs(next - estimate) <= FRESH_MS);
-    // Never integrate across a clock change or a fallback re-anchor.
-    if (hasCapture !== this.hasCapture || drifted || !(next > this.timeMs)) this.reset();
     // The result for the previous frame has now passed the main-thread
     // filter. A rejected jump advances neither the anchor nor its clock.
     if (this.pending && !batch.rejectedPrevious) {
@@ -122,8 +131,7 @@ export class PoseMotion {
       this.lastMs = this.timeMs;
     }
     this.pending = false;
-    this.hasCapture = hasCapture;
-    this.timeMs = drifted ? estimate : next;
+    this.timeMs = timeMs;
     if (!this.options.gravity) return;
     let nearest = -1;
     let distanceMs = FRESH_MS;

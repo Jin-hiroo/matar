@@ -55,6 +55,7 @@ export function createHost(post: Post, stages: Stages): (msg: MainToWorker) => P
               msg.screenAngleDeg,
               typeof vf.timestamp === 'number' ? vf.timestamp / 1000 : undefined,
               msg.motion,
+              msg.captureTimeMs,
             );
             postResult(post, result, intrinsics);
           } else if (msg.gray) {
@@ -75,6 +76,7 @@ export function createHost(post: Post, stages: Stages): (msg: MainToWorker) => P
               msg.screenAngleDeg,
               undefined,
               msg.motion,
+              msg.captureTimeMs,
             );
             result.returned = g.data;
             postResult(post, result, intrinsics);
