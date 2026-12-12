@@ -172,6 +172,33 @@ describe('renderBoard', () => {
     expect(v).toBeLessThan(210);
   });
 
+  it('keeps subpixel ink and matches exhaustive sampling outside projected patches', () => {
+    // A quarter-pixel stroke between the centre and corner probes at 1 px/mm.
+    const options = {
+      board: ONE_TAG,
+      intrinsics: { width: 96, height: 80, fx: 500, fy: 500, cx: 48, cy: 40 },
+      boardFromCamera: ABOVE,
+      patches: [
+        { centerMm: [24.25, 0] as Vec2, sizeMm: [0.25, 2] as Vec2, rotationDeg: 0 },
+        { centerMm: [-42, 30] as Vec2, sizeMm: [21, 7] as Vec2, rotationDeg: 32 },
+      ],
+    };
+    expect(renderBoard(options).data[40 * 96 + 72]).toBe(185);
+    const blurred = {
+      ...options,
+      boardFromCamera: [ABOVE, lookAtPose([130, 430, 95], [10, 0, 0])],
+      noiseSigma: 2,
+      blurSigmaPx: 0.8,
+      seed: 15,
+    };
+    // A finite sheet bypasses the blank-paper shortcut.
+    const reference = renderBoard({
+      ...blurred,
+      pageMm: { min: [-500, -500], max: [500, 500] },
+    });
+    expect(renderBoard(blurred).data).toEqual(reference.data);
+  });
+
   it('renders 1280 × 720 with clutter in reasonable time', () => {
     const tags = Array.from({ length: 12 }, (_, i) => ({
       id: i,

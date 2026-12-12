@@ -370,14 +370,19 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
 
 ## Later (not v0.1)
 
-ROI tracking · WASM SIMD stages · a degrees-of-freedom-aware ambiguity
+- [x] **ROI tracking** (opt-in, ARCHITECTURE.md §4.3). Seeded ID and corner
+      comparison with full detection, same-frame fallback and refresh tested.
+- [x] **Quick pans from blurred tag outlines** (opt-in, §4.3). Three synthetic
+      10 ms frames without decoded tags recovered at 132°/s within 0.5 mm
+      and 0.1°. Wrong matches and inconsistent fits rejected. Device clip
+      validation is still open under DV5.
+
+WASM SIMD stages · a degrees-of-freedom-aware ambiguity
 threshold for single small tags (§5.2) · worker-side `MediaStreamTrackProcessor` ·
 principal point and k1 in the focal bundle · per-tile offset estimation for
 tiled boards · gravity to break the planar ambiguity · more families ·
 frame intervals snapped to the camera's frame period where only display times
 exist (§5.7 step 5) · a rolling-shutter-aware overlay for content far from the
-middle of the mat (§5.7) · a pose from tags blurred past decoding (their
-outlines, matched to the board by where the last pose puts them), for the
-middle of a quick pan at a 10 ms exposure (DEVICE-TESTS.md 2026-11-13) · poses
+middle of the mat (§5.7) · poses
 carried through frames without tags by the phone's gyroscope, where it has
 one.

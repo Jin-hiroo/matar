@@ -34,6 +34,7 @@
  * The stages are injected (`Stages`) so tests can use fakes; the defaults are
  * in `./stages.ts`.
  */
+import { Regions } from '../detect/regions.js';
 import type {
   Board,
   BoardPose,
@@ -52,8 +53,12 @@ import type {
 } from '../types.js';
 import { readFrameIndex } from './gray.js';
 
+interface WorkerDetector extends Detector {
+  rememberForAuto?(detections: readonly TagDetection[]): void;
+}
+
 export interface Stages {
-  createDetector(opts: DetectorOptions): Detector;
+  createDetector(opts: DetectorOptions): WorkerDetector;
   estimatePose(
     detections: readonly TagDetection[],
     board: Board,
@@ -88,7 +93,8 @@ const NO_MOTION_MS = 1e6;
 
 export class FrameProcessor {
   private board: Board;
-  private detector: Detector | null = null;
+  private detector: WorkerDetector | null = null;
+  private regions?: Regions;
   private readonly sizes = new Map<string, SizeState>();
   /** by frame size and screen angle */
   private readonly shutters = new Map<string, ShutterEstimator>();
@@ -111,11 +117,13 @@ export class FrameProcessor {
   ) {
     this.board = board;
     this.provided = intrinsics;
+    if (options.roi || options.quickPan) this.regions = new Regions(board, options);
   }
 
   setBoard(board: Board): void {
     this.board = board;
     this.detector?.setIds(board.tags.map((t) => t.id));
+    if (this.regions) this.regions = new Regions(board, this.options);
     this.previous = undefined;
     for (const s of this.sizes.values()) s.focal.reset();
     // the readout is the camera's, not the board's: keep it, forget the last frame's corners
@@ -130,6 +138,7 @@ export class FrameProcessor {
       this.provided = null;
     }
     this.sizes.delete(key);
+    this.regions?.reset();
   }
 
   /** Intrinsics in use for a frame size (creating the prior/provided state on first use). */
@@ -157,28 +166,37 @@ export class FrameProcessor {
     }
 
     const detector = this.detectorFor(width, height);
-    const detections = detector.detect(gray);
+    const k = state.focal.intrinsics;
+    const motionMs = this.tick(timestampMs, captureMs);
+    const shutterKey = `${key}@${screenAngleDeg}`;
+    if (this.regions && shutterKey !== this.shutterKey) this.regions.reset();
+    const decoded = this.regions?.detect(gray, k, motionMs);
+    if (decoded) detector.rememberForAuto?.(decoded);
+    const detections = decoded ?? detector.detect(gray);
+    const outlines =
+      !detections.length && this.regions ? this.regions.outlines(gray, k, motionMs) : null;
     const t1 = now();
 
-    const k = state.focal.intrinsics;
     const focalSource = state.focal.source;
-    const shutter = this.shutterFor(`${key}@${screenAngleDeg}`);
+    const shutter = this.shutterFor(shutterKey);
     const readoutMs = shutter.readoutMs;
-    const motionMs = this.tick(timestampMs, captureMs);
     const moved = shutter.correct(detections, motionMs, width, height);
     const corrects = this.options.rollingShutter !== false;
-    const tags = corrects ? moved : detections;
-    const pose = tags.length ? this.stages.estimatePose(tags, this.board, k, this.previous) : null;
+    const tags = outlines ?? (corrects ? moved : detections);
+    let pose = tags.length ? this.stages.estimatePose(tags, this.board, k, this.previous) : null;
+    if (outlines && pose && !this.regions?.agrees(pose)) pose = null;
     this.previous = pose?.boardFromCamera ?? this.previous;
-    if (pose && corrects) shutter.add(pose, this.board, k);
+    this.regions?.remember(pose, motionMs, !outlines);
+    if (pose && !outlines && corrects) shutter.add(pose, this.board, k);
     const t2 = now();
 
     let intrinsicsMsg: IntrinsicsMessage | null = null;
     const skew = shutter.skewPx;
     const still = skew !== null && skew <= STILL_SKEW_SIDES * Math.max(width, height);
-    if (pose && still && this.options.autoFocal) {
+    if (pose && !outlines && still && this.options.autoFocal) {
       const est = state.focal.add(pose, tags, this.board);
       if (est) {
+        this.regions?.reset();
         intrinsicsMsg = {
           type: 'intrinsics',
           intrinsics: est.intrinsics,
@@ -266,7 +284,7 @@ export class FrameProcessor {
     return s;
   }
 
-  private detectorFor(width: number, height: number): Detector {
+  private detectorFor(width: number, height: number): WorkerDetector {
     if (!this.detector) {
       const o = this.options;
       const opts: DetectorOptions = {
