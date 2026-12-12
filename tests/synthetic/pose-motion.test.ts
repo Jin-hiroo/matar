@@ -147,6 +147,54 @@ describe('DeviceMotion cues', () => {
     throw new Error('seed 74 gave no mirror solution');
   });
 
+  it.each(['visual', 'continuous', 'loss'])(
+    'recovers from a noisy mirror initialization (%s)',
+    (scenario) => {
+      const tag = singleTag(20);
+      const truth = lookAtPose([0, 520, 300], [0, 0, 0]);
+      const noise = normalSampler(mulberry32(74));
+      const motion = scenario === 'visual' ? undefined : { gyro: true };
+      const ring = new MotionRing(motion ?? {});
+      let detections: TagDetection[] = [];
+      const processor = new FrameProcessor(
+        { ...defaultStages, createDetector: () => ({ detect: () => detections, setIds() {} }) },
+        tag,
+        k,
+        { motion, fovPriorDeg: 65, autoFocal: false, debug: false, rollingShutter: false },
+      );
+      let id = 0;
+      function frame(tags: TagDetection[]) {
+        detections = tags;
+        const t = 32 * ++id;
+        ring.push(sample(0), t);
+        return processor.process(gray, id, t, info, 0, 0, undefined, ring.read(t)).result.pose;
+      }
+      let wrong: TagDetection[] | undefined;
+      for (let i = 0; i < 200; i++) {
+        const noisy = observe(tag, k, truth, noise, 0.3);
+        const fit = defaultStages.estimatePose(noisy, tag, k)!;
+        if (poseError(fit.boardFromCamera, truth).rotDeg > 30) {
+          wrong = noisy;
+          break;
+        }
+      }
+      expect(poseError(frame(wrong!)!.boardFromCamera, truth).rotDeg).toBeGreaterThan(30);
+      const clean = observe(tag, k, truth, null, 0);
+      if (scenario === 'loss') {
+        for (let i = 0; i < 12; i++) expect(frame([])).toBeNull();
+      } else if (scenario === 'continuous') {
+        // A single lucky residual should not override a recent prior.
+        expect(poseError(frame(clean)!.boardFromCamera, truth).rotDeg).toBeGreaterThan(30);
+        frame(clean);
+      }
+      for (let i = 0; i < 5; i++) {
+        const error = poseError(frame(clean)!.boardFromCamera, truth);
+        expect(error.posMm).toBeLessThan(1e-4);
+        expect(error.rotDeg).toBeLessThan(1e-4);
+      }
+    },
+  );
+
   it('carries a turn over missed tags on the capture clock and expires without refreshing the anchor', () => {
     const s = sequence({ gyro: true, maxCarryMs: 100 });
     const rate = sample(0, 0, 125);

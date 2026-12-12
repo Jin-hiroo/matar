@@ -92,8 +92,9 @@ Missing or denied sensors leave the visual path available.
   `MatarThree.update().carriedMs` also covers ordinary holds and spikes.
 - `gravity` breaks ties between planar pose solutions. Pure-stage callers
   can supply `estimatePose` with `options.upCamera`, a unit vector pointing
-  up in GL camera coordinates. Set `options.ambiguityRatio` to use a fixed
-  ratio in place of the default single-tag noise floor (§5.2 of ARCHITECTURE.md).
+  up in GL camera coordinates. The visual-only path keeps the 1.5 ratio.
+  Motion samples or an up cue enable the single-tag noise floor. An explicit
+  `options.ambiguityRatio` always uses a fixed ratio (§5.2 of ARCHITECTURE.md).
 
 ## 5. Budgets (enforced or measured)
 

@@ -34,7 +34,7 @@
  * The stages are injected (`Stages`) so tests can use fakes; the defaults are
  * in `./stages.ts`.
  */
-import type { PoseOptions } from '../pose/estimate.js';
+import type { AmbiguityHistory, PoseOptions } from '../pose/estimate.js';
 import { PoseMotion } from '../pose/motion.js';
 import type {
   Board,
@@ -63,6 +63,7 @@ export interface Stages {
     intrinsics: CameraIntrinsics,
     previous?: Mat4,
     options?: PoseOptions,
+    history?: AmbiguityHistory,
   ): BoardPose | null;
   createFocalEstimator(initial: {
     intrinsics: CameraIntrinsics;
@@ -116,7 +117,8 @@ export class FrameProcessor {
   ) {
     this.board = board;
     this.provided = intrinsics;
-    if (options.motion) this.motion = new PoseMotion(options.motion);
+    if (options.motion?.gyro || options.motion?.gravity)
+      this.motion = new PoseMotion(options.motion);
   }
 
   setBoard(board: Board): void {
@@ -178,8 +180,16 @@ export class FrameProcessor {
     const corrects = this.options.rollingShutter !== false;
     const tags = corrects ? moved : detections;
     const hint = this.motion?.begin(samples, screenAngleDeg, timestampMs, this.lastDtMs);
+    if (samples && this.motion && !this.motion.recentPose) this.previous = undefined;
     const pose = tags.length
-      ? this.stages.estimatePose(tags, this.board, k, this.previous, hint)
+      ? this.stages.estimatePose(
+          tags,
+          this.board,
+          k,
+          this.previous,
+          hint,
+          samples && this.motion?.history,
+        )
       : null;
     const gyroPose = this.motion?.finish(samples, pose?.boardFromCamera);
     this.previous = pose?.boardFromCamera ?? this.previous;

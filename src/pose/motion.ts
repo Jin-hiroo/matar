@@ -35,6 +35,8 @@ export class PoseMotion {
   private timeMs = NaN;
   private hasCapture = false;
   private dtMs = 0;
+  readonly history = { disagreements: 0 };
+  private visualMs = -Infinity;
   private readonly last = new Float64Array(16);
   private anchored = false;
   ageMs = 0;
@@ -44,7 +46,13 @@ export class PoseMotion {
     this.limitMs = options.gyro ? Math.min(250, options.maxCarryMs ?? 150) : 0;
   }
 
+  get recentPose(): boolean {
+    return this.timeMs - this.visualMs <= 250;
+  }
+
   reset(): void {
+    this.history.disagreements = 0;
+    this.visualMs = -Infinity;
     this.anchored = false;
     this.ageMs = this.remainingMs = 0;
     this.timeMs = NaN;
@@ -104,6 +112,8 @@ export class PoseMotion {
 
   /** Column-major GL boardFromCamera in mm. Undefined uses the usual filter, null ends carry. */
   finish(samples: MotionSamples | undefined, raw: Mat4 | undefined): Mat4 | null | undefined {
+    if (raw) this.visualMs = this.timeMs;
+    else this.history.disagreements = 0;
     if (!samples || !(this.limitMs > 0)) return;
     const dtMs = this.dtMs;
     if (raw && this.ageMs) this.remainingMs = BLEND_MS;

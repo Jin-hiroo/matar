@@ -30,7 +30,11 @@
 
 - Corrected the live and replay rotation rates and synthetic fixtures to
   [W3C DeviceMotion order](https://www.w3.org/TR/orientation-event/#devicemotionrotationrate).
-  All nine signed axis tests at 0?, 90? and 270? failed before the fix.
+  All nine signed axis tests at 0°, 90° and 270° failed before the fix.
 - Reproduced 16 ms of reported carry for 32 ms of capture time. The canvas
-  regression now checks a full 4? turn and expiry at the next frame with a
+  regression now checks a full 4° turn and expiry at the next frame with a
   50 ms limit. Clock reversals, repeats and source changes reset prediction.
+- Seed 74 reproduced a 599.08 mm mirror error in all three sequences. The
+  visual-only ratio now recovers immediately. With sensor samples, three
+  consecutive ratio wins override the floor, and the first clean frame
+  after 384 ms of loss recovers without the stale prior.

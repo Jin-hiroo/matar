@@ -37,7 +37,7 @@ export interface PoseOptions {
   inlierPx?: number;
   /** Huber threshold of the refinement, px (default 1.5) */
   huberPx?: number;
-  /** Fixed error ratio e₂/e₁. Overrides the default noise floor for one tag. */
+  /** Fixed error ratio e₂/e₁. Overrides the motion noise floor for one tag. */
   ambiguityRatio?: number;
   /** Unit vector opposite gravity in GL camera axes. Only for a horizontal mat. */
   upCamera?: Vec3;
@@ -140,6 +140,23 @@ export function estimatePose(
   previous?: Mat4,
   options: PoseOptions = {},
 ): BoardPose | null {
+  return estimateTrackedPose(detections, board, intrinsics, previous, options);
+}
+
+/** One per motion-enabled tracker. Count consecutive single-tag fits held by the floor alone. */
+export interface AmbiguityHistory {
+  disagreements: number;
+}
+
+/** Worker variant with optional continuity across frames. Previous is GL boardFromCamera, column-major, mm. */
+export function estimateTrackedPose(
+  detections: readonly TagDetection[],
+  board: Board,
+  intrinsics: CameraIntrinsics,
+  previous?: Mat4,
+  options: PoseOptions = {},
+  history?: AmbiguityHistory,
+): BoardPose | null {
   const corners = boardCorners(board);
   const rejected: number[] = [];
   ensureCapacity(detections.length);
@@ -198,7 +215,7 @@ export function estimatePose(
   }
 
   // 3. fit
-  let fit = fitTags(nTags, intrinsics, havePrev, options);
+  let fit = fitTags(nTags, intrinsics, havePrev, options, history);
   if (!fit) return null;
 
   // 4. drop tags far worse than the rest, refit once
@@ -217,7 +234,7 @@ export function estimatePose(
     }
     if (dropped > 0) {
       if (dropped === fit.nTags) return null;
-      fit = fitTags(nTags, intrinsics, havePrev, options);
+      fit = fitTags(nTags, intrinsics, havePrev, options, history);
       if (!fit) return null;
     }
   }
@@ -242,6 +259,7 @@ function fitTags(
   k: CameraIntrinsics,
   havePrev: boolean,
   options: PoseOptions,
+  history?: AmbiguityHistory,
 ): Fit | null {
   // gather points; centre the board points for IPPE
   let n = 0;
@@ -294,34 +312,49 @@ function fitTags(
     } else other = f;
   }
   if (!best) return null;
+  let disagreements = 0;
   if (other && (havePrev || options.upCamera)) {
-    let limitPx = (options.ambiguityRatio ?? 1.5) * best.rmsPx;
-    if (fitted === 1 && options.ambiguityRatio === undefined) {
+    const ratioPx = (options.ambiguityRatio ?? 1.5) * best.rmsPx;
+    let limitPx = ratioPx;
+    if (fitted === 1 && options.ambiguityRatio === undefined && (history || options.upCamera)) {
       // RMS per corner after fitting six parameters to 2n coordinates.
       // A lucky near-zero best residual makes a ratio alone unreliable.
       const dof = 2 * n - 6;
       limitPx = Math.max(limitPx, 3 * 0.3 * Math.sqrt(dof / n));
     }
-    if (other.rmsPx < limitPx && preferOther(best, other, havePrev, options.upCamera)) best = other;
+    if (other.rmsPx < limitPx) {
+      const gravity = options.upCamera && gravityPreference(best, other, options.upCamera);
+      if (gravity === true) best = other;
+      else if (
+        gravity === undefined &&
+        havePrev &&
+        rotationAngleBetween(other.problem.r, rPrev) < rotationAngleBetween(best.problem.r, rPrev)
+      ) {
+        // One small residual can be luck. Three consecutive ratio wins
+        // overturn continuity, without overriding an independent up cue.
+        if (history && other.rmsPx >= ratioPx) disagreements = history.disagreements + 1;
+        if (disagreements < 3) best = other;
+        else disagreements = 0;
+      }
+    }
   }
+  if (history) history.disagreements = disagreements;
   // fill per-point errors for the caller
   best.problem.squaredErrors(fitErr2);
   return best;
 }
 
 /** Column Y of each row-major cameraFromBoard rotation is board up in CV axes. */
-function preferOther(best: Fit, other: Fit, havePrev: boolean, up?: Vec3): boolean {
+function gravityPreference(best: Fit, other: Fit, up: Vec3): boolean | undefined {
   const a = best.problem.r;
   const b = other.problem.r;
-  if (up) {
-    glToCvPoint(up, upCv);
-    const x = upCv[0]!, y = upCv[1]!, z = upCv[2]!; // prettier-ignore
-    const da = a[1]! * x + a[4]! * y + a[7]! * z;
-    const db = b[1]! * x + b[4]! * y + b[7]! * z;
-    // Ignore weak or inconsistent evidence (neither normal within about 20°).
-    if (Math.max(da, db) > 0.94 && Math.abs(da - db) > 0.02) return db > da;
-  }
-  return havePrev && rotationAngleBetween(b, rPrev) < rotationAngleBetween(a, rPrev);
+  glToCvPoint(up, upCv);
+  const x = upCv[0]!, y = upCv[1]!, z = upCv[2]!; // prettier-ignore
+  const da = a[1]! * x + a[4]! * y + a[7]! * z;
+  const db = b[1]! * x + b[4]! * y + b[7]! * z;
+  // Ignore weak or inconsistent evidence (neither normal within about 20°).
+  if (Math.max(da, db) > 0.94 && Math.abs(da - db) > 0.02) return db > da;
+  return undefined;
 }
 
 /**
