@@ -1,15 +1,27 @@
 # Pose lane
 
-- Branch `feat/pose-imu-ambiguity` from `f354bf7`. Baseline recorded in
-  [pose-lane-baseline.md](pose-lane-baseline.md) before source edits.
-- Single-tag tests passed. With a previous pose the noise floor cut wrong
-  branches from 63 to 0 across 500 seeded views. Up alone also gave 0.
-  The Android replay still has 20 spikes. Pose consensus can finish as
-  soon as all tags agree, preserving the same mask.
-- Tracker, worker, renderer and demo are wired. Six motion tests and
-  60 tracker and renderer tests pass. Lint, typecheck and size pass.
-- The first full run hit two timing checks under CPU contention. Retrying
-  with two workers. Fixed a Windows clipboard newline in the demo test.
-  Full Playwright rerun and final measurements pending.
-- Keep the recorded Android session as a no-rate regression case. Phone
-  verification remains with the maintainer.
+- Branch `feat/pose-imu-ambiguity` from `f354bf7`. See the
+  [benchmark and replay report](pose-lane-baseline.md) for the clean main,
+  exhaustive search and early-exit results.
+- Single-tag ambiguity (`ba656a5`). With a previous pose, the noise floor
+  reduced wrong branches from 63 to 0 across 500 seeded views. Measured
+  up alone with the floor also gave 0.
+- Opt-in motion (`7e13832`, `cf9e497`). The worker handles gravity,
+  gyro carry and the 80 ms return blend. The tracker reads the sensor
+  ring only when enabled. Permission stays with the integrator. Both
+  three.js modes and the demo report carry age.
+- Eight motion tests pass, including the 150 ms default, the 250 ms cap,
+  silent sensors and a synthetic accelerating pan (`77d2e9e`).
+- Kept `7008f49`. Replay frame median / p95 / max fell from
+  0.5324 / 1.1336 / 2.4224 ms on main to 0.2888 / 0.6110 / 1.7214 ms.
+  All 1,599 replayed pose and drawing results match main and exhaustive
+  search exactly. Both comparisons retain 1,158 poses and 20 spikes.
+- Lint, typecheck, size and all 17 Playwright tests passed. The
+  fake camera had a pose on 67/67 late frames, worst 0.51 mm / 0.077°.
+- Two normal Vitest runs passed 419/420. The only remaining failure was
+  the existing 3 s rendering budget at `src/synth/synth.test.ts:202`.
+  A single-worker rerun of that file took 3.43 s for the render alone.
+  The test imports the synthetic renderer and tags, both unchanged from
+  main. It does not estimate a pose. The budget and renderer are unchanged.
+- No physical phone was used. The Android recording contains no rotation
+  rates. Live gyro alignment and demo smoothness still need a device check.
