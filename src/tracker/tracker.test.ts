@@ -302,6 +302,13 @@ describe('tracker', () => {
     expect(gap?.smoothed?.[1]).toBeCloseTo(Math.sin((8 * Math.PI) / 180), 8);
     expect(gap?.carriedMs).toBe(64);
     expect(frame(196, null)?.smoothed).toBeNull();
+    frame(228, pose(1));
+    frame(260, null);
+    const rejected = frame(292, pose(201));
+    expect(rejected).toMatchObject({ gyro: 'carried', carriedMs: 64 });
+    expect(rejected?.pose?.boardFromCamera[12]).toBe(201);
+    expect(rejected?.smoothed?.[12]).toBe(1);
+    expect(frame(324, null)?.smoothed).toBeNull();
     tracker.stop();
   });
 

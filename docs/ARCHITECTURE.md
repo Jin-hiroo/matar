@@ -671,7 +671,12 @@ an orientation change or a non-forward clock breaks the chain.
 4. The raw pose, shutter calibration and focal estimator never consume
    predictions. Only the display pose (`smoothed`, even with smoothing
    disabled) uses the gyro result. Reset the filter so the old hold does
-   not gate reacquisition. On return, keep turning and blend to the
+   not gate reacquisition. During carry or blend, compare a returning fit
+   with the gyro prediction. Beyond 20 mm or 5°, wait for two consecutive
+   fits within those tolerances of each other. Until then report the raw
+   fit but keep carrying on the original budget and exclude it from
+   calibration and visual prediction. Only an accepted raw fit renews the
+   anchor, never the display blend. On acceptance, keep turning and blend to the
    measurement along the shortest arc and linearly in position over 80 ms
    including the first return interval. Without coverage use the measurement
    directly. `PoseEvent.gyro` is `'carried'` or `'blending'`, with

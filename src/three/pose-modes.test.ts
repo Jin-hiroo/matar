@@ -83,6 +83,15 @@ function tagsSeen(n: number, line = false): TagDetection[] {
 }
 
 describe('pose source', () => {
+  it('keeps a gated raw return out of a queued draw after pause', () => {
+    const { tracker, camera, ar } = setup({ background: 'none' });
+    tracker.pose(1, pose(0, 8), K, pose(240, 60), 100, 32, [], [], 64);
+    tracker.dispatchEvent(new Event('state'));
+    expect(ar.update().carriedMs).toBe(64);
+    expect(yaw(camera.quaternion)).toBeCloseTo(8);
+    ar.dispose();
+  });
+
   it('draws gyro carry once and keeps its capture age through a skipped render', () => {
     for (const kind of ['raw', 'smoothed'] as const) {
       const { tracker, camera, ar } = setup({ pose: kind, background: 'none' });
