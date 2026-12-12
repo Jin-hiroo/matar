@@ -572,6 +572,50 @@ real. Still open: why the estimator finds an x readout there, a phone whose
 frames are skewed more, and whether `VideoFrame.timestamp` is a capture clock
 on iOS Safari (if not, step 5 falls back to display times there).
 
+### 5.8 Optional DeviceMotion cues (`src/tracker/motion.ts`, `src/pose/motion.ts`)
+
+Both `motion.gyro` and `motion.gravity` default off. The integrator handles
+permission in a user gesture (RESEARCH.md §1.6). Only while running with
+either enabled, the tracker listens to `devicemotion`. Its fixed ring stores
+32 event timestamps in ms and device-axis readings. One reusable snapshot
+per frame goes with the frame message. No sensor messages between frames.
+The worker does all integration. A pause, a new board, a camera restart,
+an orientation change or a non-forward clock breaks the chain.
+
+1. Use the frame callback's `captureTime` on the event clock when available,
+   including late grabs. Otherwise anchor at display time less
+   `motion.captureLagMs` (default 0), advance by the §5.7 intervals and
+   re-anchor if disagreement exceeds 40 ms. Never subtract a sensor timestamp
+   from a `VideoFrame.timestamp` whose origin is unknown. A wrong delay can
+   shift the predicted turn, especially when the phone reverses.
+2. For a rear camera, rotate device x, y by the screen angle into GL camera
+   axes. For `gravity` use the nearest acceleration including gravity within
+   40 ms, magnitude 8.8–10.8 m/s² and |z| > 1 m/s². Assuming a level sheet
+   and a downward view, orient up towards GL +Z and normalize it for §5.2.
+   A rotation rate is unnecessary. Linear acceleration can bias this cue.
+3. For `gyro`, integrate beta, gamma, alpha (x, y, z in °/s) over each
+   capture interval. Split at sample midpoints and right-multiply each
+   local Rodrigues rotation into the last GL camera rotation. Keep the
+   camera centre fixed in mm. Require two samples and coverage within
+   40 ms throughout. Missing rates before a carry leave §5.6 and §7.2
+   unchanged. After a carry starts, lost coverage or expiry ends tracking.
+   `maxCarryMs` defaults to 150 ms and cannot exceed 250 ms.
+4. The raw pose, shutter calibration and focal estimator never consume
+   predictions. Only the display pose (`smoothed`, even with smoothing
+   disabled) uses the gyro result. Reset the filter so the old hold does
+   not gate reacquisition. On return, keep turning and blend to the
+   measurement along the shortest arc and linearly in position over 80 ms
+   including the first return interval. Without coverage use the measurement
+   directly. `PoseEvent.gyro` is `'carried'` or `'blending'`, with
+   `carriedMs` the age since a measurement or 0 respectively. Both renderer
+   modes use the result directly. Live mode still adds its video lead.
+
+Demo flags `?gyro&carry=150` and `?gravity` enable the respective cues.
+`?gyro=200` sets a 200 ms prediction limit independently of the visibility
+limit `?carry=`. The recorder's Start tap already handles permission. Tests
+are synthetic. The November Android recording has no rotation rates, and
+the replay command reprocesses visual detections only.
+
 ## 6. Camera, frames and the worker (`src/camera/`, `src/worker/`, `src/tracker/`)
 
 Sources for everything below: RESEARCH.md §1.
@@ -762,10 +806,12 @@ normative types are `MainToWorker`, `WorkerToMain` and `WorkerOptions` in
 
 - main → worker: `init` (board, intrinsics or null → prior from the first
   frame, options), `board`, `intrinsics` (provided/prior), `frame` (frameId,
-  timestampMs, display size and screen angle, and exactly one of a transferred
+  timestampMs, display size and screen angle, optional `motion` samples (§5.8)
+  and exactly one of a transferred
   `videoFrame` or a transferred `gray` buffer), `dispose`.
 - worker → main: `ready`; `result` (frameId, timestampMs, analysed size,
-  detections as detected, the raw pose, **the intrinsics and `focalSource` the
+  detections as detected, the raw pose, optional `gyroPose` and `carriedMs`
+  (§5.8), **the intrinsics and `focalSource` the
   frame was solved with**, `readoutMs` (the rolling-shutter readout in use,
   §5.7; absent means [0, 0]), `motionDtMs` (the interval to the frame before
   that its motion was timed over, §5.7 step 5; null for the first frame or a
@@ -956,7 +1002,9 @@ of 1158 poses were still taken for spikes, all in quick pans, on frames where
 blur had left 1–6 tags; replayed with the trusted poses above, 20 are (18 from
 1–3 tags).
 
-**Carried poses.** A frame without a pose of its own (and one whose pose was
+**Carried poses.** With a gyro result (§5.8) the camera already represents
+the capture instant, so the renderer uses its pose and age directly.
+Otherwise a frame without a pose of its own (and one whose pose was
 taken for a spike) is drawn with the last two poses carried on at constant
 velocity, for as long as the filter's loss hold keeps `tracking` true
 (300 ms). That is right for a frame or two of steady motion and wrong when the
@@ -1058,6 +1106,8 @@ export type {
   LensKind,
   ExposureState,
   CameraExposure,
+  MotionOptions,
+  MotionSamples,
   TrackerOptions,
   TrackerStats,
   Tracker,

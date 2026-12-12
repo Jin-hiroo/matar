@@ -296,6 +296,20 @@ export class MatarThree {
       return;
     }
     const t = this.motionOf.get(e) ?? e.timestampMs; // every event went through onPose
+    if (e.gyro && e.smoothed) {
+      // Already advanced to this capture. Do not extrapolate the old visual
+      // velocity over it, or test a recovering measurement against that velocity.
+      this.jumps = 0;
+      this.checked = false;
+      this.carriedMs = e.carriedMs ?? 0;
+      this.lastOwnMs = t - this.carriedMs;
+      if (this.mode === 'live') this.addSample(t, e.timestampMs, e.smoothed);
+      else {
+        this.samples.length = 0;
+        setPose(this.camera, e.smoothed);
+      }
+      return;
+    }
     let own = false;
     // a quick turn changes speed by more than the gate allows from one frame to the
     // next: a pose from enough tags is taken as it is (DEVICE-TESTS.md 2026-11-13)
