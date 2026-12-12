@@ -113,7 +113,7 @@ export class FrameProcessor {
   ) {
     this.board = board;
     this.provided = intrinsics;
-    if (options.roi) this.regions = new Regions(board, options);
+    if (options.roi || options.quickPan) this.regions = new Regions(board, options);
   }
 
   setBoard(board: Board): void {
@@ -167,6 +167,8 @@ export class FrameProcessor {
     const shutterKey = `${key}@${screenAngleDeg}`;
     if (this.regions && shutterKey !== this.shutterKey) this.regions.reset();
     const detections = this.regions?.detect(gray, k, motionMs) ?? detector.detect(gray);
+    const outlines =
+      !detections.length && this.regions ? this.regions.outlines(gray, k, motionMs) : null;
     const t1 = now();
 
     const focalSource = state.focal.source;
@@ -174,17 +176,18 @@ export class FrameProcessor {
     const readoutMs = shutter.readoutMs;
     const moved = shutter.correct(detections, motionMs, width, height);
     const corrects = this.options.rollingShutter !== false;
-    const tags = corrects ? moved : detections;
-    const pose = tags.length ? this.stages.estimatePose(tags, this.board, k, this.previous) : null;
+    const tags = outlines ?? (corrects ? moved : detections);
+    let pose = tags.length ? this.stages.estimatePose(tags, this.board, k, this.previous) : null;
+    if (outlines && pose && !this.regions?.agrees(pose)) pose = null;
     this.previous = pose?.boardFromCamera ?? this.previous;
-    this.regions?.remember(pose, motionMs);
-    if (pose && corrects) shutter.add(pose, this.board, k);
+    this.regions?.remember(pose, motionMs, !outlines);
+    if (pose && !outlines && corrects) shutter.add(pose, this.board, k);
     const t2 = now();
 
     let intrinsicsMsg: IntrinsicsMessage | null = null;
     const skew = shutter.skewPx;
     const still = skew !== null && skew <= STILL_SKEW_SIDES * Math.max(width, height);
-    if (pose && still && this.options.autoFocal) {
+    if (pose && !outlines && still && this.options.autoFocal) {
       const est = state.focal.add(pose, tags, this.board);
       if (est) {
         intrinsicsMsg = {

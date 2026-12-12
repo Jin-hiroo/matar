@@ -7,7 +7,11 @@
  */
 import { mat3Mul, mat3MulTransposeA } from '../math/mat3.js';
 import { mat4FromRotationTranslation, mat4GetRotation } from '../math/mat4.js';
-import { axisAngleFromRotation, rotationFromAxisAngle } from '../math/rotation.js';
+import {
+  axisAngleFromRotation,
+  rotationAngleBetween,
+  rotationFromAxisAngle,
+} from '../math/rotation.js';
 import { boardCorners } from '../pose/estimate.js';
 import { cameraFromBoardCv } from '../pose/frames.js';
 import { getFamilyDef } from '../tags/families.js';
@@ -46,6 +50,8 @@ export class Regions {
   private lastMs = NaN;
   private dtMs = NaN;
   private age = 0;
+  private decodedMs = NaN;
+  private turnRad = 0;
 
   constructor(
     board: Board,
@@ -78,12 +84,13 @@ export class Regions {
     this.age = 0;
   }
 
-  remember(pose: BoardPose | null, ms: number): void {
+  remember(pose: BoardPose | null, ms: number, decoded = true): void {
     if (!pose || pose.usedTagIds.length < MIN_TAGS || !(pose.rmsErrPx <= 1.5)) {
       this.reset();
       return;
     }
     this.older = this.last;
+    if (decoded) this.decodedMs = ms;
     this.last = pose.boardFromCamera;
     this.dtMs = ms - this.lastMs;
     this.lastMs = ms;
@@ -111,6 +118,7 @@ export class Regions {
       mat4GetRotation(b, lastR);
       mat3MulTransposeA(r, lastR, delta);
       axisAngleFromRotation(delta, t);
+      this.turnRad = Math.hypot(t[0]!, t[1]!, t[2]!);
       for (let i = 0; i < 3; i++) t[i] = t[i]! * ratio;
       rotationFromAxisAngle(t, delta);
       mat3Mul(lastR, delta, r);
@@ -139,7 +147,7 @@ export class Regions {
 
   /** Null requests a full-frame pass on this same image. */
   detect(image: GrayImage, k: CameraIntrinsics, ms: number): TagDetection[] | null {
-    if (!this.predict(ms) || ++this.age >= REFRESH) {
+    if (!this.predict(ms) || !this.options.roi || ++this.age >= REFRESH) {
       this.age = 0;
       return null;
     }
@@ -169,14 +177,80 @@ export class Regions {
       if (e < 0 || matcher.id[e] !== d.id || matcher.rot[e] !== 0) continue;
       d.hammingBits = matcher.distance;
       d.margin = reader.margin;
-      for (let i = 0; i < 4; i++) {
-        d.corners[i]![0] = quad[2 * i]!;
-        d.corners[i]![1] = quad[2 * i + 1]!;
-      }
-      found.push(d);
+      this.keep(d);
     }
     if (found.length >= MIN_TAGS && found.length >= visible * 0.8) return found;
     this.age = 0;
     return null;
+  }
+
+  private keep(d: TagDetection): void {
+    for (let i = 0; i < 4; i++) {
+      d.corners[i]![0] = this.quad[2 * i]!;
+      d.corners[i]![1] = this.quad[2 * i + 1]!;
+    }
+    this.found.push(d);
+  }
+
+  /** Only after the full search decoded nothing. These are private pose
+   * correspondences, never reported as decoded IDs or used for calibration. */
+  outlines(image: GrayImage, k: CameraIntrinsics, ms: number): TagDetection[] | null {
+    if (
+      !this.options.quickPan ||
+      !this.older ||
+      ms - this.decodedMs > 235 ||
+      this.turnRad < 0.001 * this.dtMs ||
+      this.turnRad > 0.25
+    )
+      return null;
+    const { found } = this;
+    found.length = 0;
+    for (const tag of this.tags) {
+      if (this.project(tag.mm, k) && this.outline.find(image, this.pixels, this.quad, true)) {
+        tag.detection.margin = 0;
+        tag.detection.hammingBits = 0;
+        this.keep(tag.detection);
+      }
+    }
+    return found.length >= MIN_TAGS ? found : null;
+  }
+
+  /** Reject a poor fit, weak support or a camera jump even at low residual. */
+  agrees(pose: BoardPose): boolean {
+    const used = pose.usedTagIds;
+    if (!(pose.rmsErrPx <= 1) || used.length < MIN_TAGS || used.length < 0.8 * this.found.length)
+      return false;
+    // A row alone leaves tilt poorly constrained. Require the smaller
+    // eigenvalue of the inlier centre covariance to exceed (half a side)².
+    let x = 0,
+      y = 0,
+      xx = 0,
+      yy = 0,
+      xy = 0,
+      side2 = 0;
+    for (const d of this.found) {
+      if (!used.includes(d.id)) continue;
+      const [a, b, c, e] = d.corners;
+      const u = (a[0] + b[0] + c[0] + e[0]) / 4;
+      const v = (a[1] + b[1] + c[1] + e[1]) / 4;
+      x += u;
+      y += v;
+      xx += u * u;
+      yy += v * v;
+      xy += u * v;
+      side2 +=
+        ((a[0] - c[0]) ** 2 + (a[1] - c[1]) ** 2 + (b[0] - e[0]) ** 2 + (b[1] - e[1]) ** 2) / 4;
+    }
+    xx -= (x * x) / used.length;
+    yy -= (y * y) / used.length;
+    xy -= (x * y) / used.length;
+    if (xx + yy - Math.hypot(xx - yy, 2 * xy) < side2 / 2) return false;
+    const m = pose.boardFromCamera;
+    const p = this.predicted;
+    const distanceMm = Math.hypot(m[12]! - p[12]!, m[13]! - p[13]!, m[14]! - p[14]!);
+    return (
+      distanceMm <= 8 &&
+      rotationAngleBetween(mat4GetRotation(m, this.r), mat4GetRotation(p, this.lastR)) <= 0.02
+    );
   }
 }

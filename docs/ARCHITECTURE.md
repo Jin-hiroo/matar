@@ -294,6 +294,35 @@ orientation or clock discontinuities. Decimation applies to full scans.
 The worker reuses the results until the next frame. The module transport
 copies them before reuse. Inline processing keeps the full detector.
 
+**Quick pans.** `TrackerOptions.detector.quickPan` (default false) uses
+the same prediction with or without the ROI shortcut. Only try it after
+a full search returns zero IDs, starting with two consecutive good poses
+and a turn of at least 1 rad/s (at most 0.25 rad in the previous step).
+Stop 235 ms after the last decoded fit, or immediately on failure.
+
+1. For sides at least 32 px long, sample 10 px inward and 22 px outward
+   around their predicted middle halves. Estimate paper from the brightest
+   mean across all four sides (background can blur into the white ring).
+   Find the outward crossing at 80% of that linear-light level, where
+   even a thin border survives. Require 12 of 16 profiles to support it.
+2. Blur broadens both opposite edges. Keep the observed shift of the
+   pair's centre (at most 8 px), subtract their common expansion and
+   intersect the four lines. The prediction supplies direction and extent.
+   Require a broad ramp on both edges of at least one expanded pair.
+   No data bits are read for these correspondences.
+3. Fit just the outlines with the usual robust solver. Require at least
+   6 inliers and 80% agreement, spread of half a side or more about the
+   best-fit line, RMS ≤ 1 px and a pose within 8 mm and 0.02 rad of the
+   prediction. The fit uses raw image corners. No outline contributes to
+   shutter correction, readout learning or focal estimation.
+
+On success `pose.usedTagIds` identifies the geometrically matched tags.
+`detections` is empty, so §7.2 still checks for spikes and cannot grant
+trust on inferred IDs. A corners-only recording cannot reconstruct this
+fit. Rapid acceleration, significant readout skew or too few well-spread
+outlines can still lose a frame. Repeated patterns at identical predicted
+positions cannot be distinguished by outline alone.
+
 ## 5. Pose (`src/pose/`, `src/math/`)
 
 Inputs: detections, the board, intrinsics. All maths in float64.
