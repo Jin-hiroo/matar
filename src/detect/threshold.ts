@@ -7,9 +7,9 @@
  *   (p + 0.5)·2 − 0.5 (pixel centres at integers, §2.4).
  * - `adaptiveThreshold`: 4 × 4 px tiles, each tile's min and max, extrema
  *   dilated over the 3 × 3 tile neighbourhood, threshold halfway between them
- *   (in linear light with `midTable`, the detector's choice).
- *   Pixels whose local max − min < `minContrast` are "unknown". With
- *   `blockExtrema` (the detector's choice) a full tile's extrema are taken
+ *   in linear light.
+ *   Pixels whose local max − min < `minContrast` are "unknown".
+ *   A full tile's extrema are taken
  *   over its four 2 × 2 block means: that halves the noise in max − min, so
  *   flat paper with 2–4 DN sensor noise stays unknown instead of breaking into
  *   large random black clusters (each pixel is still compared with the
@@ -49,17 +49,15 @@ export function decimate2x2(src: Uint8Array, w: number, h: number, out: Uint8Arr
   }
 }
 
-/** Scratch buffers for `adaptiveThreshold`, sized by `thresholdScratchSize`. */
-export interface ThresholdScratch {
-  tileMin: Uint8Array;
-  tileMax: Uint8Array;
-  dilMin: Uint8Array;
-  dilMax: Uint8Array;
-}
-
-/** Number of tiles for a w × h image (length of each scratch buffer). */
-export function thresholdScratchSize(w: number, h: number): number {
-  return Math.ceil(w / TILE_PX) * Math.ceil(h / TILE_PX);
+/** One row of tile extrema and a ring of three horizontally dilated rows. */
+export function thresholdScratch(width: number) {
+  const tw = Math.ceil(width / TILE_PX);
+  return {
+    tileMin: new Uint8Array(tw),
+    tileMax: new Uint8Array(tw),
+    dilMin: new Uint8Array(3 * tw),
+    dilMax: new Uint8Array(3 * tw),
+  };
 }
 
 /**
@@ -84,16 +82,12 @@ export function linearMidpointTable(
 ): Uint8Array {
   const t = new Uint8Array(256 * 256);
   for (let lo = 0; lo < 256; lo++) {
+    // The midpoint never decreases as hi grows. Walk the LUT once per row.
+    let a = lo;
     for (let hi = lo; hi < 256; hi++) {
       // relative slack for the LUT's float32 rounding (an absolute one swamps steep gammas)
       const m = ((lut[lo]! + lut[hi]!) / 2) * (1 + 1e-6);
-      let a = lo; // lut[a] ≤ m
-      let b = hi + 1; // first index known > m (or past hi)
-      while (b - a > 1) {
-        const c = (a + b) >> 1;
-        if (lut[c]! <= m) a = c;
-        else b = c;
-      }
+      while (a < hi && lut[a + 1]! <= m) a++;
       const enc = lo + ((hi - lo) >> 1);
       t[lo * 256 + hi] = Math.min(a, Math.max(enc, hi - whiteMarginDn));
     }
@@ -106,16 +100,7 @@ export function linearMidpointTable(
  * writes the labels into `out`, a padded (w + 2) × (h + 2) buffer whose 1-px
  * frame is set to WHITE. Pixel (x, y) goes to `out[(y + 1)·(w + 2) + x + 1]`.
  *
- * `blockExtrema`: full tiles take their extrema over 2 × 2 block means instead
- * of pixels (see the header); partial tiles at the right and bottom edges use
- * pixels.
- *
- * `midTable` (`linearMidpointTable`): each tile's threshold is the midpoint of
- * its extrema in linear light (within a noise margin of white) instead of in
- * encoded gray values. Without it the threshold sits at ≈ 20 % of the
- * ink-to-paper range in linear light (gamma 2.2), so a blurred black border
- * fades past it long before a white gap does: motion blur longer than about
- * one cell broke tag borders.
+ * Full tiles use block means. Partial tiles at the image edges use pixels.
  *
  * Written branch-free in the per-pixel loops (min/max and the label are bit
  * tricks on int32): with sensor noise, data-dependent branches mispredict and
@@ -127,123 +112,95 @@ export function adaptiveThreshold(
   h: number,
   minContrast: number,
   out: Uint8Array,
-  s: ThresholdScratch,
-  blockExtrema = false,
-  midTable: Uint8Array | null = null,
+  s: ReturnType<typeof thresholdScratch>,
+  midTable: Uint8Array,
 ): void {
   const tw = Math.ceil(w / TILE_PX);
   const th = Math.ceil(h / TILE_PX);
   const { tileMin, tileMax, dilMin, dilMax } = s;
 
-  // tile extrema
-  for (let ty = 0; ty < th; ty++) {
-    const y0 = ty * TILE_PX;
-    const rows = h - y0 < TILE_PX ? h - y0 : TILE_PX;
-    for (let tx = 0; tx < tw; tx++) {
-      const x0 = tx * TILE_PX;
-      const cols = w - x0 < TILE_PX ? w - x0 : TILE_PX;
-      let lo = 255;
-      let hi = 0;
-      let d: number;
-      if (blockExtrema && rows === TILE_PX && cols === TILE_PX) {
-        for (let r = 0; r < TILE_PX; r += 2) {
-          const i = (y0 + r) * w + x0;
-          let v = (img[i]! + img[i + 1]! + img[i + w]! + img[i + w + 1]! + 2) >> 2;
-          d = v - lo;
-          lo += d & (d >> 31);
-          d = hi - v;
-          hi -= d & (d >> 31);
-          v = (img[i + 2]! + img[i + 3]! + img[i + w + 2]! + img[i + w + 3]! + 2) >> 2;
-          d = v - lo;
-          lo += d & (d >> 31);
-          d = hi - v;
-          hi -= d & (d >> 31);
-        }
-      } else {
-        for (let r = 0; r < rows; r++) {
-          let i = (y0 + r) * w + x0;
-          for (let c = 0; c < cols; c++, i++) {
-            const v = img[i]!;
+  // Most of the paper is low contrast. Only overwrite tiles with a real edge.
+  const stride = w + 2;
+  out.fill(UNKNOWN, stride, (h + 1) * stride);
+  out.fill(WHITE, 0, stride);
+  out.fill(WHITE, (h + 1) * stride, (h + 2) * stride);
+  for (let p = stride; p < (h + 1) * stride; p += stride) {
+    out[p] = out[p + stride - 1] = WHITE;
+  }
+
+  // Read one tile row ahead so the vertical neighbourhood is complete.
+  for (let ty = 0; ty <= th; ty++) {
+    if (ty < th) {
+      const y0 = ty * TILE_PX;
+      const rows = h - y0 < TILE_PX ? h - y0 : TILE_PX;
+      for (let tx = 0; tx < tw; tx++) {
+        const x0 = tx * TILE_PX;
+        const cols = w - x0 < TILE_PX ? w - x0 : TILE_PX;
+        let lo = 255;
+        let hi = 0;
+        let d: number;
+        if (rows === TILE_PX && cols === TILE_PX) {
+          for (let r = 0; r < TILE_PX; r += 2) {
+            const i = (y0 + r) * w + x0;
+            let v = (img[i]! + img[i + 1]! + img[i + w]! + img[i + w + 1]! + 2) >> 2;
+            d = v - lo;
+            lo += d & (d >> 31);
+            d = hi - v;
+            hi -= d & (d >> 31);
+            v = (img[i + 2]! + img[i + 3]! + img[i + w + 2]! + img[i + w + 3]! + 2) >> 2;
             d = v - lo;
             lo += d & (d >> 31);
             d = hi - v;
             hi -= d & (d >> 31);
           }
-        }
-      }
-      tileMin[ty * tw + tx] = lo;
-      tileMax[ty * tw + tx] = hi;
-    }
-  }
-
-  // 3 × 3 tile dilation, separable: rows into dil*, then columns back into tile*
-  for (let ty = 0; ty < th; ty++) {
-    const row = ty * tw;
-    for (let tx = 0; tx < tw; tx++) {
-      const a = row + (tx > 0 ? tx - 1 : 0);
-      const b = row + (tx < tw - 1 ? tx + 1 : tw - 1);
-      let lo = tileMin[row + tx]!;
-      let hi = tileMax[row + tx]!;
-      let d = tileMin[a]! - lo;
-      lo += d & (d >> 31);
-      d = tileMin[b]! - lo;
-      lo += d & (d >> 31);
-      d = hi - tileMax[a]!;
-      hi -= d & (d >> 31);
-      d = hi - tileMax[b]!;
-      hi -= d & (d >> 31);
-      dilMin[row + tx] = lo;
-      dilMax[row + tx] = hi;
-    }
-  }
-  for (let ty = 0; ty < th; ty++) {
-    const up = (ty > 0 ? ty - 1 : 0) * tw;
-    const row = ty * tw;
-    const down = (ty < th - 1 ? ty + 1 : th - 1) * tw;
-    for (let tx = 0; tx < tw; tx++) {
-      let lo = dilMin[row + tx]!;
-      let hi = dilMax[row + tx]!;
-      let d = dilMin[up + tx]! - lo;
-      lo += d & (d >> 31);
-      d = dilMin[down + tx]! - lo;
-      lo += d & (d >> 31);
-      d = hi - dilMax[up + tx]!;
-      hi -= d & (d >> 31);
-      d = hi - dilMax[down + tx]!;
-      hi -= d & (d >> 31);
-      tileMin[row + tx] = lo;
-      tileMax[row + tx] = hi;
-    }
-  }
-
-  // labels: (thresh − v) >> 31 is −1 (→ WHITE = 255) when v > thresh, else 0 (BLACK)
-  const stride = w + 2;
-  out.fill(WHITE, 0, stride);
-  out.fill(WHITE, (h + 1) * stride, (h + 2) * stride);
-  for (let y = 0; y < h; y++) {
-    const row = y * w;
-    const o = (y + 1) * stride + 1;
-    out[o - 1] = WHITE;
-    out[o + w] = WHITE;
-    const tRow = (y >> 2) * tw;
-    for (let tx = 0; tx < tw; tx++) {
-      const lo = tileMin[tRow + tx]!;
-      const hi = tileMax[tRow + tx]!;
-      const x0 = tx * TILE_PX;
-      const x1 = x0 + TILE_PX < w ? x0 + TILE_PX : w;
-      if (hi - lo < minContrast) {
-        for (let x = x0; x < x1; x++) out[o + x] = UNKNOWN;
-      } else {
-        const t = midTable ? midTable[(lo << 8) | hi]! : lo + ((hi - lo) >> 1);
-        if (x1 - x0 === TILE_PX) {
-          const i = row + x0;
-          const p = o + x0;
-          out[p] = ((t - img[i]!) >> 31) & WHITE;
-          out[p + 1] = ((t - img[i + 1]!) >> 31) & WHITE;
-          out[p + 2] = ((t - img[i + 2]!) >> 31) & WHITE;
-          out[p + 3] = ((t - img[i + 3]!) >> 31) & WHITE;
         } else {
-          for (let x = x0; x < x1; x++) out[o + x] = ((t - img[row + x]!) >> 31) & WHITE;
+          for (let r = 0; r < rows; r++) {
+            let i = (y0 + r) * w + x0;
+            for (let c = 0; c < cols; c++, i++) {
+              const v = img[i]!;
+              d = v - lo;
+              lo += d & (d >> 31);
+              d = hi - v;
+              hi -= d & (d >> 31);
+            }
+          }
+        }
+        tileMin[tx] = lo;
+        tileMax[tx] = hi;
+      }
+
+      const slot = (ty % 3) * tw;
+      for (let tx = 0; tx < tw; tx++) {
+        const a = tx > 0 ? tx - 1 : tx;
+        const b = tx + 1 < tw ? tx + 1 : tx;
+        dilMin[slot + tx] = Math.min(tileMin[a]!, tileMin[tx]!, tileMin[b]!);
+        dilMax[slot + tx] = Math.max(tileMax[a]!, tileMax[tx]!, tileMax[b]!);
+      }
+    }
+    if (ty === 0) continue;
+    // Vertical dilation and labelling share a pass. Clamp at the first and last rows.
+    const row = ((ty - 1) % 3) * tw;
+    const up = ty > 1 ? ((ty - 2) % 3) * tw : row;
+    const down = ty < th ? (ty % 3) * tw : row;
+    const y = (ty - 1) * TILE_PX;
+    const endY = Math.min(y + TILE_PX, h);
+    for (let tx = 0; tx < tw; tx++) {
+      const lo = Math.min(dilMin[up + tx]!, dilMin[row + tx]!, dilMin[down + tx]!);
+      const hi = Math.max(dilMax[up + tx]!, dilMax[row + tx]!, dilMax[down + tx]!);
+      if (hi - lo < minContrast) continue;
+      const t = midTable[(lo << 8) | hi]!;
+      const x = tx * TILE_PX;
+      let i = y * w + x;
+      let p = (y + 1) * stride + x + 1;
+      // A negative difference becomes 255 (WHITE) in the byte buffer.
+      for (let r = y; r < endY; r++, i += w, p += stride) {
+        if (x + TILE_PX <= w) {
+          out[p] = (t - img[i]!) >> 31;
+          out[p + 1] = (t - img[i + 1]!) >> 31;
+          out[p + 2] = (t - img[i + 2]!) >> 31;
+          out[p + 3] = (t - img[i + 3]!) >> 31;
+        } else {
+          for (let c = 0; c < w - x; c++) out[p + c] = (t - img[i + c]!) >> 31;
         }
       }
     }
