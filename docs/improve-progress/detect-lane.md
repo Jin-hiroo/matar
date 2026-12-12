@@ -34,3 +34,13 @@ and the final worker comparisons. Neither option is enabled by default.
   The default 30 s timeout expired on the shutter pipeline under load.
   No repository timeout, test tolerance or timing budget was relaxed.
   All 13 benchmark tests passed with `MATAR_ROI=1`.
+
+## Review fixes on 5d1e3fb
+
+- Reproduced all four findings before editing production code. At 500 mm
+  with the demo board, a 48.2 mm Z slip gave 10 inferred IDs and 0.047 px
+  RMS at Z = 0.11 mm. Cropping to the middle rows gave eight false IDs
+  with every eligible prediction matched. The edge view rescanned on
+  frame two, sustained occlusion attempted 567 strip searches in 64 frames,
+  the retreat lost all nine IDs at refresh, and focal acceptance skipped
+  reacquisition.

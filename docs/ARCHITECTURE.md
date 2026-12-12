@@ -288,7 +288,10 @@ near that step. Intersect the lines and require the usual border, contrast
 and code checks, including the predicted ID and rotation.
 
 Run the full detector on the same frame if fewer than 6 tags or under
-80% of the predicted fully visible tags decode. Also scan the whole frame
+80% of predictions with four sampleable strips decode. Check the extreme
+samples of each strip before reading pixels. After two failed searches,
+use full detection for 2 frames, doubling up to 32 between retries until
+success or prediction reset. Also scan the whole frame
 every 16th tracking attempt and after loss, board, intrinsics, frame size,
 orientation or clock discontinuities. Decimation applies to full scans.
 The worker reuses the results until the next frame. The module transport
