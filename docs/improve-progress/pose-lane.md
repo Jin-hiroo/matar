@@ -38,3 +38,7 @@
   visual-only ratio now recovers immediately. With sensor samples, three
   consecutive ratio wins override the floor, and the first clean frame
   after 384 ms of loss recovers without the stale prior.
+- Reproduced the rejected 200 mm jump on the first tag-less frame. The
+  worker now waits for the tracker gate before committing an anchor. The
+  regression checks the original position, 8° rotation and 64 ms of age
+  across the rejected frame, then expiry at the 70 ms limit.

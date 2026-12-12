@@ -16,6 +16,11 @@ const DEG = Math.PI / 180;
 const FRESH_MS = 40;
 const BLEND_MS = 80;
 
+/** Internal frame feedback. Only one measurement can await the tracker gate. */
+export interface MotionBatch extends MotionSamples {
+  rejectedPrevious?: boolean;
+}
+
 /** Index of the timestamp in the ith oldest row. */
 function row(s: MotionSamples, i: number): number {
   return ((s.next + i - s.count) * 7 + s.data.length) % s.data.length;
@@ -34,11 +39,12 @@ export class PoseMotion {
   private s = 0;
   private timeMs = NaN;
   private hasCapture = false;
-  private dtMs = 0;
   readonly history = { disagreements: 0 };
   private visualMs = -Infinity;
-  private readonly last = new Float64Array(16);
-  private anchored = false;
+  private last = new Float64Array(16);
+  private lastMs = NaN;
+  private candidate = new Float64Array(16);
+  private pending = false;
   ageMs = 0;
   private remainingMs = 0;
 
@@ -53,15 +59,15 @@ export class PoseMotion {
   reset(): void {
     this.history.disagreements = 0;
     this.visualMs = -Infinity;
-    this.anchored = false;
+    this.lastMs = NaN;
+    this.pending = false;
     this.ageMs = this.remainingMs = 0;
     this.timeMs = NaN;
-    this.dtMs = 0;
   }
 
   /** Align sample lookup to a capture instant on the event clock, ms. */
   begin(
-    samples: MotionSamples | undefined,
+    samples: MotionBatch | undefined,
     angleDeg: number,
     shownMs: number,
     dtMs: number | null,
@@ -83,8 +89,16 @@ export class PoseMotion {
     const drifted = !hasCapture && !(Math.abs(next - estimate) <= FRESH_MS);
     // Never integrate across a clock change or a fallback re-anchor.
     if (hasCapture !== this.hasCapture || drifted || !(next > this.timeMs)) this.reset();
+    // The result for the previous frame has now passed the main-thread
+    // filter. A rejected jump advances neither the anchor nor its clock.
+    if (this.pending && !samples.rejectedPrevious) {
+      const spare = this.last;
+      this.last = this.candidate;
+      this.candidate = spare;
+      this.lastMs = this.timeMs;
+    }
+    this.pending = false;
     this.hasCapture = hasCapture;
-    this.dtMs = Number.isFinite(this.timeMs) ? next - this.timeMs : 0;
     this.timeMs = drifted ? estimate : next;
     if (!this.options.gravity) return;
     let nearest = -1;
@@ -115,10 +129,10 @@ export class PoseMotion {
     if (raw) this.visualMs = this.timeMs;
     else this.history.disagreements = 0;
     if (!samples || !(this.limitMs > 0)) return;
-    const dtMs = this.dtMs;
+    const dtMs = this.timeMs - this.lastMs;
     if (raw && this.ageMs) this.remainingMs = BLEND_MS;
-    const needsTurn = !raw || (dtMs && dtMs < this.remainingMs);
-    if (this.anchored && dtMs && needsTurn) {
+    const needsTurn = !raw || dtMs < this.remainingMs;
+    if (dtMs > 0 && needsTurn) {
       mat4GetRotation(this.last, this.rotation);
       if (this.turn(samples, dtMs)) {
         this.ageMs = raw ? 0 : this.ageMs + dtMs;
@@ -126,10 +140,12 @@ export class PoseMotion {
       }
     }
     // After a carry, never jump back to the filter's old hold on expiry.
-    this.anchored = !!raw;
     if (raw) {
       this.ageMs = 0;
-      this.last.set(raw);
+      this.pending = true;
+      this.candidate.set(raw);
+    } else {
+      this.lastMs = NaN;
     }
     this.remainingMs = 0;
     return this.ageMs ? null : undefined;
@@ -144,6 +160,7 @@ export class PoseMotion {
     for (let i = 0; i < 3; i++) {
       for (let j = 0; j < 3; j++) this.last[4 * i + j] = this.rotation[3 * j + i]!;
     }
+    this.lastMs = this.timeMs;
     return this.last.slice();
   }
 

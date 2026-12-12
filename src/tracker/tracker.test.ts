@@ -5,6 +5,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { FakeMediaDevices, domError } from '../camera/__tests__/fake-media.js';
+import { FrameProcessor } from '../worker/process.js';
+import { defaultStages } from '../worker/stages.js';
 import type {
   Board,
   BoardPose,
@@ -235,6 +237,74 @@ function pose(x: number): BoardPose {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe('tracker', () => {
+  it('carries from the last accepted pose across a rejected spike immediately before loss', async () => {
+    let emit: (event: DeviceMotionEvent) => void = () => {};
+    const h = harness({
+      onMotion(cb) {
+        emit = cb;
+        return () => {};
+      },
+    });
+    const motion = { gyro: true, maxCarryMs: 70 };
+    const tracker = createTracker({ board: BOARD, motion }, h.env);
+    const poses: PoseEvent[] = [];
+    tracker.addEventListener('pose', (e) => poses.push(e as PoseEvent));
+    await tracker.start();
+    let raw: BoardPose | null = null;
+    const processor = new FrameProcessor(
+      {
+        ...defaultStages,
+        createDetector: () => ({
+          detect: () => [
+            {
+              id: 0,
+              corners: [
+                [0, 0],
+                [1, 0],
+                [1, 1],
+                [0, 1],
+              ],
+              hammingBits: 0,
+              margin: 1,
+            },
+          ],
+          setIds() {},
+        }),
+        estimatePose: () => raw,
+      },
+      BOARD,
+      K,
+      { motion, fovPriorDeg: 65, autoFocal: false, debug: false, rollingShutter: false },
+    );
+    const gray = { width: 640, height: 480, data: new Uint8Array(0) };
+    const info = {
+      path: 'gray' as const,
+      format: null,
+      codedWidth: 640,
+      codedHeight: 480,
+      rotationDeg: 0,
+    };
+    function frame(t: number, measurement: BoardPose | null) {
+      raw = measurement;
+      emit({ timeStamp: t, rotationRate: { alpha: 0, beta: 0, gamma: 125 } } as DeviceMotionEvent);
+      h.video.tick(t);
+      const f = h.worker.frames().at(-1);
+      if (!f) throw new Error('missing frame');
+      h.worker.reply(processor.process(gray, f.frameId, t, info, 0, 0, undefined, f.motion).result);
+      return poses.at(-1);
+    }
+    frame(100, pose(1));
+    const spike = frame(132, pose(201));
+    expect(spike?.pose?.boardFromCamera[12]).toBe(201);
+    expect(spike?.smoothed?.[12]).toBe(1);
+    const gap = frame(164, null);
+    expect(gap?.smoothed?.[12]).toBe(1);
+    expect(gap?.smoothed?.[1]).toBeCloseTo(Math.sin((8 * Math.PI) / 180), 8);
+    expect(gap?.carriedMs).toBe(64);
+    expect(frame(196, null)?.smoothed).toBeNull();
+    tracker.stop();
+  });
+
   it('listens only while opted in and running, with no carry from a silent sensor', async () => {
     const listeners = new Set<(event: DeviceMotionEvent) => void>();
     const h = harness({
