@@ -4,12 +4,11 @@
  * in mm. Non-null assertions index fixed-size matrices and the five renders.
  */
 import { expect, it } from 'vitest';
-import { lookAtPose, renderBoard } from '../../src/synth/index.js';
 import { trustedPose } from '../../src/three/trust.js';
 import type { GrayImage } from '../../src/types.js';
 import { FrameProcessor } from '../../src/worker/process.js';
 import { defaultStages } from '../../src/worker/stages.js';
-import { rowSlip } from './detect-guided-helpers.js';
+import { pan, panImage, rowSlip } from './detect-guided-helpers.js';
 import { poseError } from './pose-helpers.js';
 import { BOARD, K_TRUE as k, FRAME_MS } from './shutter-helpers.js';
 
@@ -21,19 +20,6 @@ const frame = {
   codedHeight: k.height,
   rotationDeg: 0,
 };
-const tilt = (35 * Math.PI) / 180;
-const base = lookAtPose([0, 540 * Math.cos(tilt), 540 * Math.sin(tilt)], [0, 0, 0]);
-
-function pan(ms: number) {
-  const a = ms * 0.0023;
-  const m = base.slice();
-  for (let i = 0; i < 3; i++) {
-    m[i] = base[i]! * Math.cos(a) - base[i + 8]! * Math.sin(a);
-    m[i + 8] = base[i]! * Math.sin(a) + base[i + 8]! * Math.cos(a);
-  }
-  return m;
-}
-
 it(
   'recovers three 10 ms exposures without granting C10 trust, rejects inconsistent matches (seed 7)',
   { timeout: 240_000 },
@@ -48,18 +34,7 @@ it(
     for (let f = 0; f < 5; f++) {
       const ms = (f - 1.5) * FRAME_MS;
       const truth = pan(ms);
-      // Two sharp locks, then 25 equal samples centred in a 10 ms shutter.
-      const image = renderBoard({
-        board: BOARD,
-        intrinsics: k,
-        boardFromCamera:
-          f < 2 ? truth : Array.from({ length: 25 }, (_, i) => pan(ms + (i - 12) * 0.4)),
-        blurSigmaPx: 0.8,
-        noiseSigma: 2,
-        supersample: 2,
-        seed: 7 + f,
-        pageMm: { min: [-105, -148.5], max: [105, 148.5] },
-      });
+      const image = panImage(f);
       images.push(image);
       const ref = full.process(image, f, f * FRAME_MS, frame, 0).result;
       const result = guided.process(image, f, f * FRAME_MS, frame, 0).result;
@@ -129,18 +104,21 @@ it.each([
   'rejects a 48.2 mm row slip with zero decoded IDs (%s)',
   { timeout: 120_000 },
   (_, intrinsics) => {
-    const p = new FrameProcessor(defaultStages, BOARD, intrinsics, {
-      ...options,
-      quickPan: true,
-      roi: true,
-    });
-    for (const [i, image] of rowSlip(intrinsics).entries()) {
-      const { result } = p.process(image, i, 66 * i, { ...frame, codedHeight: image.height }, 0);
-      if (i < 2) {
-        expect(result.pose?.usedTagIds.length).toBeGreaterThanOrEqual(6);
-      } else {
-        expect(result.detections).toHaveLength(0);
-        expect(result.pose).toBeNull();
+    const images = rowSlip(intrinsics);
+    for (const roi of [false, true]) {
+      const p = new FrameProcessor(defaultStages, BOARD, intrinsics, {
+        ...options,
+        quickPan: true,
+        roi,
+      });
+      for (const [i, image] of images.entries()) {
+        const { result } = p.process(image, i, 66 * i, { ...frame, codedHeight: image.height }, 0);
+        if (i < 2) {
+          expect(result.pose?.usedTagIds.length).toBeGreaterThanOrEqual(6);
+        } else {
+          expect(result.detections).toHaveLength(0);
+          expect(result.pose).toBeNull();
+        }
       }
     }
   },

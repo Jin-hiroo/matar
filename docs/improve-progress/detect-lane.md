@@ -54,3 +54,8 @@ and the final worker comparisons. Neither option is enabled by default.
   frames for auto decimation retains nine tags at frame 16. After a real
   focal estimate with both modes enabled the next frame scans once, then
   resumes ROI. All four refresh tests pass.
+- 308106c passed typecheck, lint and size (43.23 kB core with worker,
+  28.23 kB worker, 3.23 kB three). The replay retained 1158 poses and
+  20 raw spikes. With both options disabled, 132 synthetic worker outputs
+  matched main except timings. Added paired edge, occlusion and failed
+  decode measurements and reused the same pan renders in the tests.
