@@ -583,9 +583,10 @@ The worker does all integration. A pause, a new board, a camera restart,
 an orientation change or a non-forward clock breaks the chain.
 
 1. Use the frame callback's `captureTime` on the event clock when available,
-   including late grabs. Otherwise anchor at display time less
+   including late grabs. Consecutive capture times determine the rotation
+   span, carry age and blend interval. Otherwise anchor at display time less
    `motion.captureLagMs` (default 0), advance by the §5.7 intervals and
-   re-anchor if disagreement exceeds 40 ms. Never subtract a sensor timestamp
+   restart on a clock source change or disagreement over 40 ms. Never subtract a sensor timestamp
    from a `VideoFrame.timestamp` whose origin is unknown. A wrong delay can
    shift the predicted turn, especially when the phone reverses.
 2. For a rear camera, rotate device x, y by the screen angle into GL camera

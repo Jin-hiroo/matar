@@ -43,13 +43,13 @@ function sequence(motion?: MotionOptions, intervalMs = 32) {
   return {
     processor,
     ring,
-    frame(pose?: Mat4, event?: DeviceMotionEvent, angleDeg = 0) {
+    frame(pose?: Mat4, event?: DeviceMotionEvent, angleDeg = 0, canvasDisplayMs?: number) {
       const capture = 1000 + intervalMs * i;
       if (event) {
         for (let t = capture - intervalMs; t <= capture; t += 4) ring.push(event, t);
       }
       detections = pose ? observe(board, k, pose, null, 0) : [];
-      const shown = capture + (i % 2 ? 64 : 80);
+      const shown = canvasDisplayMs ?? capture + (i % 2 ? 64 : 80);
       return processor.process(
         gray,
         ++i,
@@ -57,7 +57,7 @@ function sequence(motion?: MotionOptions, intervalMs = 32) {
         info,
         0,
         angleDeg,
-        capture + 123456,
+        canvasDisplayMs === undefined ? capture + 123456 : undefined,
         ring.read(capture),
       ).result;
     },
@@ -114,7 +114,7 @@ describe('DeviceMotion cues', () => {
       }
       const samples = ring.read();
       motion.begin(samples, 0, shown, i ? 32 : null);
-      const result = motion.finish(samples, i ? undefined : path(t), i ? 32 : null);
+      const result = motion.finish(samples, i ? undefined : path(t));
       if (i) expect(poseError(result!, path(t)).rotDeg).toBeLessThan(0.1);
     }
   });
@@ -165,6 +165,34 @@ describe('DeviceMotion cues', () => {
     short.frame(start, rate);
     expect(short.frame(undefined, rate).gyroPose).toBeNull();
   });
+
+  it('uses consecutive capture times for the turn and limit when canvas display intervals are shorter', () => {
+    const s = sequence({ gyro: true, maxCarryMs: 50 });
+    const rate = sample(0, 0, 125);
+    const frame = (i: number, pose?: Mat4) => s.frame(pose, rate, 0, 1080 + i * 16);
+    frame(0, start);
+    const first = frame(1);
+    expect(first.carriedMs).toBe(32);
+    expect(poseError(first.gyroPose!, rollPose(start, 4)).rotDeg).toBeLessThan(1e-5);
+    expect(frame(2).gyroPose).toBeNull();
+    expect(frame(3).gyroPose).toBeNull();
+  });
+
+  it.each([1000, 990, undefined])(
+    'breaks the chain on a discontinuous capture time (%s)',
+    (capture) => {
+      const options = { gyro: true };
+      const ring = new MotionRing(options);
+      const motion = new PoseMotion(options);
+      for (let t = 950; t <= 1050; t += 5) ring.push(sample(0, 0, 125), t);
+      const first = ring.read(1000);
+      motion.begin(first, 0, 1000, null);
+      motion.finish(first, start);
+      const samples = ring.read(capture);
+      motion.begin(samples, 0, 1032, 32);
+      expect(motion.finish(samples, undefined)).toBeUndefined();
+    },
+  );
 
   it('includes the last capture at the default limit and caps longer requests at 250 ms', () => {
     for (const [requested, limit] of [
@@ -243,9 +271,9 @@ describe('DeviceMotion cues', () => {
     }
     const samples = ring.read(80);
     expect(motion.begin(samples, 90, 160, null)?.upCamera?.[1]).toBeCloseTo(0.6, 8);
-    motion.finish(samples, start, null);
+    motion.finish(samples, start);
     motion.begin(ring.read(120), 90, 185, 40);
-    const out = motion.finish(samples, undefined, 40)!;
+    const out = motion.finish(samples, undefined)!;
     // Device X becomes GL camera Y. A positive turn brings +Z towards +X.
     const angle = (4 * Math.PI) / 180;
     for (let i = 0; i < 3; i++) {

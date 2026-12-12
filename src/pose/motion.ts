@@ -2,7 +2,7 @@
  * Short rear-camera motion cues (§5.8). DeviceMotion rates in °/s turn a
  * column-major GL boardFromCamera (mm) in place by Rodrigues increments.
  * Gravity supplies camera up for a level mat. Only tag poses may start a
- * prediction. The shutter clock supplies every interval, including blend.
+ * prediction. Capture times or shutter intervals drive both carry and blend.
  * Mat3 scratch is row-major. Non-null assertions index fixed-size vectors
  * and seven-number rows within the sample ring.
  */
@@ -33,6 +33,8 @@ export class PoseMotion {
   private c = 1;
   private s = 0;
   private timeMs = NaN;
+  private hasCapture = false;
+  private dtMs = 0;
   private readonly last = new Float64Array(16);
   private anchored = false;
   ageMs = 0;
@@ -46,6 +48,7 @@ export class PoseMotion {
     this.anchored = false;
     this.ageMs = this.remainingMs = 0;
     this.timeMs = NaN;
+    this.dtMs = 0;
   }
 
   /** Align sample lookup to a capture instant on the event clock, ms. */
@@ -67,13 +70,14 @@ export class PoseMotion {
     // when available, else anchor once and advance by the shutter intervals.
     const capture = samples.captureTimeMs;
     const estimate = shownMs - (this.options.captureLagMs ?? 0);
-    const next = this.timeMs + (dtMs ?? 0);
-    this.timeMs =
-      capture !== undefined && Number.isFinite(capture)
-        ? capture
-        : Math.abs(next - estimate) <= FRESH_MS
-          ? next
-          : estimate;
+    const hasCapture = capture !== undefined && Number.isFinite(capture);
+    const next = hasCapture ? capture : this.timeMs + (dtMs ?? 0);
+    const drifted = !hasCapture && !(Math.abs(next - estimate) <= FRESH_MS);
+    // Never integrate across a clock change or a fallback re-anchor.
+    if (hasCapture !== this.hasCapture || drifted || !(next > this.timeMs)) this.reset();
+    this.hasCapture = hasCapture;
+    this.dtMs = Number.isFinite(this.timeMs) ? next - this.timeMs : 0;
+    this.timeMs = drifted ? estimate : next;
     if (!this.options.gravity) return;
     let nearest = -1;
     let distanceMs = FRESH_MS;
@@ -99,12 +103,9 @@ export class PoseMotion {
   }
 
   /** Column-major GL boardFromCamera in mm. Undefined uses the usual filter, null ends carry. */
-  finish(
-    samples: MotionSamples | undefined,
-    raw: Mat4 | undefined,
-    dtMs: number | null,
-  ): Mat4 | null | undefined {
+  finish(samples: MotionSamples | undefined, raw: Mat4 | undefined): Mat4 | null | undefined {
     if (!samples || !(this.limitMs > 0)) return;
+    const dtMs = this.dtMs;
     if (raw && this.ageMs) this.remainingMs = BLEND_MS;
     const needsTurn = !raw || (dtMs && dtMs < this.remainingMs);
     if (this.anchored && dtMs && needsTurn) {
