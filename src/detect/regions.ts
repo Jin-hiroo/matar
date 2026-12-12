@@ -18,6 +18,7 @@ import { getFamilyDef } from '../tags/families.js';
 import type {
   Board,
   BoardPose,
+  BoardTag,
   CameraIntrinsics,
   GrayImage,
   Mat4,
@@ -54,6 +55,9 @@ export class Regions {
   private skip = 0;
   private decodedMs = NaN;
   private turnRad = 0;
+  private expected = 0;
+  private readonly byId: BoardTag[] = [];
+  private readonly layout: readonly BoardTag[];
 
   constructor(
     board: Board,
@@ -64,6 +68,8 @@ export class Regions {
     this.reader = new TagReader(def, this.outline.lut);
     this.matcher = new CodeMatcher(def);
     this.matcher.setIds(board.tags.map((tag) => tag.id));
+    this.layout = board.tags;
+    if (options.quickPan) for (const tag of board.tags) this.byId[tag.id] = tag;
     const mm = boardCorners(board);
     this.found = new Array<TagDetection>(board.tags.length);
     this.tags = board.tags.map(({ id }) => ({
@@ -226,14 +232,19 @@ export class Regions {
       return null;
     const { found } = this;
     let count = 0;
+    this.expected = 0;
     for (const tag of this.tags) {
-      if (this.project(tag.mm, k) && this.outline.find(image, this.pixels, this.quad, true)) {
+      if (!this.project(tag.mm, k)) continue;
+      const matched = this.outline.find(image, this.pixels, this.quad, true);
+      if (matched === null) continue;
+      this.expected++;
+      if (matched) {
         tag.detection.margin = 0;
         tag.detection.hammingBits = 0;
         this.keep(tag.detection, count++);
       }
     }
-    if (count < MIN_TAGS) return null;
+    if (count < MIN_TAGS || count < 0.8 * this.expected) return null;
     found.length = count;
     return found;
   }
@@ -241,7 +252,7 @@ export class Regions {
   /** Reject a poor fit, weak support or a camera jump even at low residual. */
   agrees(pose: BoardPose): boolean {
     const used = pose.usedTagIds;
-    if (!(pose.rmsErrPx <= 1) || used.length < MIN_TAGS || used.length < 0.8 * this.found.length)
+    if (!(pose.rmsErrPx <= 1) || used.length < MIN_TAGS || used.length < 0.8 * this.expected)
       return false;
     // A row alone leaves tilt poorly constrained. Require the smaller
     // eigenvalue of the inlier centre covariance to exceed (half a side)².
@@ -273,7 +284,46 @@ export class Regions {
     const distanceMm = Math.hypot(m[12]! - p[12]!, m[13]! - p[13]!, m[14]! - p[14]!);
     return (
       distanceMm <= 8 &&
-      rotationAngleBetween(mat4GetRotation(m, this.r), mat4GetRotation(p, this.lastR)) <= 0.02
+      rotationAngleBetween(mat4GetRotation(m, this.r), mat4GetRotation(p, this.lastR)) <= 0.02 &&
+      !this.ambiguous(used)
     );
+  }
+
+  // Translating both camera and tags leaves all projected corners unchanged.
+  // Test alternate assignments on the whole board, including tags outside
+  // the predicted crop. With at most one unmatched inlier, at least one of
+  // the first two must have a counterpart, so they seed all such shifts.
+  private ambiguous(used: readonly number[]): boolean {
+    const required = Math.max(MIN_TAGS, used.length - 1);
+    for (let i = 0; i <= used.length - required; i++) {
+      const anchor = this.byId[used[i]!]!;
+      for (const other of this.layout) {
+        if (other === anchor || Math.abs(other.sizeMm - anchor.sizeMm) > anchor.sizeMm / 64)
+          continue;
+        const dxMm = other.centerMm[0] - anchor.centerMm[0];
+        const dzMm = other.centerMm[1] - anchor.centerMm[1];
+        let matches = 0;
+        for (let j = 0; j < used.length; j++) {
+          const tag = this.byId[used[j]!]!;
+          const xMm = tag.centerMm[0] + dxMm;
+          const zMm = tag.centerMm[1] + dzMm;
+          // Allow small layout rounding errors (one eighth of a cell).
+          const toleranceMm = tag.sizeMm / 64;
+          for (const candidate of this.layout) {
+            if (
+              Math.abs(candidate.centerMm[0] - xMm) <= toleranceMm &&
+              Math.abs(candidate.centerMm[1] - zMm) <= toleranceMm &&
+              Math.abs(candidate.sizeMm - tag.sizeMm) <= toleranceMm
+            ) {
+              matches++;
+              break;
+            }
+          }
+          if (matches >= required) return true;
+          if (matches + used.length - j - 1 < required) break;
+        }
+      }
+    }
+    return false;
   }
 }

@@ -314,10 +314,14 @@ Stop 235 ms after the last decoded fit, or immediately on failure.
    Require a broad ramp on both edges of at least one expanded pair.
    No data bits are read for these correspondences.
 3. Fit just the outlines with the usual robust solver. Require at least
-   6 inliers and 80% agreement, spread of half a side or more about the
+   6 inliers covering at least 80% of sampleable predictions, spread of half a side or more about the
    best-fit line, RMS ≤ 1 px and a pose within 8 mm and 0.02 rad of the
    prediction. The fit uses raw image corners. No outline contributes to
    shutter correction, readout learning or focal estimation.
+4. Reject a repeated layout if a nonzero board translation maps all or
+   all but one inlier (at least six) onto other tags, even outside the
+   predicted crop. Compare centres and sizes within 1/8 cell. A matching
+   translation of the camera gives the same projection for such a grid.
 
 On success `pose.usedTagIds` identifies the geometrically matched tags.
 `detections` is empty, so §7.2 still checks for spikes and cannot grant
