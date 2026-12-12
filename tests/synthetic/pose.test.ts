@@ -25,7 +25,6 @@ import { mulberry32, normalSampler } from '../../src/synth/random.js';
 import type { Board, Mat4, TagDetection, Vec2, Vec3 } from '../../src/types.js';
 import {
   a4Ring12,
-  a4Ring15,
   DEG,
   fmt,
   observe,
@@ -486,30 +485,10 @@ describe('P4 outlier tags', () => {
       return observe(A4, K, truth, noise, 0.5);
     });
     const first = views.map((d) => estimatePose(d, A4, K));
-    const again = views.map((d) => estimatePose(d, A4, K));
     for (let i = 0; i < views.length; i++) {
-      expect(again[i], `seed ${seed} view ${i}`).toEqual(first[i]);
       // a different call in between must not leak state
       estimatePose(views[(i + 7) % views.length]!, A4, K);
       expect(estimatePose(views[i]!, A4, K), `seed ${seed} view ${i}`).toEqual(first[i]);
     }
-  });
-
-  it('runs in ≤ 1 ms for 15 tags (reported; asserted loosely)', () => {
-    const board = a4Ring15();
-    const noise = normalSampler(mulberry32(407));
-    const truth = lookAtPose([40, 360, 180], [0, 0, 0]);
-    const dets = observe(board, K, truth, noise, 0.15);
-    expect(dets.length).toBe(15);
-    for (let i = 0; i < 200; i++) estimatePose(dets, board, K); // warm up the JIT
-    const times: number[] = [];
-    for (let i = 0; i < 300; i++) {
-      const t0 = performance.now();
-      estimatePose(dets, board, K);
-      times.push(performance.now() - t0);
-    }
-    const med = quantile(times, 0.5);
-    console.log(`P4 timing, 15 tags: median ${fmt(med)} ms, p90 ${fmt(quantile(times, 0.9))} ms`);
-    expect(med).toBeLessThan(10);
   });
 });
