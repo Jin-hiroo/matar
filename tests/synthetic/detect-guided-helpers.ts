@@ -3,7 +3,7 @@
  * Camera poses are GL boardFromCamera, column-major in mm.
  */
 import { lookAtPose, renderBoard } from '../../src/synth/index.js';
-import { BOARD, K_TRUE } from './shutter-helpers.js';
+import { BOARD, FRAME_MS, K_TRUE } from './shutter-helpers.js';
 import type { Board, CameraIntrinsics } from '../../src/types.js';
 
 export function squareGrid(cols: number, rows: number): Board {
@@ -32,6 +32,35 @@ export function edgeView() {
     blurSigmaPx: 0.8,
   });
   return { board, k, image };
+}
+
+const tilt = (35 * Math.PI) / 180;
+const base = lookAtPose([0, 540 * Math.cos(tilt), 540 * Math.sin(tilt)], [0, 0, 0]);
+
+export function pan(ms: number) {
+  const a = ms * 0.0023;
+  const m = base.slice(); // non-null reads below index the fixed 4x4 matrix
+  for (let i = 0; i < 3; i++) {
+    m[i] = base[i]! * Math.cos(a) - base[i + 8]! * Math.sin(a);
+    m[i + 8] = base[i]! * Math.sin(a) + base[i + 8]! * Math.cos(a);
+  }
+  return m;
+}
+
+export function panImage(f: number) {
+  const ms = (f - 1.5) * FRAME_MS;
+  // Two sharp locks, then 25 equal samples centred in a 10 ms shutter.
+  return renderBoard({
+    board: BOARD,
+    intrinsics: K_TRUE,
+    boardFromCamera:
+      f < 2 ? pan(ms) : Array.from({ length: 25 }, (_, i) => pan(ms + (i - 12) * 0.4)),
+    blurSigmaPx: 0.8,
+    noiseSigma: 2,
+    supersample: 2,
+    seed: 7 + f,
+    pageMm: { min: [-105, -148.5], max: [105, 148.5] },
+  });
 }
 
 export function rowSlip(k: CameraIntrinsics = K_TRUE) {
