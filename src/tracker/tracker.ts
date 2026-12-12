@@ -187,6 +187,7 @@ class TrackerImpl extends EventTarget implements Tracker {
   private source: FrameSource;
   private readonly filter: OneEuroPoseFilter | null;
   private readonly motion?: MotionRing;
+  private resetPrediction = false;
   private removeMotion?: () => void;
   private frameId = 0;
   private inFlight: number | null = null;
@@ -393,7 +394,7 @@ class TrackerImpl extends EventTarget implements Tracker {
         if (!this.live(gen)) return;
         void this.applyExposure(camera, gen);
         this.filter?.reset();
-        this.motion?.reset();
+        this.resetSource();
         this.updatePause();
       } catch (e) {
         if (!this.live(gen)) return;
@@ -544,12 +545,12 @@ class TrackerImpl extends EventTarget implements Tracker {
         );
         return;
       case 'fallback':
-        this.motion?.reset();
+        this.resetSource();
         if (msg.frameId === this.inFlight) this.inFlight = null;
         this.source = this.env.canvasSource();
         return;
       case 'error':
-        if (msg.frameId !== undefined) this.motion?.reset();
+        if (msg.frameId !== undefined) this.resetSource();
         if (msg.frameId !== undefined && msg.frameId === this.inFlight) this.inFlight = null;
         this.emitError(msg.code, msg.message);
         return;
@@ -743,6 +744,10 @@ class TrackerImpl extends EventTarget implements Tracker {
     } else {
       return;
     }
+    if (this.resetPrediction) {
+      msg.resetPrediction = true;
+      this.resetPrediction = false;
+    }
     if (this.motion) msg.motion = this.motion.read(captureTimeMs);
     this.inFlight = frameId;
     port.postMessage(msg, port.kind === 'module' ? transfer : []);
@@ -755,10 +760,15 @@ class TrackerImpl extends EventTarget implements Tracker {
     return this._state === 'stopped';
   }
 
+  private resetSource(): void {
+    this.motion?.reset();
+    this.resetPrediction = true;
+  }
+
   private stopMotion(): void {
     this.removeMotion?.();
     this.removeMotion = undefined;
-    this.motion?.reset();
+    this.resetSource();
   }
 
   private setState(state: TrackerState): void {
@@ -768,7 +778,7 @@ class TrackerImpl extends EventTarget implements Tracker {
     const ring = this.motion;
     if (ring && state === 'running') {
       this.removeMotion = this.env.onMotion?.((e) => ring.push(e, e.timeStamp));
-    } else if (ring) this.stopMotion();
+    } else if (ring || state === 'paused') this.stopMotion();
     this.emitState(state, previous);
   }
 

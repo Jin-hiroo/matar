@@ -38,6 +38,7 @@ export function createHost(post: Post, stages: Stages): (msg: MainToWorker) => P
         const vf = msg.videoFrame as (VideoFrameLike & { close(): void }) | undefined;
         try {
           if (!processor) throw new Error('matar: frame before init');
+          if (msg.resetPrediction) processor.restart();
           const t0 = now();
           if (vf) {
             const read = await reader.read(vf, msg);

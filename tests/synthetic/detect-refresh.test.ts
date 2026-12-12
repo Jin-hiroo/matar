@@ -67,6 +67,27 @@ it('tracks the 15 readable tags when one row is 5.5 px from the edge', () => {
   expect(p.scans).toHaveLength(2);
 });
 
+it.each([false, true])(
+  'drops the lock and prior on same-size canvas fallback (gyro=%s)',
+  (gyro) => {
+    const { board, k, image } = edgeView();
+    const estimatePose = vi.fn(defaultStages.estimatePose);
+    const p = new FrameProcessor({ ...defaultStages, estimatePose }, board, k, {
+      roi: true,
+      motion: { gyro },
+      autoFocal: false,
+      fovPriorDeg: 65,
+      debug: false,
+    });
+    const frame = { format: null, codedWidth: k.width, codedHeight: k.height, rotationDeg: 0 };
+    for (const [i, path] of (['videoframe', 'videoframe', 'canvas', 'canvas'] as const).entries()) {
+      const r = p.process(image, i, i * 33, { ...frame, path }, 0).result;
+      expect(r.detections).toHaveLength(i % 2 ? 15 : 20);
+      expect(!!estimatePose.mock.calls[i]?.[3]).toBe(!!(i % 2));
+    }
+  },
+);
+
 it('backs off on repeated failed searches and resumes after occlusion', () => {
   const image = renderBoard({
     board,

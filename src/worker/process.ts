@@ -111,7 +111,7 @@ export class FrameProcessor {
   private lastDtMs: number | null = null;
   private provided: CameraIntrinsics | null;
   private previous: Mat4 | undefined;
-  private previousKey = '';
+  private previousPath?: FrameInfo['path'];
   private readonly motion?: PoseMotion;
 
   constructor(
@@ -151,10 +151,15 @@ export class FrameProcessor {
 
   private resetPrediction(): void {
     this.regions?.reset();
-    if (this.motion) {
-      this.motion.reset();
-      this.previous = undefined;
-    }
+    this.motion?.reset();
+    this.previous = undefined;
+  }
+
+  /** Drop inter-frame state while retaining per-size calibration. */
+  restart(): void {
+    this.resetPrediction();
+    this.shutterKey = '';
+    this.lastTimestampMs = NaN;
   }
 
   /** Intrinsics in use for a frame size (creating the prior/provided state on first use). */
@@ -177,17 +182,16 @@ export class FrameProcessor {
     const { width, height } = gray;
     const key = sizeKey(width, height);
     const state = this.stateFor(width, height);
-    if (key !== this.previousKey) {
-      this.motion?.reset();
-      this.previous = undefined; // a pose from another orientation is no hint
-      this.previousKey = key;
+    if (frame.path !== this.previousPath) {
+      this.restart();
+      this.previousPath = frame.path;
     }
 
     const detector = this.detectorFor(width, height);
     const k = state.focal.intrinsics;
     const motionMs = this.tick(timestampMs, captureMs);
     const shutterKey = `${key}@${screenAngleDeg}`;
-    if (this.regions && shutterKey !== this.shutterKey) this.regions.reset();
+    if (shutterKey !== this.shutterKey) this.resetPrediction();
     const hint = this.motion?.begin(samples, screenAngleDeg, timestampMs, this.lastDtMs);
     if (samples && this.motion && (!this.motion.recentPose || samples.rejectedPrevious)) {
       this.previous = undefined;

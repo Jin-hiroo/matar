@@ -572,6 +572,23 @@ describe('tracker', () => {
     await expect(t2.start()).rejects.toMatchObject({ code: 'insecure-context' });
   });
 
+  it('signals a new camera to the worker even without motion samples', async () => {
+    const h = harness();
+    const tracker = createTracker({ board: BOARD, detector: { roi: true } }, h.env);
+    await tracker.start();
+    h.video.tick(10);
+    h.worker.result(1, 10, pose(0));
+    h.md.opened[0]!.end(); // the only open camera
+    await tick();
+    await tick();
+    h.video.tick(43);
+    expect(h.worker.frames()[1]?.resetPrediction).toBe(true);
+    h.worker.result(2, 43, pose(0));
+    h.video.tick(76);
+    expect(h.worker.frames()[2]?.resetPrediction).toBeFalsy();
+    tracker.stop();
+  });
+
   it('switches to the canvas source when the worker reports an opaque frame', async () => {
     let canvasMade = 0;
     const h = harness({
