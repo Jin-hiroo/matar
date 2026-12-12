@@ -295,7 +295,7 @@ success or prediction reset. Also scan the whole frame
 every 16th tracking attempt and after loss, board, intrinsics, frame size,
 orientation or clock discontinuities. Accepted automatic focal changes
 also reset prediction. Decimation applies to full scans, using the preceding
-frame's decoded tags and counting ROI frames for the periodic ?1 check.
+frame's decoded tags and counting ROI frames for the periodic ×1 check.
 The worker reuses the results until the next frame. The module transport
 copies them before reuse. Inline processing keeps the full detector.
 
@@ -350,15 +350,23 @@ For every detected tag present in the board: four pairs
    Estimation") from the homography: two candidate rotations, each with its
    translation. One method for every case, including a single tag.
 3. Refine both candidates (§5.3); keep the one with lower reprojection error.
-   If e2/e1 < 1.5 (the two-fold planar ambiguity of small or near-fronto-
-   parallel views, Schweighofer & Pinz 2006) and a previous pose exists, keep
-   the candidate nearer the previous pose (rotation angle). A whole mat in view
-   resolves the ambiguity by itself; it matters for close-ups of 1–2 tags.
-   Known weakness: a single small, distant tag has only 2 residual degrees of
-   freedom, so the ratio is noisy (20 mm tag at 60 cm, σ 0.3 px: the right
-   branch 87 % of the time with a previous pose, 78 % without; a ratio of 10
-   gives 99.4 %). The test case (40 mm at 30 cm) is at 100 %. A threshold
-   scaled by residual degrees of freedom and noise is listed under Later.
+   Treat the solutions as ambiguous when the second RMS is below 1.5 times
+   the first (Schweighofer & Pinz 2006). For one tag the ratio is noisy.
+   With n = 4 corners, 2n − 6 = 2 residual degrees of freedom and coordinate
+   noise σ = 0.3 px, expected squared RMS is σ² (2n − 6) / n. With motion
+   samples or an up cue, give the threshold a floor of three times its
+   square root (0.64 px). Visual-only tracking keeps the ratio. An explicit
+   `ambiguityRatio` selects a fixed ratio without the floor.
+   In a tie prefer the board normal nearest `PoseOptions.upCamera` (unit
+   up in GL camera axes, horizontal mat only) if its dot product exceeds
+   0.94 and beats the other by over 0.02. Otherwise prefer the rotation
+   nearest the previous pose if given. In the motion path this prior expires
+   after 250 ms. If only the floor keeps the prior branch for three
+   consecutive frames, take the better fit on the third. A missing fit
+   breaks the streak. In 500 seeded views of a 20 mm tag
+   at 60 cm with 0.3 px noise, the correct branch was chosen 391 times
+   without a cue, 437 with a previous pose and fixed ratio, and 500 with
+   either the previous pose and floor or up alone and floor (2° cue error).
 
 The OpenCV IPPE port (`ippe.cpp`, BSD-3, Toby Collins) is a valid reference;
 if code is ported rather than re-derived from the paper, add its notice to
@@ -381,6 +389,8 @@ its 4 corner errors under it. Two tests, in two passes: **strict**, every
 corner within `inlierPx` (default 4 px); **relaxed**, the tag's shift (the
 mean of its 4 error vectors) within `inlierPx` and every corner within 3 ×
 `inlierPx`. Each pass keeps its largest inlier set (ties: lower total error).
+Each pass can finish at the first pair that keeps every tag, since the
+inlier mask is then the same for every possible winner.
 The strict set goes to §5.2–5.3 unless it leaves tags out, the relaxed set is
 larger, and either the strict set has fewer than half the tags or the relaxed
 set's tags don't lie along one line (their centres' RMS distance from their
@@ -622,6 +632,67 @@ real. Still open: why the estimator finds an x readout there, a phone whose
 frames are skewed more, and whether `VideoFrame.timestamp` is a capture clock
 on iOS Safari (if not, step 5 falls back to display times there).
 
+### 5.8 Optional DeviceMotion cues (`src/tracker/motion.ts`, `src/pose/motion.ts`)
+
+Both `motion.gyro` and `motion.gravity` default off. The integrator handles
+permission in a user gesture (RESEARCH.md §1.6). Only while running with
+either enabled, the tracker listens to `devicemotion`. Each frame sends only
+new readings, at most 32, in a reusable buffer sized to the batch. A row
+holds seven doubles (56 bytes). Once readings start, a frame with no new
+events still sends its timing and filter feedback. No sensor messages
+between frames. The worker keeps the latest 32 readings for delayed
+captures, integrates them and transfers each independent carry or blend
+matrix to the tracker. A pause, a new board, a camera restart,
+an orientation change or a non-forward clock breaks the chain.
+
+1. Use the frame callback's `captureTime` on the event clock when available,
+   including late grabs. Consecutive capture times determine the rotation
+   span, carry age and blend interval. Otherwise anchor at display time less
+   `motion.captureLagMs` (default 0), advance by the §5.7 intervals and
+   restart on a clock source change or disagreement over 40 ms. Never subtract a sensor timestamp
+   from a `VideoFrame.timestamp` whose origin is unknown. A wrong delay can
+   shift the predicted turn, especially when the phone reverses.
+2. For a rear camera, rotate device x, y by the screen angle into GL camera
+   axes. For `gravity` use the nearest acceleration including gravity within
+   40 ms, magnitude 8.8–10.8 m/s² and |z| > 1 m/s². Assuming a level sheet
+   and a downward view, orient up towards GL +Z and normalize it for §5.2.
+   A rotation rate is unnecessary. Linear acceleration can bias this cue.
+3. With one frame in flight, the next frame can tell the worker if §5.6
+   rejected the previous measurement. Only accepted poses start a carry.
+   A rejected jump leaves the last accepted pose and its capture time
+   intact. With smoothing off, every raw measurement is accepted.
+   For `gyro`, integrate alpha, beta, gamma (x, y, z in °/s) over each
+   capture interval. Split at sample midpoints and right-multiply each
+   local Rodrigues rotation into the last GL camera rotation. Keep the
+   camera centre fixed in mm. Require two samples and coverage within
+   40 ms throughout. Missing rates before a carry leave §5.6 and §7.2
+   unchanged. After a carry starts, lost coverage or expiry ends tracking.
+   `maxCarryMs` defaults to 150 ms and cannot exceed 250 ms.
+4. The raw pose, shutter calibration and focal estimator never consume
+   predictions. Only the display pose (`smoothed`, even with smoothing
+   disabled) uses the gyro result. Reset the filter so the old hold does
+   not gate reacquisition. On return, keep turning and blend to the
+   measurement along the shortest arc and linearly in position over 80 ms
+   including the first return interval. Without coverage use the measurement
+   directly. `PoseEvent.gyro` is `'carried'` or `'blending'`, with
+   `carriedMs` the age since a measurement or 0 respectively. Both renderer
+   modes use the result directly. Live mode still adds its video lead.
+
+With §4.3, a validated outline fit can continue the visual prediction
+during a pan. It cannot start or refresh a gyro carry. If the next
+image gives no usable fit, integrate from the last accepted decoded
+pose and count the entire interval against the carry limit. A carried
+pose clears the region lock. Reacquire with a full scan and feed only
+the raw visual fit to region prediction, even during blending.
+A rejected jump or motion clock reset also clears the region lock.
+Changing intrinsics invalidates both prediction histories.
+
+Demo flags `?gyro&carry=150` and `?gravity` enable the respective cues.
+`?gyro=200` sets a 200 ms prediction limit independently of the visibility
+limit `?carry=`. The recorder's Start tap already handles permission. Tests
+are synthetic. The November Android recording has no rotation rates, and
+the replay command reprocesses visual detections only.
+
 ## 6. Camera, frames and the worker (`src/camera/`, `src/worker/`, `src/tracker/`)
 
 Sources for everything below: RESEARCH.md §1.
@@ -812,10 +883,12 @@ normative types are `MainToWorker`, `WorkerToMain` and `WorkerOptions` in
 
 - main → worker: `init` (board, intrinsics or null → prior from the first
   frame, options), `board`, `intrinsics` (provided/prior), `frame` (frameId,
-  timestampMs, display size and screen angle, and exactly one of a transferred
+  timestampMs, display size and screen angle, optional `motion` samples (§5.8)
+  and exactly one of a transferred
   `videoFrame` or a transferred `gray` buffer), `dispose`.
 - worker → main: `ready`; `result` (frameId, timestampMs, analysed size,
-  detections as detected, the raw pose, **the intrinsics and `focalSource` the
+  detections as detected, the raw pose, optional `gyroPose` and `carriedMs`
+  (§5.8), **the intrinsics and `focalSource` the
   frame was solved with**, `readoutMs` (the rolling-shutter readout in use,
   §5.7; absent means [0, 0]), `motionDtMs` (the interval to the frame before
   that its motion was timed over, §5.7 step 5; null for the first frame or a
@@ -1006,7 +1079,9 @@ of 1158 poses were still taken for spikes, all in quick pans, on frames where
 blur had left 1–6 tags; replayed with the trusted poses above, 20 are (18 from
 1–3 tags).
 
-**Carried poses.** A frame without a pose of its own (and one whose pose was
+**Carried poses.** With a gyro result (§5.8) the camera already represents
+the capture instant, so the renderer uses its pose and age directly.
+Otherwise a frame without a pose of its own (and one whose pose was
 taken for a spike) is drawn with the last two poses carried on at constant
 velocity, for as long as the filter's loss hold keeps `tracking` true
 (300 ms). That is right for a frame or two of steady motion and wrong when the
@@ -1108,6 +1183,8 @@ export type {
   LensKind,
   ExposureState,
   CameraExposure,
+  MotionOptions,
+  MotionSamples,
   TrackerOptions,
   TrackerStats,
   Tracker,
@@ -1183,7 +1260,7 @@ export function estimatePose(
   board: Board,
   intrinsics: CameraIntrinsics,
   previous?: Mat4, // boardFromCamera of the previous frame, for the ambiguity rule (§5.2)
-  options?: PoseOptions, // inlierPx 4, huberPx 1.5, ambiguityRatio 1.5, maxIterations 10,
+  options?: PoseOptions, // inlierPx 4, huberPx 1.5, ambiguityRatio and upCamera (§5.2), maxIterations 10,
   //                        dropMinPx 3, dropMedianFactor 3 (§5.2–5.4)
 ): BoardPose | null; // not re-entrant (module-level scratch buffers); one call at a time
 export function createPoseFilter(opts?: PoseFilterOptions): PoseFilter; // §5.6

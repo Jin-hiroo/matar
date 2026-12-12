@@ -154,10 +154,10 @@ export function simulateSession(o: SessionOptions): Session {
     SESSION_T0 + n * FRAME_MS + latencyMs,
   );
   // the motion sensor: the true turn rate about the device's axes, 100 a second,
-  // on the motion's own clock (alpha about z, beta about x, gamma about y)
+  // on the motion's own clock (alpha about x, beta about y, gamma about z)
   for (let tau = -100; tau <= n * FRAME_MS + 100; tau += 10) {
     const w = trueTurnRate(o.pose, tau);
-    rec.motion.push([SESSION_T0 + tau, w[2], w[0], w[1], 0, -9.81, 0]);
+    rec.motion.push([SESSION_T0 + tau, w[0], w[1], w[2], 0, -9.81, 0]);
   }
   rec.motionSensor = 'on';
   return { rec, capturedAt: (i) => captured[i]! }; // `!`: one per frame

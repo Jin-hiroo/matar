@@ -64,7 +64,7 @@ export function createPoseFilter(opts: PoseFilterOptions = {}): PoseFilter {
   return new OneEuroPoseFilter(opts);
 }
 
-class OneEuroPoseFilter implements PoseFilter {
+export class OneEuroPoseFilter implements PoseFilter {
   private readonly pos: OneEuroParams;
   private readonly rot: OneEuroParams;
   private readonly dCutoffHz: number;
@@ -85,6 +85,11 @@ class OneEuroPoseFilter implements PoseFilter {
   private lastPoseMs = 0;
   /** consecutive gated (jump) frames */
   private jumps = 0;
+
+  /** After a raw update, did the jump gate hold the previous output? */
+  get rejectedJump(): boolean {
+    return this.jumps > 0;
+  }
 
   // scratch
   private readonly rawX = new Float64Array(3);
