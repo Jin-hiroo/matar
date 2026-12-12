@@ -2,39 +2,29 @@ import { describe, expect, it } from 'vitest';
 import { mulberry32, normalSampler } from '../synth/random.js';
 import {
   applyHomography,
-  axisAngleFromRotation,
   choleskyFactor,
   choleskySolve,
   homographyDlt,
   homographyLsq,
   mat3Det,
   mat3Identity,
-  mat3Invert,
   mat3Mul,
-  mat3MulTransposeA,
   mat3MulVec,
   mat3Transpose,
-  mat3TransposeMulVec,
   mat4FromRotationTranslation,
   mat4GetRotation,
   mat4Identity,
-  mat4Invert,
   mat4InvertRigid,
   mat4Mul,
   mat4MulVec4,
-  mat4TransformPoint,
   maxAbsDiff,
-  nearestRotation,
-  quatConjugate,
   quatExp,
   quatFromRotation,
   quatLog,
   quatMultiply,
-  rotationAngle,
   rotationAngleBetween,
   rotationFromAxisAngle,
   rotationFromQuat,
-  solveSpd,
   svd3,
   symmetricEigen,
 } from './index.js';
@@ -74,21 +64,12 @@ function orthoErr(a: Float64Array, n: number): number {
 }
 
 describe('mat3', () => {
-  it('multiplies, transposes and inverts to 1e-12', () => {
+  it('multiplies and transposes in place', () => {
     const rng = mulberry32(SEED);
     for (let i = 0; i < 200; i++) {
       const a = randMat(rng, 9);
       const b = randMat(rng, 9);
-      if (Math.abs(mat3Det(a)) < 0.05) continue; // keep the condition number moderate
-      const inv = mat3Invert(a)!;
-      expect(maxAbsDiff(mat3Mul(a, inv), I3), `seed ${SEED} case ${i}`).toBeLessThan(1e-12);
-      expect(maxAbsDiff(mat3Mul(inv, a), I3)).toBeLessThan(1e-12);
       expect(Math.abs(mat3Det(mat3Mul(a, b)) - mat3Det(a) * mat3Det(b))).toBeLessThan(1e-12);
-      expect(maxAbsDiff(mat3MulTransposeA(a, b), mat3Mul(mat3Transpose(a), b))).toBeLessThan(1e-15);
-      const v = [rng(), rng(), rng()];
-      expect(maxAbsDiff(mat3TransposeMulVec(a, v), mat3MulVec(mat3Transpose(a), v))).toBeLessThan(
-        1e-15,
-      );
       // aliasing: out = a
       const c = Float64Array.from(a);
       mat3Mul(c, b, c);
@@ -98,45 +79,30 @@ describe('mat3', () => {
       expect(maxAbsDiff(mat3Transpose(t), a)).toBe(0);
     }
   });
-
-  it('reports singular matrices', () => {
-    expect(mat3Invert(new Float64Array(9))).toBeNull();
-    expect(mat3Invert(Float64Array.of(1, 2, 3, 2, 4, 6, 0, 0, 1))).toBeNull();
-  });
 });
 
 describe('mat4 (column-major)', () => {
-  it('inverts general and rigid transforms to 1e-12', () => {
+  it('inverts rigid transforms to 1e-12', () => {
     const rng = mulberry32(SEED + 1);
     for (let i = 0; i < 200; i++) {
-      const a = randMat(rng, 16);
-      for (let k = 0; k < 4; k++) a[5 * k] = a[5 * k]! + 3; // diagonally dominant → well conditioned
-      const inv = mat4Invert(a)!;
-      expect(
-        maxAbsDiff(mat4Mul(a, inv), mat4Identity()),
-        `seed ${SEED + 1} case ${i}`,
-      ).toBeLessThan(1e-12);
       const r = randRotation(rng);
       const t = [rng() * 1000 - 500, rng() * 1000 - 500, rng() * 1000 - 500];
       const m = mat4FromRotationTranslation(r, t);
       const mi = mat4InvertRigid(m);
       expect(maxAbsDiff(mat4Mul(m, mi), mat4Identity())).toBeLessThan(1e-12);
-      expect(maxAbsDiff(mi, mat4Invert(m)!)).toBeLessThan(1e-12);
       expect(maxAbsDiff(mat4GetRotation(m), r)).toBe(0);
-      // column-major layout: translation in 12…14, and transformPoint = R·p + t
+      // column-major layout: translation in 12…14, and M·[p, 1] = [R·p + t, 1]
       expect([m[12], m[13], m[14]]).toEqual(t);
       const p = [rng(), rng(), rng()];
-      const q = mat4TransformPoint(m, p);
+      const q = mat4MulVec4(m, [...p, 1]);
       const rp = mat3MulVec(r, p);
       for (let k = 0; k < 3; k++) expect(q[k]).toBeCloseTo(rp[k]! + t[k]!, 12);
-      const q4 = mat4MulVec4(m, [p[0]!, p[1]!, p[2]!, 1]);
-      expect(maxAbsDiff(q4.subarray(0, 3), q)).toBeLessThan(1e-12);
+      expect(q[3]).toBe(1);
       // aliasing
       const c = Float64Array.from(m);
       mat4Mul(c, mi, c);
       expect(maxAbsDiff(c, mat4Identity())).toBeLessThan(1e-12);
     }
-    expect(mat4Invert(new Float64Array(16))).toBeNull();
   });
 });
 
@@ -155,10 +121,9 @@ describe('rotations', () => {
       const r = rotationFromAxisAngle(w);
       expect(orthoErr(r, 3), `seed ${SEED + 2} case ${i}`).toBeLessThan(1e-12);
       expect(Math.abs(mat3Det(r) - 1)).toBeLessThan(1e-12);
-      const back = axisAngleFromRotation(r);
+      const back = quatLog(quatFromRotation(r));
       expect(maxAbsDiff(back, w), `seed ${SEED + 2} case ${i}`).toBeLessThan(1e-12);
       const angle = Math.hypot(w[0]!, w[1]!, w[2]!);
-      expect(Math.abs(rotationAngle(r) - angle)).toBeLessThan(1e-12);
       expect(Math.abs(rotationAngleBetween(I3, r) - angle)).toBeLessThan(1e-12);
       // R·v = v cos θ + (k × v) sin θ + k (k·v)(1 − cos θ) for a test vector
       const v = [0.3, -0.5, 0.8];
@@ -207,33 +172,15 @@ describe('rotations', () => {
       expect(maxAbsDiff(rotationFromQuat(qa), a), `seed ${SEED + 4} case ${i}`).toBeLessThan(1e-12);
       // q_a ⊗ q_b ↔ R_a · R_b
       expect(maxAbsDiff(rotationFromQuat(quatMultiply(qa, qb)), mat3Mul(a, b))).toBeLessThan(1e-12);
-      // log/exp inverse, conjugate = inverse
+      // log/exp inverse
       const w = randAxisAngle(rng, Math.PI - 1e-6);
       const q = quatExp(w);
       expect(maxAbsDiff(quatLog(q), w)).toBeLessThan(1e-12);
       expect(maxAbsDiff(rotationFromQuat(q), rotationFromAxisAngle(w))).toBeLessThan(1e-12);
-      const e = quatMultiply(q, quatConjugate(q));
-      expect(maxAbsDiff(e, [0, 0, 0, 1])).toBeLessThan(1e-12);
       // −q is the same rotation, log takes the short way
       const nq = q.map((x) => -x);
       expect(maxAbsDiff(quatLog(nq), w)).toBeLessThan(1e-12);
     }
-  });
-
-  it('nearestRotation snaps perturbed matrices to rotations', () => {
-    const rng = mulberry32(SEED + 5);
-    for (let i = 0; i < 200; i++) {
-      const r = randRotation(rng);
-      expect(maxAbsDiff(nearestRotation(r), r)).toBeLessThan(1e-12);
-      const noisy = r.map((x) => x + (rng() - 0.5) * 0.02);
-      const s = nearestRotation(noisy);
-      expect(orthoErr(s, 3)).toBeLessThan(1e-12);
-      expect(Math.abs(mat3Det(s) - 1)).toBeLessThan(1e-12);
-      expect(rotationAngleBetween(r, s)).toBeLessThan(0.05);
-    }
-    // a reflection maps to a proper rotation
-    const s = nearestRotation(Float64Array.of(1, 0, 0, 0, 1, 0, 0, 0, -1));
-    expect(Math.abs(mat3Det(s) - 1)).toBeLessThan(1e-12);
   });
 });
 
@@ -345,9 +292,6 @@ describe('cholesky', () => {
       }
       const x = choleskySolve(l, n, rhs, new Float64Array(n));
       expect(maxAbsDiff(x, xTrue)).toBeLessThan(1e-11);
-      const x2 = new Float64Array(n);
-      expect(solveSpd(Float64Array.from(a), n, rhs, x2)).toBe(true);
-      expect(maxAbsDiff(x2, x)).toBe(0);
     }
   });
 

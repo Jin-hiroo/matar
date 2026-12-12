@@ -14,9 +14,8 @@ import type { Stages } from './process.js';
 
 export const defaultStages: Stages = {
   createDetector,
-  estimatePose: (detections, board, intrinsics, previous) =>
-    estimatePose(detections, board, intrinsics, previous),
-  createFocalEstimator: (initial) => createFocalEstimator(initial),
-  createShutterEstimator: () => createShutterEstimator(),
+  estimatePose,
+  createFocalEstimator,
+  createShutterEstimator,
   focalPrior,
 };

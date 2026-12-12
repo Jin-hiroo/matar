@@ -1,7 +1,6 @@
 /**
- * Rotations: axis-angle (rotation vector, radians) ↔ matrix (Rodrigues),
- * angles between rotations, the nearest rotation to a matrix, and unit
- * quaternions for the pose filter.
+ * Rotations: axis-angle (rotation vector, radians) → matrix (Rodrigues),
+ * angles between rotations and unit quaternions for the pose filter.
  *
  * Matrices are `Mat3`, **row-major**. Quaternions are Float64Array
  * `[x, y, z, w]` (three.js order), unit length, `q` and `−q` the same rotation.
@@ -10,7 +9,6 @@
  * construction.
  */
 import type { Mat3 } from '../types.js';
-import { svd3, type Svd3 } from './svd.js';
 
 /** exp: rotation vector ω (axis × angle, radians) → rotation matrix (row-major). */
 export function rotationFromAxisAngle(w: ArrayLike<number>, out: Mat3 = new Float64Array(9)): Mat3 {
@@ -42,27 +40,6 @@ export function rotationFromAxisAngle(w: ArrayLike<number>, out: Mat3 = new Floa
   return out;
 }
 
-/** log: rotation matrix (row-major) → rotation vector (radians, angle in [0, π]). Robust near 0 and π. */
-export function axisAngleFromRotation(
-  r: Mat3,
-  out: Float64Array = new Float64Array(3),
-): Float64Array {
-  const q = quatFromRotation(r, scratchQuat);
-  return quatLog(q, out);
-}
-
-const scratchQuat = new Float64Array(4);
-
-/** Rotation angle of R, radians in [0, π] (atan2 form, accurate for small angles). */
-export function rotationAngle(r: Mat3): number {
-  const sx = r[7]! - r[5]!;
-  const sy = r[2]! - r[6]!;
-  const sz = r[3]! - r[1]!;
-  const sin2 = Math.hypot(sx, sy, sz); // 2 sin θ
-  const cos2 = r[0]! + r[4]! + r[8]! - 1; // 2 cos θ
-  return Math.atan2(sin2, cos2);
-}
-
 /** Angle of the relative rotation aᵀ·b, radians in [0, π]. */
 export function rotationAngleBetween(a: Mat3, b: Mat3): number {
   // (aᵀb)_ij = Σ_k a_ki b_kj, only the entries the angle needs
@@ -84,29 +61,6 @@ export function rotationAngleBetween(a: Mat3, b: Mat3): number {
   const m12 = a1 * b2 + a4 * b5 + a7 * b8;
   const m21 = a2 * b1 + a5 * b4 + a8 * b7;
   return Math.atan2(Math.hypot(m21 - m12, m02 - m20, m10 - m01), m00 + m11 + m22 - 1);
-}
-
-const svdScratch: Svd3 = { u: new Float64Array(9), s: new Float64Array(3), v: new Float64Array(9) };
-
-/** The rotation nearest to `m` in the Frobenius norm: U·diag(1, 1, det(UVᵀ))·Vᵀ from the SVD. */
-export function nearestRotation(m: Mat3, out: Mat3 = new Float64Array(9)): Mat3 {
-  const { u, v } = svd3(m, svdScratch);
-  const det =
-    u[0]! * (u[4]! * u[8]! - u[5]! * u[7]!) -
-    u[1]! * (u[3]! * u[8]! - u[5]! * u[6]!) +
-    u[2]! * (u[3]! * u[7]! - u[4]! * u[6]!);
-  const detV =
-    v[0]! * (v[4]! * v[8]! - v[5]! * v[7]!) -
-    v[1]! * (v[3]! * v[8]! - v[5]! * v[6]!) +
-    v[2]! * (v[3]! * v[7]! - v[4]! * v[6]!);
-  const d = det * detV < 0 ? -1 : 1;
-  for (let i = 0; i < 3; i++) {
-    for (let j = 0; j < 3; j++) {
-      out[3 * i + j] =
-        u[3 * i]! * v[3 * j]! + u[3 * i + 1]! * v[3 * j + 1]! + d * u[3 * i + 2]! * v[3 * j + 2]!;
-    }
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -191,18 +145,6 @@ export function quatMultiply(
   out[1] = aw * by - ax * bz + ay * bw + az * bx;
   out[2] = aw * bz + ax * by - ay * bx + az * bw;
   out[3] = aw * bw - ax * bx - ay * by - az * bz;
-  return out;
-}
-
-/** Conjugate (= inverse for unit quaternions). `out` may alias. */
-export function quatConjugate(
-  q: ArrayLike<number>,
-  out: Float64Array = new Float64Array(4),
-): Float64Array {
-  out[0] = -q[0]!;
-  out[1] = -q[1]!;
-  out[2] = -q[2]!;
-  out[3] = q[3]!;
   return out;
 }
 
