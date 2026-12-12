@@ -605,7 +605,7 @@ class TrackerImpl extends EventTarget implements Tracker {
       frameId: msg.frameId,
       timestampMs: t,
       pose: msg.pose,
-      gyro: msg.gyroPose ? (msg.pose ? 'blending' : 'carried') : undefined,
+      gyro: msg.gyroPose ? (msg.carriedMs ? 'carried' : 'blending') : undefined,
       carriedMs: msg.carriedMs,
       smoothed,
       detections: msg.detections,

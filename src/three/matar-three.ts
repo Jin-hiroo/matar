@@ -288,11 +288,12 @@ export class MatarThree {
    * the motion ended (`resetMotion`) gets its own pose and nothing else.
    */
   private applyPose(e: PoseEvent): void {
-    const m = this.poseKind === 'smoothed' ? e.smoothed : (e.pose?.boardFromCamera ?? null);
+    const m =
+      e.gyro || this.poseKind === 'smoothed' ? e.smoothed : (e.pose?.boardFromCamera ?? null);
     if (this.stale.has(e)) {
       const own = m ?? e.smoothed;
       if (own) setPose(this.camera, own);
-      this.carriedMs = e.pose ? 0 : Infinity;
+      this.carriedMs = e.carriedMs ?? (e.pose ? 0 : Infinity);
       return;
     }
     const t = this.motionOf.get(e) ?? e.timestampMs; // every event went through onPose

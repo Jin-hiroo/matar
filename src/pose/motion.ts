@@ -8,7 +8,11 @@
  */
 import { mat3Mul, mat3MulTransposeA } from '../math/mat3.js';
 import { mat4GetRotation } from '../math/mat4.js';
-import { axisAngleFromRotation, rotationFromAxisAngle } from '../math/rotation.js';
+import {
+  axisAngleFromRotation,
+  rotationAngleBetween,
+  rotationFromAxisAngle,
+} from '../math/rotation.js';
 import type { Mat4, MotionOptions, MotionSamples, Vec3 } from '../types.js';
 import type { PoseOptions } from './estimate.js';
 
@@ -52,6 +56,8 @@ export class PoseMotion {
   private lastMs = NaN;
   private candidate = new Float64Array(16);
   private pending = false;
+  private readonly display = new Float64Array(16);
+  private unconfirmed = false;
   ageMs = 0;
   private remainingMs = 0;
 
@@ -67,7 +73,7 @@ export class PoseMotion {
     this.history.disagreements = 0;
     this.visualMs = -Infinity;
     this.lastMs = NaN;
-    this.pending = false;
+    this.pending = this.unconfirmed = false;
     this.ageMs = this.remainingMs = 0;
     this.timeMs = NaN;
   }
@@ -144,24 +150,55 @@ export class PoseMotion {
 
   /** Column-major GL boardFromCamera in mm. Undefined uses the usual filter, null ends carry. */
   finish(raw: Mat4 | undefined): Mat4 | null | undefined {
-    if (raw) this.visualMs = this.timeMs;
-    else this.history.disagreements = 0;
-    if (!this.samples.count || !(this.limitMs > 0)) return;
+    if (!raw) this.history.disagreements = 0;
+    if (!this.samples.count || !(this.limitMs > 0)) {
+      if (raw) this.visualMs = this.timeMs;
+      return;
+    }
     const dtMs = this.timeMs - this.lastMs;
-    if (raw && this.ageMs) this.remainingMs = BLEND_MS;
-    const needsTurn = !raw || dtMs < this.remainingMs;
-    if (dtMs > 0 && needsTurn) {
+    if (dtMs > 0 && (!raw || this.ageMs || this.remainingMs)) {
       mat4GetRotation(this.last, this.rotation);
       if (this.turn(this.samples, dtMs)) {
-        this.ageMs = raw ? 0 : this.ageMs + dtMs;
-        if (this.ageMs <= this.limitMs) return this.output(raw, dtMs);
-      }
+        this.writeRotation(this.last);
+        this.lastMs = this.timeMs;
+        // A lone jump on return must not buy another carry window. Compare
+        // with the turned anchor, never with the interpolated display.
+        const hold =
+          raw &&
+          !this.near(raw, this.last) &&
+          !(this.unconfirmed && this.near(raw, this.candidate));
+        this.unconfirmed = !!hold;
+        if (!raw || hold) {
+          if (raw) this.candidate.set(raw);
+          this.remainingMs = 0;
+          this.ageMs += dtMs;
+          if (this.ageMs <= this.limitMs) return this.last.slice();
+          this.lastMs = NaN;
+          return null;
+        }
+        if (this.ageMs) {
+          this.remainingMs = BLEND_MS;
+          this.display.set(this.last);
+        } else {
+          mat4GetRotation(this.display, this.rotation);
+          this.turn(this.samples, dtMs);
+          this.writeRotation(this.display);
+        }
+      } else this.remainingMs = 0;
     }
-    // After a carry, never jump back to the filter's old hold on expiry.
+    this.unconfirmed = false;
     if (raw) {
+      this.visualMs = this.timeMs;
       this.ageMs = 0;
       this.pending = true;
       this.candidate.set(raw);
+      if (dtMs < this.remainingMs) {
+        mat4GetRotation(this.display, this.rotation);
+        this.blend(raw, this.display, dtMs / this.remainingMs);
+        this.writeRotation(this.display);
+        this.remainingMs -= dtMs;
+        return this.display.slice();
+      }
     } else {
       this.lastMs = NaN;
     }
@@ -169,17 +206,19 @@ export class PoseMotion {
     return this.ageMs ? null : undefined;
   }
 
-  /** Advance the column-major GL pose and return a caller-owned snapshot, like the filter. */
-  private output(raw: Mat4 | undefined, dtMs: number): Mat4 {
-    if (raw) {
-      this.blend(raw, this.last, dtMs / this.remainingMs);
-      this.remainingMs -= dtMs;
-    } else this.remainingMs = 0;
+  /** Default jump tolerances (§5.6) on column-major GL poses, mm. */
+  private near(a: Mat4, b: Mat4): boolean {
+    return (
+      Math.hypot(a[12]! - b[12]!, a[13]! - b[13]!, a[14]! - b[14]!) <= 20 &&
+      rotationAngleBetween(mat4GetRotation(a, this.rotation), mat4GetRotation(b, this.delta)) <=
+        5 * DEG
+    );
+  }
+
+  private writeRotation(out: Mat4): void {
     for (let i = 0; i < 3; i++) {
-      for (let j = 0; j < 3; j++) this.last[4 * i + j] = this.rotation[3 * j + i]!;
+      for (let j = 0; j < 3; j++) out[4 * i + j] = this.rotation[3 * j + i]!;
     }
-    this.lastMs = this.timeMs;
-    return this.last.slice();
   }
 
   /** Nearest-sample integration split at adjacent time midpoints. */

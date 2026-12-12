@@ -217,6 +217,52 @@ describe('DeviceMotion cues', () => {
     },
   );
 
+  it('keeps the accepted anchor through a single mirrored reacquisition (seed 74)', () => {
+    const tag = singleTag(20);
+    const truth = lookAtPose([0, 520, 300], [0, 0, 0]);
+    const noise = normalSampler(mulberry32(74));
+    const motion = { gyro: true };
+    const ring = new MotionRing(motion);
+    let detections: TagDetection[] = [];
+    const processor = new FrameProcessor(
+      { ...defaultStages, createDetector: () => ({ detect: () => detections, setIds() {} }) },
+      tag,
+      k,
+      { motion, fovPriorDeg: 65, autoFocal: false, debug: false, rollingShutter: false },
+    );
+    let id = 0;
+    function frame(tags: TagDetection[]) {
+      detections = tags;
+      const t = 32 * ++id;
+      ring.push(sample(0), t);
+      return processor.process(gray, id, t, info, 0, 0, undefined, ring.read(t)).result;
+    }
+    frame(observe(tag, k, truth, null, 0));
+    expect(frame([]).carriedMs).toBe(32);
+    for (let i = 0; i < 7038; i++) observe(tag, k, truth, noise, 0.3);
+    const mirror = frame(observe(tag, k, truth, noise, 0.3));
+    expect(poseError(mirror.pose!.boardFromCamera, truth).rotDeg).toBeGreaterThan(30);
+    for (const [i, result] of [mirror, frame([]), frame([])].entries()) {
+      expect(poseError(result.gyroPose!, truth).posMm).toBeLessThan(0.01);
+      expect(poseError(result.gyroPose!, truth).rotDeg).toBeLessThan(0.01);
+      expect(result.carriedMs).toBe(64 + 32 * i);
+    }
+    expect(frame([]).gyroPose).toBeNull();
+  });
+
+  it('carries from the accepted raw return even during the display blend', () => {
+    const s = sequence({ gyro: true });
+    const rate = sample(0);
+    s.frame(start, rate);
+    s.frame(undefined, rate);
+    const back = rollPose(start, 4);
+    const blend = s.frame(back, rate);
+    expect(poseError(blend.gyroPose!, back).rotDeg).toBeCloseTo(2.4, 4);
+    const gap = s.frame(undefined, rate);
+    expect(gap.carriedMs).toBe(32);
+    expect(poseError(gap.gyroPose!, back).rotDeg).toBeLessThan(1e-5);
+  });
+
   it('carries a turn over missed tags on the capture clock and expires without refreshing the anchor', () => {
     const s = sequence({ gyro: true, maxCarryMs: 100 });
     const rate = sample(0, 0, 125);

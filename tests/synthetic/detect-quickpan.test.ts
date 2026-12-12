@@ -171,9 +171,13 @@ it(
     using scan = vi.spyOn(TagDetector.prototype, 'detect');
     const back = step(sharp);
     expect(back.pose).toBeTruthy();
-    expect(back.carriedMs).toBe(0);
+    // This repeated sharp frame contradicts the continuing 132°/s turn.
+    // Require a second matching decode before accepting the reversal.
+    expect(back.carriedMs).toBeCloseTo(3 * FRAME_MS);
     expect(scan).toHaveBeenCalledTimes(1);
+    expect(step(sharp).carriedMs).toBe(0);
+    expect(scan).toHaveBeenCalledTimes(2);
     expect(step(sharp).pose).toBeTruthy();
-    expect(scan).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledTimes(2);
   },
 );

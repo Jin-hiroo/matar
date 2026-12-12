@@ -219,6 +219,9 @@ export class FrameProcessor {
     if (outlines && pose && !this.regions?.agrees(pose)) pose = null;
     // A gated outline can extend visual tracking, but cannot renew gyro carry.
     const gyroPose = outlines && pose ? undefined : this.motion?.finish(pose?.boardFromCamera);
+    // Keep the raw event for diagnostics, but a gated return is still a loss.
+    const measured = pose;
+    if (gyroPose !== undefined && this.motion?.ageMs) pose = null;
     this.previous = pose?.boardFromCamera ?? this.previous;
     this.regions?.remember(pose, motionMs, !outlines);
     if (pose && !outlines && corrects) shutter.add(pose, this.board, k);
@@ -248,7 +251,7 @@ export class FrameProcessor {
       width,
       height,
       detections,
-      pose,
+      pose: measured,
       intrinsics: k,
       focalSource,
       readoutMs,
