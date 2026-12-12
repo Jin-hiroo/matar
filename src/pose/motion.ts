@@ -15,6 +15,8 @@ import type { PoseOptions } from './estimate.js';
 const DEG = Math.PI / 180;
 const FRESH_MS = 40;
 const BLEND_MS = 80;
+export const MOTION_ROWS = 32;
+export const MOTION_STRIDE = 7;
 
 /** Internal frame feedback. Only one measurement can await the tracker gate. */
 export interface MotionBatch extends MotionSamples {
@@ -23,7 +25,7 @@ export interface MotionBatch extends MotionSamples {
 
 /** Index of the timestamp in the ith oldest row. */
 function row(s: MotionSamples, i: number): number {
-  return ((s.next + i - s.count) * 7 + s.data.length) % s.data.length;
+  return ((s.next + i - s.count) * MOTION_STRIDE + s.data.length) % s.data.length;
 }
 
 export class PoseMotion {
@@ -33,7 +35,12 @@ export class PoseMotion {
   private readonly delta = new Float64Array(9);
   private readonly w = new Float64Array(3);
   private readonly limitMs: number;
-  private generation = -1;
+  private readonly samples: MotionSamples = {
+    data: new Float64Array(MOTION_ROWS * MOTION_STRIDE),
+    count: 0,
+    next: 0,
+    generation: -1,
+  };
   private angleDeg = NaN;
   private c = 1;
   private s = 0;
@@ -67,22 +74,33 @@ export class PoseMotion {
 
   /** Align sample lookup to a capture instant on the event clock, ms. */
   begin(
-    samples: MotionBatch | undefined,
+    batch: MotionBatch | undefined,
     angleDeg: number,
     shownMs: number,
     dtMs: number | null,
   ): PoseOptions | undefined {
-    if (!samples || !dtMs || samples.generation !== this.generation || angleDeg !== this.angleDeg) {
+    const samples = this.samples;
+    if (!batch || !dtMs || batch.generation !== samples.generation || angleDeg !== this.angleDeg) {
       this.reset();
-      if (!samples) return;
-      this.generation = samples.generation;
+      samples.count = samples.next = 0;
+      if (!batch) return;
+      samples.generation = batch.generation;
       this.angleDeg = angleDeg;
       this.c = Math.cos(angleDeg * DEG);
       this.s = Math.sin(angleDeg * DEG);
     }
+    // Keep the history here. A delayed capture can precede the first new
+    // sample, or an entire frame can arrive between sensor events.
+    for (let i = 0; i < batch.count; i++) {
+      const src = row(batch, i);
+      const dst = samples.next * MOTION_STRIDE;
+      for (let j = 0; j < MOTION_STRIDE; j++) samples.data[dst + j] = batch.data[src + j]!;
+      samples.next = (samples.next + 1) % MOTION_ROWS;
+      if (samples.count < MOTION_ROWS) samples.count++;
+    }
     // VideoFrame.timestamp has an arbitrary origin. Use rVFC captureTime
     // when available, else anchor once and advance by the shutter intervals.
-    const capture = samples.captureTimeMs;
+    const capture = batch.captureTimeMs;
     const estimate = shownMs - (this.options.captureLagMs ?? 0);
     const hasCapture = capture !== undefined && Number.isFinite(capture);
     const next = hasCapture ? capture : this.timeMs + (dtMs ?? 0);
@@ -91,7 +109,7 @@ export class PoseMotion {
     if (hasCapture !== this.hasCapture || drifted || !(next > this.timeMs)) this.reset();
     // The result for the previous frame has now passed the main-thread
     // filter. A rejected jump advances neither the anchor nor its clock.
-    if (this.pending && !samples.rejectedPrevious) {
+    if (this.pending && !batch.rejectedPrevious) {
       const spare = this.last;
       this.last = this.candidate;
       this.candidate = spare;
@@ -125,16 +143,16 @@ export class PoseMotion {
   }
 
   /** Column-major GL boardFromCamera in mm. Undefined uses the usual filter, null ends carry. */
-  finish(samples: MotionSamples | undefined, raw: Mat4 | undefined): Mat4 | null | undefined {
+  finish(raw: Mat4 | undefined): Mat4 | null | undefined {
     if (raw) this.visualMs = this.timeMs;
     else this.history.disagreements = 0;
-    if (!samples || !(this.limitMs > 0)) return;
+    if (!this.samples.count || !(this.limitMs > 0)) return;
     const dtMs = this.timeMs - this.lastMs;
     if (raw && this.ageMs) this.remainingMs = BLEND_MS;
     const needsTurn = !raw || dtMs < this.remainingMs;
     if (dtMs > 0 && needsTurn) {
       mat4GetRotation(this.last, this.rotation);
-      if (this.turn(samples, dtMs)) {
+      if (this.turn(this.samples, dtMs)) {
         this.ageMs = raw ? 0 : this.ageMs + dtMs;
         if (this.ageMs <= this.limitMs) return this.output(raw, dtMs);
       }

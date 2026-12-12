@@ -65,6 +65,28 @@ function sequence(motion?: MotionOptions, intervalMs = 32) {
 }
 
 describe('DeviceMotion cues', () => {
+  it('clones only new rows, preserves the inline snapshot and caps a backlog at 32', () => {
+    const ring = new MotionRing({ gyro: true });
+    expect(ring.read()).toBeUndefined();
+    for (let t = 1; t <= 35; t++) ring.push(sample(t), t);
+    const full = structuredClone(ring.read(30)!);
+    expect(full.count).toBe(32);
+    expect(full.data[full.next * 7]).toBe(4);
+    ring.push(sample(36), 36);
+    ring.push(sample(37), 37);
+    const inline = ring.read(31)!;
+    ring.push(sample(38), 38);
+    const batch = structuredClone(inline);
+    expect(batch.data.buffer.byteLength).toBe(112);
+    expect([batch.data[0], batch.data[7]]).toEqual([36, 37]);
+    expect(ring.read(32)?.data.buffer.byteLength).toBe(56);
+    const empty = ring.read(33)!;
+    expect(empty.captureTimeMs).toBe(33);
+    expect(empty.data.buffer.byteLength).toBe(0);
+    ring.reset();
+    expect(ring.read()).toBeUndefined();
+  });
+
   // Positive local turns move Y towards Z (X), Z towards X (Y), X towards Y (Z).
   // Columns are the camera axes in board coordinates. Check signs independently
   // of both the screen-angle conversion and the synthetic pan generator.
@@ -114,7 +136,7 @@ describe('DeviceMotion cues', () => {
       }
       const samples = ring.read();
       motion.begin(samples, 0, shown, i ? 32 : null);
-      const result = motion.finish(samples, i ? undefined : path(t));
+      const result = motion.finish(i ? undefined : path(t));
       if (i) expect(poseError(result!, path(t)).rotDeg).toBeLessThan(0.1);
     }
   });
@@ -235,10 +257,10 @@ describe('DeviceMotion cues', () => {
       for (let t = 950; t <= 1050; t += 5) ring.push(sample(0, 0, 125), t);
       const first = ring.read(1000);
       motion.begin(first, 0, 1000, null);
-      motion.finish(first, start);
+      motion.finish(start);
       const samples = ring.read(capture);
       motion.begin(samples, 0, 1032, 32);
-      expect(motion.finish(samples, undefined)).toBeUndefined();
+      expect(motion.finish(undefined)).toBeUndefined();
     },
   );
 
@@ -319,9 +341,9 @@ describe('DeviceMotion cues', () => {
     }
     const samples = ring.read(80);
     expect(motion.begin(samples, 90, 160, null)?.upCamera?.[1]).toBeCloseTo(0.6, 8);
-    motion.finish(samples, start);
+    motion.finish(start);
     motion.begin(ring.read(120), 90, 185, 40);
-    const out = motion.finish(samples, undefined)!;
+    const out = motion.finish(undefined)!;
     // Device X becomes GL camera Y. A positive turn brings +Z towards +X.
     const angle = (4 * Math.PI) / 180;
     for (let i = 0; i < 3; i++) {
