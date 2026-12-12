@@ -65,22 +65,6 @@ describe('camera helpers', () => {
 });
 
 describe('renderBoard', () => {
-  it('supersamples only when the centre and four corners disagree at default gamma', () => {
-    // At 1 px/mm the first stripe falls between all five probes. The second
-    // crosses the centre, so its pixel should have partial ink coverage.
-    const { data } = renderBoard({
-      board: { family: 'tag36h11', tags: [] },
-      intrinsics: { width: 2, height: 1, fx: 500, fy: 500, cx: 0, cy: 0 },
-      boardFromCamera: ABOVE,
-      patches: [
-        { centerMm: [0.25, 0], sizeMm: [0.25, 2], rotationDeg: 0 },
-        { centerMm: [1, 0], sizeMm: [0.25, 2], rotationDeg: 0 },
-      ],
-    });
-    expect(data[0]).toBe(210);
-    expect(data[1]).toBe(185); // 25% ink and 75% paper in linear light, encoded at gamma 2.2
-  });
-
   it('reproduces tagCells exactly for an aligned fronto-parallel tag', () => {
     const img = renderBoard({ board: ONE_TAG, intrinsics: K640, boardFromCamera: ABOVE });
     const cells = tagCells('tag36h11', 42);

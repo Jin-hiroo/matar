@@ -12,7 +12,13 @@
  * Non-null assertions (`!`) are on typed-array reads with indices < 2n (or the
  * fixed sizes 9, 6, 36), in range by construction.
  */
-import { createLmScratch, levenbergMarquardt, type LmProblem, type LmResult } from '../math/lm.js';
+import {
+  createLmScratch,
+  levenbergMarquardt,
+  type LmProblem,
+  type LmResult,
+  type LmScratch,
+} from '../math/lm.js';
 import { mat3Mul } from '../math/mat3.js';
 import { rotationFromAxisAngle } from '../math/rotation.js';
 import type { CameraIntrinsics, Mat3 } from '../types.js';
@@ -198,9 +204,13 @@ const ju = new Float64Array(6);
 const jv = new Float64Array(6);
 
 /** Shared scratch for 6-parameter LM runs. */
-const poseLmScratch = createLmScratch(6);
+export const poseLmScratch: LmScratch = createLmScratch(6);
 
 /** Refines the pose held by `problem` in place. */
 export function refinePose(problem: PoseProblem, options: RefineOptions = {}): LmResult {
-  return levenbergMarquardt(problem, options, poseLmScratch);
+  return levenbergMarquardt(
+    problem,
+    { maxIterations: options.maxIterations ?? 10, minStep: options.minStep ?? 1e-6 },
+    poseLmScratch,
+  );
 }

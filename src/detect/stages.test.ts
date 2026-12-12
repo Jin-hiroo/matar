@@ -10,11 +10,35 @@ import {
   adaptiveThreshold,
   decimate2x2,
   linearMidpointTable,
-  thresholdScratch,
+  thresholdScratchSize,
 } from './threshold.js';
 import { linearizationLut } from './refine.js';
 
-const midTable = linearMidpointTable(linearizationLut(2.2));
+function scratch(w: number, h: number) {
+  const n = thresholdScratchSize(w, h);
+  return {
+    tileMin: new Uint8Array(n),
+    tileMax: new Uint8Array(n),
+    dilMin: new Uint8Array(n),
+    dilMax: new Uint8Array(n),
+  };
+}
+
+/** Thresholds `img` and returns the unpadded labels row by row. */
+function labels(
+  img: Uint8Array,
+  w: number,
+  h: number,
+  minContrast = 10,
+  blockExtrema = false,
+): number[][] {
+  const out = new Uint8Array((w + 2) * (h + 2));
+  adaptiveThreshold(img, w, h, minContrast, out, scratch(w, h), blockExtrema);
+  const rows: number[][] = [];
+  for (let y = 0; y < h; y++)
+    rows.push(Array.from(out.subarray((y + 1) * (w + 2) + 1, (y + 1) * (w + 2) + 1 + w)));
+  return rows;
+}
 
 /** Binary picture from text ('#' = black) as a padded label buffer. */
 function padded(rows: string[]): { img: Uint8Array; w: number; h: number } {
@@ -49,23 +73,62 @@ describe('decimate2x2', () => {
 });
 
 describe('adaptiveThreshold', () => {
-  it('ignores flat paper and low contrast, preserving a noisy step only in nearby tiles', () => {
+  it('labels a flat image unknown', () => {
+    const rows = labels(new Uint8Array(12 * 9).fill(128), 12, 9);
+    expect(rows.flat().every((v) => v === UNKNOWN)).toBe(true);
+  });
+
+  it('splits a step at the midpoint of the local extrema', () => {
     const w = 16;
-    const h = 16;
-    const gauss = normalSampler(mulberry32(11));
-    const img = new Uint8Array(w * h).map(() => Math.round(200 + 3 * gauss()));
-    const out = new Uint8Array((w + 2) * (h + 2));
-    const scratch = thresholdScratch(w);
-    for (const contrast of [0, 5, 160]) {
-      const step = img.map((v, i) => (i % w < 8 ? v - contrast : v));
-      adaptiveThreshold(step, w, h, 15, out, scratch, midTable);
-      for (let y = 0; y < h; y++) {
-        const start = (y + 1) * (w + 2) + 1;
-        const expected = new Uint8Array(w).fill(UNKNOWN);
-        if (contrast === 160) expected.fill(BLACK, 4, 8).fill(WHITE, 8, 12);
-        expect(out.subarray(start, start + w)).toEqual(expected);
-      }
-    }
+    const h = 8;
+    const img = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) img[y * w + x] = x < 8 ? 40 : 200;
+    const rows = labels(img, w, h);
+    // tiles 1 and 2 have the step in their 3 × 3 neighbourhood; tiles 0 and 3 don't
+    expect(rows[3]).toEqual([
+      ...Array(4).fill(UNKNOWN),
+      ...Array(4).fill(BLACK),
+      ...Array(4).fill(WHITE),
+      ...Array(4).fill(UNKNOWN),
+    ]);
+  });
+
+  it('marks pixels far from any edge unknown and respects minContrast', () => {
+    const w = 32;
+    const h = 4;
+    const img = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) img[y * w + x] = x < 16 ? 40 : 200;
+    const rows = labels(img, w, h);
+    expect(rows[0]![0]).toBe(UNKNOWN); // tiles 0–1 see only 40
+    expect(rows[0]![8]).toBe(UNKNOWN); // tile 2 sees tiles 1–3: all 40
+    expect(rows[0]![12]).toBe(BLACK); // tile 3 sees the step
+    expect(rows[0]![19]).toBe(WHITE); // tile 4 sees the step
+    expect(rows[0]![20]).toBe(UNKNOWN); // tile 5 sees tiles 4–6: all 200
+    const low = labels(
+      img.map((v) => (v === 200 ? 45 : v)),
+      w,
+      h,
+      10,
+    );
+    expect(low.flat().every((v) => v === UNKNOWN)).toBe(true);
+  });
+
+  it('with block extrema, keeps noisy flat paper unknown and real steps unchanged', () => {
+    const w = 64;
+    const h = 64;
+    const rng = mulberry32(11);
+    const gauss = normalSampler(rng);
+    const flat = new Uint8Array(w * h).map(() => Math.round(200 + 3 * gauss()));
+    const pixel = labels(flat, w, h, 15).flat();
+    const block = labels(flat, w, h, 15, true).flat();
+    expect(pixel.filter((v) => v !== UNKNOWN).length).toBeGreaterThan(500); // speckle
+    expect(block.every((v) => v === UNKNOWN)).toBe(true);
+    // a noisy step: same labels within a tile of the edge
+    const step = flat.map((v, i) => (i % w < 30 ? v - 160 : v));
+    const a = labels(step, w, h, 15);
+    const b = labels(step, w, h, 15, true);
+    for (let y = 0; y < h; y++)
+      expect(b[y]!.slice(24, 36), `row ${y}`).toEqual(a[y]!.slice(24, 36));
   });
 
   it('writes a white frame around the labels and handles partial tiles', () => {
@@ -73,7 +136,7 @@ describe('adaptiveThreshold', () => {
     const h = 5;
     const img = new Uint8Array(w * h).map((_, i) => (i % 2 ? 0 : 255));
     const out = new Uint8Array((w + 2) * (h + 2)).fill(1);
-    adaptiveThreshold(img, w, h, 10, out, thresholdScratch(w), midTable);
+    adaptiveThreshold(img, w, h, 10, out, scratch(w, h));
     for (let x = 0; x < w + 2; x++) {
       expect(out[x]).toBe(WHITE);
       expect(out[(h + 1) * (w + 2) + x]).toBe(WHITE);
@@ -84,26 +147,6 @@ describe('adaptiveThreshold', () => {
     }
     expect(out[1 * (w + 2) + 1]).toBe(WHITE); // pixel (0, 0) = 255
     expect(out[1 * (w + 2) + 2]).toBe(BLACK); // pixel (1, 0) = 0
-  });
-
-  it('reuses the three-row neighbourhood across changes in width and partial last tiles', () => {
-    const scratch = thresholdScratch(17);
-    const out = new Uint8Array(19 * 25);
-    for (const w of [17, 7, 15]) {
-      const h = 23;
-      const img = new Uint8Array(w * h);
-      // A single dark pixel in the partial final row affects only the last
-      // two tile rows. Move it to the top on the next call using the same buffers.
-      for (const y of [h - 1, 0]) {
-        img.fill(200);
-        img[y * w + w - 1] = 0;
-        adaptiveThreshold(img, w, h, 15, out, scratch, midTable);
-        for (let r = 0; r < h; r++) {
-          const near = Math.abs((r >> 2) - (y >> 2)) <= 1;
-          expect(out[(r + 1) * (w + 2) + w]).toBe(r === y ? BLACK : near ? WHITE : UNKNOWN);
-        }
-      }
-    }
   });
 
   it('linearMidpointTable: the encoded midpoint for gamma 1, halfway in linear light for 2.2', () => {
@@ -141,14 +184,14 @@ describe('adaptiveThreshold', () => {
     const h = 8;
     const img = new Uint8Array(w * h);
     for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) img[y * w + x] = x < 2 ? 30 : x === 5 || x === 6 ? 135 : 210;
+      for (let x = 0; x < w; x++) img[y * w + x] = x === 0 ? 30 : x === 5 || x === 6 ? 135 : 210;
     }
     const out = new Uint8Array((w + 2) * (h + 2));
-    const sc = thresholdScratch(w);
+    const sc = scratch(w, h);
     const at = (x: number, y: number) => out[(y + 1) * (w + 2) + x + 1];
-    adaptiveThreshold(img, w, h, 15, out, sc, linearMidpointTable(linearizationLut(1)));
+    adaptiveThreshold(img, w, h, 15, out, sc);
     expect(at(5, 4)).toBe(WHITE);
-    adaptiveThreshold(img, w, h, 15, out, sc, midTable);
+    adaptiveThreshold(img, w, h, 15, out, sc, false, linearMidpointTable(linearizationLut(2.2)));
     expect(at(5, 4)).toBe(BLACK);
     expect(at(8, 4)).toBe(WHITE);
   });
@@ -235,7 +278,7 @@ describe('QuadFitter', () => {
   function fitAll(poly: [number, number][], w: number, h: number, decimate = 1): Float64Array[] {
     const { img } = rasterise(poly, w, h);
     const f = new BorderFollower(w, h);
-    const fitter = new QuadFitter();
+    const fitter = new QuadFitter(f.maxPoints);
     const res: Float64Array[] = [];
     f.run(img, 8, (xs, ys, n) => {
       const out = new Float64Array(8);
@@ -309,7 +352,7 @@ describe('QuadFitter', () => {
     const xs = Int32Array.from(order, (p) => p[0]);
     const ys = Int32Array.from(order, (p) => p[1]);
     const out = new Float64Array(8);
-    const fitter = new QuadFitter();
+    const fitter = new QuadFitter(order.length);
     const opts = { minPerimeterPx: 32, minSidePx: 8, decimate: 1 };
     expect(fitter.fit(xs, ys, order.length, opts, out)).toBe(true);
     // clockwise from TL: TL, TR, BR, BL (a seed for the edge refinement: within 2 px)

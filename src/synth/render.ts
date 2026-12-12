@@ -196,10 +196,7 @@ export function renderBoard(o: RenderBoardOptions): GrayImage {
   const page = o.pageMm;
 
   const acc = new Float32Array(w * h);
-  // Compare corners at the same precision as the centre. Rounding only the
-  // corners to float32 forced even flat paper through all s × s samples.
-  let top = new Float64Array(w + 1);
-  let bottom = new Float64Array(w + 1);
+  const lattice = new Float32Array((w + 1) * (h + 1));
 
   for (const m of poses) {
     // Image → board plane: D = A·(u, v, 1) with A = R · Kgl, origin o = translation.
@@ -238,14 +235,15 @@ export function renderBoard(o: RenderBoardOptions): GrayImage {
       return al < 0 ? paper : ink + al * (paper - ink);
     };
 
-    for (let i = 0; i <= w; i++) top[i] = sample(i - 0.5, -0.5);
+    for (let j = 0; j <= h; j++) {
+      for (let i = 0; i <= w; i++) lattice[j * (w + 1) + i] = sample(i - 0.5, j - 0.5);
+    }
     for (let y = 0; y < h; y++) {
-      for (let i = 0; i <= w; i++) bottom[i] = sample(i - 0.5, y + 0.5);
       for (let x = 0; x < w; x++) {
-        const c00 = top[x]!;
-        const c10 = top[x + 1]!;
-        const c01 = bottom[x]!;
-        const c11 = bottom[x + 1]!;
+        const c00 = lattice[y * (w + 1) + x]!;
+        const c10 = lattice[y * (w + 1) + x + 1]!;
+        const c01 = lattice[(y + 1) * (w + 1) + x]!;
+        const c11 = lattice[(y + 1) * (w + 1) + x + 1]!;
         const cc = sample(x, y);
         let value: number;
         if (c00 === cc && c10 === cc && c01 === cc && c11 === cc) {
@@ -260,9 +258,6 @@ export function renderBoard(o: RenderBoardOptions): GrayImage {
         }
         acc[y * w + x]! += value;
       }
-      const previous = top;
-      top = bottom;
-      bottom = previous;
     }
   }
   if (poses.length > 1) for (let i = 0; i < acc.length; i++) acc[i]! /= poses.length;

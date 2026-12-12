@@ -109,6 +109,7 @@ const problems = [new PoseProblem(), new PoseProblem()];
 const hBuf = new Float64Array(9);
 const rA = new Float64Array(9);
 const rB = new Float64Array(9);
+const rM = new Float64Array(9);
 const tM = new Float64Array(3);
 const rCb = new Float64Array(9);
 const tCb = new Float64Array(3);
@@ -187,23 +188,22 @@ export function estimatePose(
     inlier.fill(1, 0, nTags);
   }
 
-  if (previous) cameraFromBoardCv(previous, rPrev, tPrev);
+  let havePrev = false;
+  if (previous) {
+    cameraFromBoardCv(previous, rPrev, tPrev);
+    havePrev = true;
+  }
 
   // 3. fit
-  let fit = fitTags(nTags, intrinsics, !!previous, options);
+  let fit = fitTags(nTags, intrinsics, havePrev, options);
   if (!fit) return null;
 
   // 4. drop tags far worse than the rest, refit once
   if (fit.nTags >= 3) {
-    fit.problem.squaredErrors(fitErr2);
-    let p = 0;
-    for (let s = 0; s < nTags; s++) {
-      if (!inlier[s]) continue;
-      const sum = fitErr2[p]! + fitErr2[p + 1]! + fitErr2[p + 2]! + fitErr2[p + 3]!;
-      tagRms[s] = sortBuf[p / 4] = Math.sqrt(sum / 4);
-      p += 4;
-    }
-    const med = median(sortBuf, fit.nTags);
+    perTagRms(fit, nTags);
+    let k = 0;
+    for (let s = 0; s < nTags; s++) if (inlier[s]) sortBuf[k++] = tagRms[s]!;
+    const med = median(sortBuf, k);
     const limit = Math.max(options.dropMinPx ?? 3, (options.dropMedianFactor ?? 3) * med);
     let dropped = 0;
     for (let s = 0; s < nTags; s++) {
@@ -214,7 +214,7 @@ export function estimatePose(
     }
     if (dropped > 0) {
       if (dropped === fit.nTags) return null;
-      fit = fitTags(nTags, intrinsics, !!previous, options);
+      fit = fitTags(nTags, intrinsics, havePrev, options);
       if (!fit) return null;
     }
   }
@@ -244,8 +244,10 @@ function fitTags(
   let n = 0;
   let mx = 0;
   let mz = 0;
+  let fitted = 0;
   for (let s = 0; s < nTags; s++) {
     if (!inlier[s]) continue;
+    fitted++;
     for (let j = 0; j < 8; j++) {
       fitBoard[2 * n + j] = tagBoard[8 * s + j]!;
       fitPx[2 * n + j] = tagPx[8 * s + j]!;
@@ -282,7 +284,7 @@ function fitTags(
     refinePose(p, refine);
     const rms = Math.sqrt(p.squaredErrors() / n);
     if (!Number.isFinite(rms)) continue;
-    const f: Fit = { problem: p, rmsPx: rms, nTags: n / 4 };
+    const f: Fit = { problem: p, rmsPx: rms, nTags: fitted };
     if (!best || rms < best.rmsPx) {
       other = best;
       best = f;
@@ -297,6 +299,8 @@ function fitTags(
       best = other;
     }
   }
+  // fill per-point errors for the caller
+  best.problem.squaredErrors(fitErr2);
   return best;
 }
 
@@ -306,9 +310,10 @@ function fitTags(
  * z), t_cb = t_m − r_a·mx − r_b·mz. Writes `rCb`, `tCb`.
  */
 function modelToBoard(rm: Float64Array, tm: Float64Array, mx: number, mz: number): void {
+  rM.set(rm);
   for (let i = 0; i < 3; i++) {
-    const a = rm[3 * i]!;
-    const b = rm[3 * i + 1]!;
+    const a = rM[3 * i]!;
+    const b = rM[3 * i + 1]!;
     rCb[3 * i] = a;
     rCb[3 * i + 2] = b;
     tCb[i] = tm[i]! - a * mx - b * mz;
@@ -319,6 +324,17 @@ function modelToBoard(rm: Float64Array, tm: Float64Array, mx: number, mz: number
   rCb[1] = by * az - bz * ay;
   rCb[4] = bz * ax - bx * az;
   rCb[7] = bx * ay - by * ax;
+}
+
+/** RMS per fitted tag (px) into `tagRms`, from the per-point errors of the last fit. */
+function perTagRms(_fit: Fit, nTags: number): void {
+  let p = 0;
+  for (let s = 0; s < nTags; s++) {
+    if (!inlier[s]) continue;
+    const e = fitErr2[p]! + fitErr2[p + 1]! + fitErr2[p + 2]! + fitErr2[p + 3]!;
+    tagRms[s] = Math.sqrt(e / 4);
+    p += 4;
+  }
 }
 
 /** Median of the first n values (sorts them in place). */
