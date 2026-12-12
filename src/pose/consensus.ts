@@ -165,6 +165,9 @@ function search(
         bestErr = err;
         bestI = i;
         bestJ = j;
+        // Only the mask leaves consensus. Every full-count tie gives the
+        // same mask, and the pose will be refitted to all its corners.
+        if (count === nTags) return count;
       }
     }
   }
