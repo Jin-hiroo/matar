@@ -84,11 +84,11 @@ export class TagDetector implements Detector {
   allocations = 0;
   readonly stats: DetectorStats = { borders: 0, quads: 0, refined: 0, read: 0, decoded: 0 };
 
-  private readonly matcher: CodeMatcher;
+  readonly matcher: CodeMatcher;
   private readonly refiner: EdgeRefiner;
   /** linear-light threshold midpoints (`linearMidpointTable`) */
   private readonly midTable: Uint8Array;
-  private readonly reader: TagReader;
+  readonly reader: TagReader;
   private readonly quadOpts: QuadFitOptions;
   private width = -1;
   private height = -1;

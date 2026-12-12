@@ -14,7 +14,6 @@ import {
 } from '../math/rotation.js';
 import { boardCorners } from '../pose/estimate.js';
 import { cameraFromBoardCv } from '../pose/frames.js';
-import { getFamilyDef } from '../tags/families.js';
 import type {
   Board,
   BoardPose,
@@ -25,18 +24,14 @@ import type {
   TagDetection,
   WorkerOptions,
 } from '../types.js';
-import { CodeMatcher } from './decode.js';
-import { DEFAULT_EDGE_GAMMA, DEFAULT_MIN_CONTRAST } from './detector.js';
+import type { TagDetector } from './detector.js';
 import { Outline } from './outline.js';
-import { TagReader } from './sample.js';
 
 const REFRESH = 16;
 const MIN_TAGS = 6;
 
 export class Regions {
   private readonly outline: Outline;
-  private readonly reader: TagReader;
-  private readonly matcher: CodeMatcher;
   private readonly tags;
   private readonly found: TagDetection[];
   private readonly r = new Float64Array(9);
@@ -63,12 +58,9 @@ export class Regions {
   constructor(
     board: Board,
     private readonly options: WorkerOptions,
+    private readonly detector: TagDetector,
   ) {
-    const def = getFamilyDef(board.family);
-    this.outline = new Outline(options.edgeGamma ?? DEFAULT_EDGE_GAMMA);
-    this.reader = new TagReader(def, this.outline.lut);
-    this.matcher = new CodeMatcher(def);
-    this.matcher.setIds(board.tags.map((tag) => tag.id));
+    this.outline = new Outline(detector.reader.lut);
     this.layout = board.tags;
     if (options.quickPan) for (const tag of board.tags) this.byId[tag.id] = tag;
     const mm = boardCorners(board);
@@ -167,40 +159,11 @@ export class Regions {
       return null;
     }
     this.predict(ms);
-    const { reader, matcher, quad, found, options } = this;
-    let count = 0;
-    let visible = 0;
-    for (const tag of this.tags) {
-      if (!this.project(tag.mm, k)) continue;
-      const matched = this.outline.find(image, this.pixels, quad);
-      if (matched === null) continue;
-      visible++;
-      if (!matched) continue;
-      if (
-        !reader.read(
-          image.data,
-          image.width,
-          image.height,
-          quad,
-          options.minContrast ?? DEFAULT_MIN_CONTRAST,
-        )
-      )
-        continue;
-      const e = matcher.match(
-        reader.hi,
-        reader.lo,
-        options.maxCorrectedBits ?? matcher.def.family.maxCorrectedBits,
-      );
-      const d = tag.detection;
-      if (e < 0 || matcher.id[e] !== d.id || matcher.rot[e] !== 0) continue;
-      d.hammingBits = matcher.distance;
-      d.margin = reader.margin;
-      this.keep(d, count++);
-    }
-    if (count >= MIN_TAGS && count >= visible * 0.8) {
+    const decoded = this.search(image, k, false);
+    if (decoded) {
       this.failures = 0;
-      found.length = count;
-      return found;
+      this.detector.rememberForAuto(decoded);
+      return decoded;
     }
     this.age = 0;
     // Keep the full detector running. After two misses, retry the shortcut
@@ -210,35 +173,40 @@ export class Regions {
     return null;
   }
 
-  // Overwrite existing slots. Clearing the array and pushing every frame
-  // can release and then regrow its backing store even at constant count.
-  private keep(d: TagDetection, index: number): void {
-    for (let i = 0; i < 4; i++) {
-      d.corners[i]![0] = this.quad[2 * i]!;
-      d.corners[i]![1] = this.quad[2 * i + 1]!;
-    }
-    this.found[index] = d;
-  }
-
   /** Only after the full search decoded nothing. These are private pose
    * correspondences, never reported as decoded IDs or used for calibration. */
   outlines(image: GrayImage, k: CameraIntrinsics, ms: number): TagDetection[] | null {
     if (!this.options.quickPan || !this.older || ms - this.decodedMs > 235) return null;
     if (!this.predictionReady) this.predict(ms);
     if (this.turnRad < 0.001 * this.dtMs || this.turnRad > 0.25) return null;
-    const { found } = this;
+    return this.search(image, k, true);
+  }
+
+  private search(image: GrayImage, k: CameraIntrinsics, blurred: boolean): TagDetection[] | null {
+    const { found, quad, detector } = this;
+    const { reader, matcher } = detector;
     let count = 0;
     this.expected = 0;
     for (const tag of this.tags) {
       if (!this.project(tag.mm, k)) continue;
-      const matched = this.outline.find(image, this.pixels, this.quad, true);
+      const matched = this.outline.find(image, this.pixels, quad, blurred);
       if (matched === null) continue;
       this.expected++;
-      if (matched) {
-        tag.detection.margin = 0;
-        tag.detection.hammingBits = 0;
-        this.keep(tag.detection, count++);
+      if (!matched) continue;
+      const d = tag.detection;
+      if (!blurred) {
+        if (!reader.read(image.data, image.width, image.height, quad, detector.minContrast))
+          continue;
+        const e = matcher.match(reader.hi, reader.lo, detector.maxCorrectedBits);
+        if (e < 0 || matcher.id[e] !== d.id || matcher.rot[e] !== 0) continue;
       }
+      d.hammingBits = blurred ? 0 : matcher.distance;
+      d.margin = blurred ? 0 : reader.margin;
+      for (let i = 0; i < 4; i++) {
+        d.corners[i]![0] = quad[2 * i]!;
+        d.corners[i]![1] = quad[2 * i + 1]!;
+      }
+      found[count++] = d;
     }
     if (count < MIN_TAGS || count < 0.8 * this.expected) return null;
     found.length = count;
