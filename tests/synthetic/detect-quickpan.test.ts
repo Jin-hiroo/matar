@@ -9,6 +9,7 @@ import { trustedPose } from '../../src/three/trust.js';
 import type { GrayImage } from '../../src/types.js';
 import { FrameProcessor } from '../../src/worker/process.js';
 import { defaultStages } from '../../src/worker/stages.js';
+import { rowSlip } from './detect-guided-helpers.js';
 import { poseError } from './pose-helpers.js';
 import { BOARD, K_TRUE as k, FRAME_MS } from './shutter-helpers.js';
 
@@ -114,6 +115,32 @@ it(
       } else {
         expect(result.pose, fault).toBeNull();
         if (fault === 'jump' || fault === 'residual') expect(fits).toBe(3);
+      }
+    }
+  },
+);
+
+it.each([
+  ['full board', k],
+  // Only the middle four rows of each long edge remain. All eight strips
+  // have good matches, but translating their IDs one pitch fits equally well.
+  ['repeated crop', { ...k, height: 460, cy: 229.5 }],
+] as const)(
+  'rejects a 48.2 mm row slip with zero decoded IDs (%s)',
+  { timeout: 120_000 },
+  (_, intrinsics) => {
+    const p = new FrameProcessor(defaultStages, BOARD, intrinsics, {
+      ...options,
+      quickPan: true,
+      roi: true,
+    });
+    for (const [i, image] of rowSlip(intrinsics).entries()) {
+      const { result } = p.process(image, i, 66 * i, { ...frame, codedHeight: image.height }, 0);
+      if (i < 2) {
+        expect(result.pose?.usedTagIds.length).toBeGreaterThanOrEqual(6);
+      } else {
+        expect(result.detections).toHaveLength(0);
+        expect(result.pose).toBeNull();
       }
     }
   },

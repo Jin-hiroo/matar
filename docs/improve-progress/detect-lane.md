@@ -44,3 +44,8 @@ and the final worker comparisons. Neither option is enabled by default.
   frame two, sustained occlusion attempted 567 strip searches in 64 frames,
   the retreat lost all nine IDs at refresh, and focal acceptance skipped
   reacquisition.
+- 90abab5 preflights each strip and backs off repeated misses. The edge
+  and partial-occlusion regression tests pass. Quick pan now checks
+  solver inliers against all sampleable predictions and rejects a second
+  translated layout supporting all or all but one inlier (minimum six).
+  Both row slips are rejected. The original pan still recovers 3/3.
