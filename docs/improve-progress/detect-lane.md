@@ -64,3 +64,18 @@ and the final worker comparisons. Neither option is enabled by default.
   time regressed in a different scene in each run. Deferred prediction
   math during scheduled scans and backoff until needed by quick pan.
   Clock discontinuities still reset motion before any scan.
+- Final run on 5119198 passed 15 benches. ROI improved median, p95 and
+  maximum in the nine original scenes, edge and one-column occlusion.
+  Edge total was 1.166 / 3.898 / 7.238 ms against 4.273 / 7.165 / 14.101.
+  Quick pan added 1.477 ms for recovery and 0.856 ms for rejection
+  (paired medians). Both options together had a higher Close 2 maximum.
+  Two-column occlusion forced full scans and cost 0.053 ms at p95 and
+  3.709 ms at maximum with ROI. See the baseline for all runs.
+- The first overlapping runs missed the renderer budget (3948 ms) and
+  demo wobble limit (1.03 px). Separate runs passed all 421 tests in
+  40 files (four workers, 120 s Vitest timeout) and 17 Playwright tests
+  (one worker). The prediction change landed during the full suite.
+  Reran all 10 guided tests on 5119198, all passed. No tolerance or
+  repository timeout changes. Lint, typecheck and size passed (43.26 kB
+  with worker, 28.25 kB worker, 3.23 kB three). Both replay commands
+  retained 1158 poses and raw replay counted 20 spikes.
