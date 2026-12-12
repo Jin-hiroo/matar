@@ -6,7 +6,6 @@
  */
 import type { GrayImage } from '../types.js';
 import { intersect, quadShapeOk } from './quad.js';
-import { linearizationLut } from './refine.js';
 
 const SAMPLES = 16;
 const REACH = 10;
@@ -14,7 +13,6 @@ const PAN_REACH = 22;
 const WIDTH = PAN_REACH + REACH + 1;
 
 export class Outline {
-  readonly lut: Float32Array;
   private readonly lines = new Float64Array(16);
   private readonly samples = Array.from({ length: 4 }, () => ({
     profiles: new Float32Array(WIDTH * SAMPLES),
@@ -24,9 +22,7 @@ export class Outline {
   private paper = 0;
   private readonly offsets = new Float64Array(4);
 
-  constructor(gamma: number) {
-    this.lut = linearizationLut(gamma);
-  }
+  constructor(private readonly lut: Float32Array) {}
 
   /** Null means the prediction cannot be sampled, false means a readable strip failed. */
   find(

@@ -34,6 +34,7 @@
  * The stages are injected (`Stages`) so tests can use fakes; the defaults are
  * in `./stages.ts`.
  */
+import { TagDetector } from '../detect/detector.js';
 import { Regions } from '../detect/regions.js';
 import type { AmbiguityHistory, PoseOptions } from '../pose/estimate.js';
 import { PoseMotion, PredictionClock, type MotionBatch } from '../pose/motion.js';
@@ -55,12 +56,8 @@ import type {
 } from '../types.js';
 import { readFrameIndex } from './gray.js';
 
-interface WorkerDetector extends Detector {
-  rememberForAuto?(detections: readonly TagDetection[]): void;
-}
-
 export interface Stages {
-  createDetector(opts: DetectorOptions): WorkerDetector;
+  createDetector(opts: DetectorOptions): Detector;
   estimatePose(
     detections: readonly TagDetection[],
     board: Board,
@@ -97,7 +94,7 @@ const NO_MOTION_MS = 1e6;
 
 export class FrameProcessor {
   private board: Board;
-  private detector: WorkerDetector | null = null;
+  private detector: Detector | null = null;
   private regions?: Regions;
   private readonly sizes = new Map<string, SizeState>();
   /** by frame size and screen angle */
@@ -123,16 +120,15 @@ export class FrameProcessor {
   ) {
     this.board = board;
     this.provided = intrinsics;
-    if (options.roi || options.quickPan) this.regions = new Regions(board, options);
     if (options.motion?.gyro || options.motion?.gravity)
       this.motion = new PoseMotion(options.motion);
-    if (this.motion || this.regions) this.clock = new PredictionClock();
+    if (this.motion || options.roi || options.quickPan) this.clock = new PredictionClock();
   }
 
   setBoard(board: Board): void {
     this.board = board;
     this.detector?.setIds(board.tags.map((t) => t.id));
-    if (this.regions) this.regions = new Regions(board, this.options);
+    this.initRegions();
     this.motion?.reset();
     this.previous = undefined;
     for (const s of this.sizes.values()) s.focal.reset();
@@ -213,7 +209,6 @@ export class FrameProcessor {
       this.regions?.reset();
     }
     const decoded = this.regions?.detect(gray, k, predictionMs);
-    if (decoded) detector.rememberForAuto?.(decoded);
     const detections = decoded ?? detector.detect(gray);
     const outlines =
       !detections.length && this.regions ? this.regions.outlines(gray, k, predictionMs) : null;
@@ -344,7 +339,13 @@ export class FrameProcessor {
     return s;
   }
 
-  private detectorFor(width: number, height: number): WorkerDetector {
+  private initRegions(): void {
+    const o = this.options;
+    if ((o.roi || o.quickPan) && this.detector instanceof TagDetector)
+      this.regions = new Regions(this.board, o, this.detector);
+  }
+
+  private detectorFor(width: number, height: number): Detector {
     if (!this.detector) {
       const o = this.options;
       const opts: DetectorOptions = {
@@ -358,6 +359,7 @@ export class FrameProcessor {
       if (o.minContrast !== undefined) opts.minContrast = o.minContrast;
       if (o.edgeGamma !== undefined) opts.edgeGamma = o.edgeGamma;
       this.detector = this.stages.createDetector(opts);
+      this.initRegions();
     }
     return this.detector; // it reallocates by itself when the frame size changes (§4)
   }

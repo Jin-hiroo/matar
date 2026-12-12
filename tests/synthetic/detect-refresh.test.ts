@@ -3,6 +3,7 @@
  * GL boardFromCamera column-major in mm. Frame numbers start at zero.
  */
 import { expect, it, vi } from 'vitest';
+import { CodeMatcher } from '../../src/detect/decode.js';
 import { TagDetector } from '../../src/detect/detector.js';
 import { Outline } from '../../src/detect/outline.js';
 import { lookAtPose, renderBoard } from '../../src/synth/index.js';
@@ -54,6 +55,30 @@ function worker(layout: Board, intrinsics: CameraIntrinsics, roi = true, autoFoc
     },
   };
 }
+
+it.each([false, true])('builds one code table per board with quickPan (roi=%s)', (roi) => {
+  using tables = vi.spyOn(CodeMatcher.prototype, 'setIds');
+  const p = new FrameProcessor(defaultStages, board, k, {
+    roi,
+    quickPan: true,
+    autoFocal: false,
+    fovPriorDeg: 65,
+    debug: false,
+  });
+  const image = { ...k, data: new Uint8Array(k.width * k.height) };
+  const info = {
+    path: 'canvas' as const,
+    format: null,
+    codedWidth: k.width,
+    codedHeight: k.height,
+    rotationDeg: 0,
+  };
+  p.process(image, 0, 0, info, 0);
+  expect(tables).toHaveBeenCalledTimes(1);
+  p.setBoard(squareGrid(4, 3));
+  p.process(image, 1, 33, info, 0);
+  expect(tables).toHaveBeenCalledTimes(2);
+});
 
 it('tracks the 15 readable tags when one row is 5.5 px from the edge', () => {
   const view = edgeView();

@@ -3,7 +3,7 @@
  * renderer (§4.3). GL boardFromCamera is column-major in mm, corners in px.
  */
 import { expect, it } from 'vitest';
-import { createDetector } from '../../src/detect/index.js';
+import { TagDetector } from '../../src/detect/detector.js';
 import { Regions } from '../../src/detect/regions.js';
 import {
   intrinsicsFromFov,
@@ -36,14 +36,14 @@ it.each([0, 3])(
   'ROI IDs, order and corner RMS at %i DN noise (seed 542)',
   { timeout: 120_000 },
   (noiseSigma) => {
-    const regions = new Regions(board, options);
-    const full = createDetector({
+    const full = new TagDetector({
       width: k.width,
       height: k.height,
       ids,
       family: board.family,
       decimate: 1,
     });
+    const regions = new Regions(board, options, full);
     const random = mulberry32(seed);
     let sq = 0;
     let compared = 0;
@@ -113,16 +113,13 @@ it('refreshes, falls back on the same frame and forgets stale motion', () => {
     {
       ...defaultStages,
       createDetector(opts) {
-        const d = createDetector(opts);
-        return {
-          detect(img) {
-            scans++;
-            return d.detect(img);
-          },
-          setIds(ids) {
-            d.setIds(ids);
-          },
+        const d = new TagDetector(opts);
+        const detect = d.detect.bind(d);
+        d.detect = (image) => {
+          scans++;
+          return detect(image);
         };
+        return d;
       },
     },
     board,
