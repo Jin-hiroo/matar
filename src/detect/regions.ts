@@ -19,7 +19,7 @@ import type {
   WorkerOptions,
 } from '../types.js';
 import type { TagDetector } from './detector.js';
-import { Outline } from './outline.js';
+import { Outline, STRIP_SAMPLES } from './outline.js';
 
 const REFRESH = 16;
 const MIN_TAGS = 6;
@@ -122,6 +122,7 @@ export class Regions {
     // Check the clock on every frame, but defer the matrix work on full
     // scans until quick pan actually needs it after a failed decode.
     this.predictionReady = false;
+    this.outline.remaining = STRIP_SAMPLES;
     const dt = ms - this.lastMs;
     if (!this.last || !(dt >= 4 && dt <= 100) || (this.older && !(dt <= 3 * this.dtMs))) {
       this.reset();
@@ -166,8 +167,11 @@ export class Regions {
     let count = 0;
     this.expected = 0;
     for (const tag of this.tags) {
+      // Even if all remaining tags match, 80% support is now impossible.
+      if (5 * (this.expected - count) > this.tags.length) return null;
       if (!this.project(tag.mm, k)) continue;
       const matched = this.outline.find(image, this.pixels, quad, blurred);
+      if (this.outline.remaining < 0) return null;
       if (matched === null) continue;
       this.expected++;
       if (!matched) continue;

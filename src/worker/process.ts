@@ -82,6 +82,8 @@ interface SizeState {
 }
 
 const THUMB_MAX_W = 160;
+/** Skip optional outline recovery after the target worker time (§4.3), ms. */
+const RECOVERY_LIMIT_MS = 12;
 /**
  * A frame is offered to the focal self-calibration when the readout leaves its
  * corners at most this many long sides apart (2.3 px at 1280 px: 77 px/s under
@@ -211,7 +213,9 @@ export class FrameProcessor {
     const decoded = this.regions?.detect(gray, k, predictionMs);
     const detections = decoded ?? detector.detect(gray);
     const outlines =
-      !detections.length && this.regions ? this.regions.outlines(gray, k, predictionMs) : null;
+      !detections.length && this.regions && now() - t0 < RECOVERY_LIMIT_MS
+        ? this.regions.outlines(gray, k, predictionMs)
+        : null;
     const t1 = now();
 
     const focalSource = state.focal.source;

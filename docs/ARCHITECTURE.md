@@ -290,7 +290,11 @@ and code checks, including the predicted ID and rotation.
 
 Run the full detector on the same frame if fewer than 6 tags or under
 80% of predictions with four sampleable strips decode. Check the extreme
-samples of each strip before reading pixels. After two failed searches,
+samples of each strip before reading pixels. Stop when 80% support is
+impossible. ROI and quick pan share a budget of 43,008 bilinear samples
+per frame (32 sharp quads). Reserve all four strips before starting a
+sampleable quad. On exhaustion discard the incomplete search and keep
+the full scan. After two failed searches,
 use full detection for 2 frames, doubling up to 32 between retries until
 success or prediction reset. Also scan the whole frame
 every 16th tracking attempt and after loss, board, intrinsics, frame size,
@@ -305,6 +309,8 @@ the same prediction with or without the ROI shortcut. Only try it after
 a full search returns zero IDs, starting with two consecutive good poses
 and a turn of at least 1 rad/s (at most 0.25 rad in the previous step).
 Stop 235 ms after the last decoded fit, or immediately on failure.
+Skip this optional recovery once detection has taken 12 ms. This is a
+start deadline, not a cap on the full scan or the whole worker frame.
 
 1. For sides at least 32 px long, sample 10 px inward and 22 px outward
    around their predicted middle halves. Estimate paper from the brightest

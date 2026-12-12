@@ -195,6 +195,7 @@ if (process.env.MATAR_ROI === '1') {
       ['recover', [0, 1, 2].map(panImage), FRAME_MS],
       ['reject', rowSlip(), 66],
     ] as const) {
+      let skipped = 0;
       const runs = [false, true].map((quickPan) => ({
         quickPan,
         processor: new FrameProcessor(defaultStages, BOARD, K_TRUE, {
@@ -216,7 +217,10 @@ if (process.env.MATAR_ROI === '1') {
               if (!result.pose) throw new Error('lost sharp lock');
               continue;
             }
-            if (result.detections.length || !!result.pose !== (run.quickPan && label === 'recover'))
+            const recover = run.quickPan && label === 'recover';
+            const late = recover && !result.pose && result.timingsMs.detect >= 12;
+            if (late && i >= 12) skipped++;
+            if (result.detections.length || !!result.pose !== (recover && !late))
               throw new Error('unexpected pan result');
             if (i < 12) continue;
             run.detect[i - 12] = result.timingsMs.detect;
@@ -224,6 +228,7 @@ if (process.env.MATAR_ROI === '1') {
           }
         }
       }
+      if (label === 'recover') console.log('recovery deadline misses', skipped, 'of 80');
       // Subtract before sorting to retain the cost within each alternating pair.
       const off = runs.find((run) => !run.quickPan);
       const on = runs.find((run) => run.quickPan);
