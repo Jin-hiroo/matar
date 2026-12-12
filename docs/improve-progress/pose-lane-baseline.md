@@ -61,3 +61,61 @@ It compared the JSON of the complete return values, including matrices,
 errors, tag IDs and nulls. No mismatch occurred. The instrumented run
 exceeded the synthetic rendering and shutter pipeline time limits. The
 wrapper and reference copies were removed before the normal checks.
+
+## Review fixes through `2d37ace`
+
+### Motion messages
+
+For both `fee5430` and the revised tracker, enable both cues and fill the
+ring. Push 0, 1, 2, 3, 4 and 39 new events at 60 Hz between calls to
+`read`, each with a numeric capture time. Measure the backing store of
+`structuredClone(batch).data` and the length of Node's
+`v8.serialize(batch)`. The latter includes the motion fields and is a
+proxy for message size. Browser serialization can differ.
+
+| New events | Old data bytes | New data bytes | Old serialized bytes | New serialized bytes |
+| ---------- | -------------- | -------------- | -------------------- | -------------------- |
+| 0          | 1792           | 0              | 1862                 | 88                   |
+| 1          | 1792           | 56             | 1862                 | 144                  |
+| 2          | 1792           | 112            | 1862                 | 200                  |
+| 3          | 1792           | 168            | 1862                 | 257                  |
+| 4          | 1792           | 224            | 1862                 | 313                  |
+| 39         | 1792           | 1792           | 1862                 | 1881                 |
+
+At 60 sensor events and 30 camera frames per second, two readings per
+frame reduce cloned sample bytes by 93.75%. Only the latest 32 survive a
+backlog. Exact-sized buffers reserve 29,568 bytes per enabled tracker.
+The tracker and worker each keep a 1,792-byte ring. With no readings yet,
+the batch is absent. A 128-byte carry or blend result transfers ownership
+once. The host test detaches two successive result buffers and checks
+both ages. A consumer may keep either result.
+
+### Visual equivalence
+
+Compared `2d37ace` with main (`f354bf7`) in Node via tsx. All 1,599
+complete replay frames passed `deepStrictEqual`, including raw and
+smoothed poses, intrinsics, shutter data and drawing. The replay still
+has 1,158 poses and 20 spike rejections. The recording has no gyro rates.
+Another 1,000 calls to `estimatePose` matched main exactly with seed 158,
+alternating a 20 mm single tag and a 15-tag board, 300 to 700 mm views,
+0 to 65° tilt and 0 to 0.45 px noise. Every fifth view with more than
+three tags had one corner displaced by 12 px.
+
+### Paired benchmarks
+
+Vitest ran the reference and revised benchmarks together on the same
+shared host. All eight tests passed. Pose figures are mean / p99 / max
+in ms. The unchanged detector rows are median / p99 in ms.
+
+| Stage                | `fee5430`                 | `2d37ace`                 |
+| -------------------- | ------------------------- | ------------------------- |
+| estimatePose 1 tag   | 0.0692 / 0.1185 / 1.5012  | 0.0595 / 0.1041 / 1.5856  |
+| estimatePose 15 tags | 0.2373 / 0.4815 / 2.1516  | 0.1813 / 0.4061 / 1.5909 |
+| estimatePose 40 tags | 0.4797 / 1.2714 / 3.4702 | 0.3242 / 0.5689 / 0.9582  |
+| detect auto clean    | 10.17 / 18.27             | 15.96 / 25.64             |
+| detect auto noise    | 11.24 / 23.17             | 13.42 / 21.33             |
+| detect auto close    | 15.44 / 19.18             | 13.91 / 24.27             |
+
+All three pose means and p99s fell. The one-tag maximum rose by 0.0844 ms.
+The detector medians varied in both directions despite identical detector
+code. Live camera smoothness and sensor alignment still require phone testing.

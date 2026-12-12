@@ -46,3 +46,15 @@
   two new rows now has a 112-byte backing buffer (previously 1,792 bytes).
   The carry matrix transfers ownership. Two successive predictions survive
   detachment in the host test.
+- Profiling under contention identified refinement as the largest cost.
+  The strict full mask avoids another fit (`a308787`). The fixed six-column
+  Jacobian skips known zero products (`fc8c00e`), with the original
+  `Math.hypot` for Huber residuals (`2d37ace`). A new test checks all 36
+  matrix entries over 200 cases. All 1,599 replay frames and 1,000 seeded
+  estimates with motion off matched main exactly. Replay kept 1,158
+  poses and 20 spikes.
+- Lint, typecheck, size (42.62 / 3.27 / 27.37 kB for core, three and
+  worker), and 17 Playwright tests passed. The fake camera had 70/70
+  late poses, worst 0.47 mm / 0.070°. Vitest passed 439/440, with only
+  the unchanged synthetic render budget failing (7.92 s, limit 3 s).
+  The additional 200-case normal matrix check passed separately.
