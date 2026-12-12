@@ -18,6 +18,7 @@
  */
 import { tagCells } from '../tags/cells.js';
 import type { Board, CameraIntrinsics, GrayImage, Mat4, Vec2 } from '../types.js';
+import { projectBoardPoint } from './camera.js';
 import { mulberry32, normalSampler } from './random.js';
 
 /** A printed rectangle on the board: uniform albedo, or a cell grid like a tag. */
@@ -166,6 +167,46 @@ class PatchIndex {
   }
 }
 
+/**
+ * Mark every pixel a patch could touch, rounding its projected bounds
+ * outwards to include partial pixels. GL boardFromCamera is column-major,
+ * distances in mm. A patch crossing the camera plane disables the shortcut.
+ */
+function markPatches(
+  mask: Uint8Array,
+  patches: Patch[],
+  k: CameraIntrinsics,
+  boardFromCamera: Mat4,
+): boolean {
+  mask.fill(0);
+  for (const p of patches) {
+    let left = k.width,
+      right = 0,
+      top = k.height,
+      bottom = 0;
+    for (const x of [-p.hw, p.hw]) {
+      for (const z of [-p.hh, p.hh]) {
+        const point = projectBoardPoint(k, boardFromCamera, [
+          p.cx + p.cos * x - p.sin * z,
+          0,
+          p.cz + p.sin * x + p.cos * z,
+        ]);
+        if (!point) return false;
+        left = Math.min(left, Math.floor(point[0]));
+        right = Math.max(right, Math.ceil(point[0]) + 1);
+        top = Math.min(top, Math.floor(point[1]));
+        bottom = Math.max(bottom, Math.ceil(point[1]) + 1);
+      }
+    }
+    left = Math.max(0, left);
+    right = Math.min(k.width, right);
+    for (let y = Math.max(0, top); y < Math.min(k.height, bottom); y++) {
+      mask.fill(1, y * k.width + left, y * k.width + right);
+    }
+  }
+  return true;
+}
+
 /** Renders `o.board` (plus patches) as seen by the camera. */
 export function renderBoard(o: RenderBoardOptions): GrayImage {
   const k = o.intrinsics;
@@ -195,6 +236,15 @@ export function renderBoard(o: RenderBoardOptions): GrayImage {
   const index = new PatchIndex(patches);
   const page = o.pageMm;
 
+  // Reuse the output as a coverage mask until the final encode.
+  const data = new Uint8Array(w * h);
+  // Preserve the rounding of repeated subsamples on flat paper too.
+  let flat = paper;
+  if (!page && Math.fround(paper) !== paper) {
+    let sum = 0;
+    for (let i = 0; i < s * s; i++) sum += paper;
+    flat = sum / (s * s);
+  }
   const acc = new Float32Array(w * h);
   const lattice = new Float32Array((w + 1) * (h + 1));
 
@@ -222,6 +272,16 @@ export function renderBoard(o: RenderBoardOptions): GrayImage {
     const ay = a(r10, r11, r12);
     const az = a(r20, r21, r22);
 
+    // On endless paper below the horizon, only projected patches can
+    // change a pixel. The ray's vertical component is affine in (u,v),
+    // so its maximum over the frame occurs at a corner.
+    const blankPaper =
+      !page &&
+      s > 1 &&
+      oy > 0 &&
+      ay[0] * (ay[0] > 0 ? w - 0.5 : -0.5) + ay[1] * (ay[1] > 0 ? h - 0.5 : -0.5) + ay[2] < 0 &&
+      markPatches(data, patches, k, m);
+
     const sample = (u: number, v: number): number => {
       const dy = ay[0] * u + ay[1] * v + ay[2];
       const t = -oy / dy;
@@ -240,6 +300,10 @@ export function renderBoard(o: RenderBoardOptions): GrayImage {
     }
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
+        if (blankPaper && !data[y * w + x]) {
+          acc[y * w + x]! += flat;
+          continue;
+        }
         const c00 = lattice[y * (w + 1) + x]!;
         const c10 = lattice[y * (w + 1) + x + 1]!;
         const c01 = lattice[(y + 1) * (w + 1) + x]!;
@@ -264,7 +328,6 @@ export function renderBoard(o: RenderBoardOptions): GrayImage {
 
   if ((o.blurSigmaPx ?? 0) > 0) gaussianBlur(acc, w, h, o.blurSigmaPx!);
 
-  const data = new Uint8Array(w * h);
   const noise = (o.noiseSigma ?? 0) > 0 ? normalSampler(mulberry32(o.seed ?? 1)) : null;
   const sigma = o.noiseSigma ?? 0;
   const inv = 1 / gamma;
