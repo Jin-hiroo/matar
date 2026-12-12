@@ -1,9 +1,36 @@
 # Detect lane
 
-Branch `feat/detect-roi-quickpan` from f354bf7. Captured the clean main
-measurements in [the baseline](detect-lane-baseline.md). No phone images
-are available. Opt-in ROI passed the tracker and synthetic tests (200 seeded
-views, 0.031 / 0.133 px clean / noisy RMS). Opt-in quickPan recovered three
-blurred frames within 0.41 mm and 0.04° without C10 trust. Wrong frame,
-blank, gap, residual and jump tests passed. Worker 27.71 kB. Next, finish
-the full suite, e2e and before/after timings.
+Branch `feat/detect-roi-quickpan` from f354bf7. See the
+[measurements](detect-lane-baseline.md) for main, the initial implementation
+and the final worker comparisons. Neither option is enabled by default.
+
+- 7a40a22 adds `detector.roi` for module workers. It scans the full image on
+  the same frame when support drops and refreshes every 16th attempt.
+  781533e overwrites reusable result slots. In 450 seeded observations,
+  all IDs matched full detection. Clean/noisy corner RMS was 0.033/0.137 px
+  against truth and 0.030/0.112 px against full detection.
+- fc68c79 adds independent `detector.quickPan`. The synthetic 132 degree/s
+  pan recovered all three blurred frames lost by full detection, within
+  0.5 mm and 0.1 degree. A wrong frame, blank image, stale prediction,
+  excess residual and camera jump were rejected. Inferred IDs do not
+  grant C10 trust or enter calibration. No new per-frame message fields
+  or main-thread processing are needed. Both options are additive changes
+  to TrackerOptions.detector and WorkerOptions.
+- 09044cf measures all four modes on identical images with periodic scans.
+  ROI improved median, p95 and maximum in all nine paired worker cases.
+  Quick pan alone sometimes cost time. Some unmodified standalone detector
+  and pose cases ran slower than the historical baseline. Phone latency
+  and real blurred frames still need a device clip. The replay matched
+  main at 1158/1599 poses and 20 raw spikes. It contains no pixels.
+- Dropped the uncommitted float32 comparison. The original renderer missed
+  its 3 s test budget under load. 1ab9e70 skips provably empty paper and
+  preserves subpixel strokes. All three bench images matched main byte
+  for byte. The timing fixture fell from 4361 to 1070 ms median.
+- 46bb54d accepts CRLF in the Windows clipboard assertion. All 17 Playwright
+  tests passed with one worker. Lint, typecheck and size passed. Core plus
+  worker was 42.73 kB, worker alone 27.73 kB and three 3.23 kB.
+- All 415 tests in 39 files passed with
+  `pnpm test --maxWorkers=4 --testTimeout=120000 --silent=false`.
+  The default 30 s timeout expired on the shutter pipeline under load.
+  No repository timeout, test tolerance or timing budget was relaxed.
+  All 13 benchmark tests passed with `MATAR_ROI=1`.
