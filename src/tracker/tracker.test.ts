@@ -421,9 +421,10 @@ describe('tracker', () => {
 
   it('runs inline when asked, and maps camera errors to codes', async () => {
     const h = harness();
-    const inline = createTracker({ board: BOARD, worker: false }, h.env);
+    const inline = createTracker({ board: BOARD, worker: false, detector: { roi: true } }, h.env);
     await inline.start();
     expect(h.inline.sent[0]?.type).toBe('init');
+    expect(h.inline.sent[0]).not.toHaveProperty('options.roi');
     expect(h.worker.sent).toHaveLength(0);
     inline.stop();
 
@@ -763,7 +764,7 @@ describe('tracker', () => {
         fovPriorDeg: 60,
         autoFocal: false,
         debug: true,
-        detector: { edgeGamma: 1 },
+        detector: { edgeGamma: 1, roi: true },
       },
       h.env,
     );
@@ -778,6 +779,7 @@ describe('tracker', () => {
         rollingShutter: true,
         debug: true,
         edgeGamma: 1,
+          roi: true,
       },
     });
     const b2: Board = { ...BOARD, tags: [] };

@@ -34,6 +34,7 @@
  * The stages are injected (`Stages`) so tests can use fakes; the defaults are
  * in `./stages.ts`.
  */
+import { Regions } from '../detect/regions.js';
 import type {
   Board,
   BoardPose,
@@ -89,6 +90,7 @@ const NO_MOTION_MS = 1e6;
 export class FrameProcessor {
   private board: Board;
   private detector: Detector | null = null;
+  private regions?: Regions;
   private readonly sizes = new Map<string, SizeState>();
   /** by frame size and screen angle */
   private readonly shutters = new Map<string, ShutterEstimator>();
@@ -111,11 +113,13 @@ export class FrameProcessor {
   ) {
     this.board = board;
     this.provided = intrinsics;
+    if (options.roi) this.regions = new Regions(board, options);
   }
 
   setBoard(board: Board): void {
     this.board = board;
     this.detector?.setIds(board.tags.map((t) => t.id));
+    if (this.regions) this.regions = new Regions(board, this.options);
     this.previous = undefined;
     for (const s of this.sizes.values()) s.focal.reset();
     // the readout is the camera's, not the board's: keep it, forget the last frame's corners
@@ -130,6 +134,7 @@ export class FrameProcessor {
       this.provided = null;
     }
     this.sizes.delete(key);
+    this.regions?.reset();
   }
 
   /** Intrinsics in use for a frame size (creating the prior/provided state on first use). */
@@ -157,19 +162,22 @@ export class FrameProcessor {
     }
 
     const detector = this.detectorFor(width, height);
-    const detections = detector.detect(gray);
+    const k = state.focal.intrinsics;
+    const motionMs = this.tick(timestampMs, captureMs);
+    const shutterKey = `${key}@${screenAngleDeg}`;
+    if (this.regions && shutterKey !== this.shutterKey) this.regions.reset();
+    const detections = this.regions?.detect(gray, k, motionMs) ?? detector.detect(gray);
     const t1 = now();
 
-    const k = state.focal.intrinsics;
     const focalSource = state.focal.source;
-    const shutter = this.shutterFor(`${key}@${screenAngleDeg}`);
+    const shutter = this.shutterFor(shutterKey);
     const readoutMs = shutter.readoutMs;
-    const motionMs = this.tick(timestampMs, captureMs);
     const moved = shutter.correct(detections, motionMs, width, height);
     const corrects = this.options.rollingShutter !== false;
     const tags = corrects ? moved : detections;
     const pose = tags.length ? this.stages.estimatePose(tags, this.board, k, this.previous) : null;
     this.previous = pose?.boardFromCamera ?? this.previous;
+    this.regions?.remember(pose, motionMs);
     if (pose && corrects) shutter.add(pose, this.board, k);
     const t2 = now();
 

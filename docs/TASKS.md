@@ -370,7 +370,10 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
 
 ## Later (not v0.1)
 
-ROI tracking · WASM SIMD stages · a degrees-of-freedom-aware ambiguity
+- [x] **ROI tracking** (opt-in, ARCHITECTURE.md §4.3). Seeded ID and corner
+      comparison with full detection, same-frame fallback and refresh tested.
+
+WASM SIMD stages · a degrees-of-freedom-aware ambiguity
 threshold for single small tags (§5.2) · worker-side `MediaStreamTrackProcessor` ·
 principal point and k1 in the focal bundle · per-tile offset estimation for
 tiled boards · gravity to break the planar ambiguity · more families ·
