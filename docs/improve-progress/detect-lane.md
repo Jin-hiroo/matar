@@ -59,3 +59,8 @@ and the final worker comparisons. Neither option is enabled by default.
   20 raw spikes. With both options disabled, 132 synthetic worker outputs
   matched main except timings. Added paired edge, occlusion and failed
   decode measurements and reused the same pan renders in the tests.
+- 492ba73 adds the paired fixtures. The first two runs had lower ROI
+  medians and p95s throughout tracking, including the edge. Maximum
+  time regressed in a different scene in each run. Deferred prediction
+  math during scheduled scans and backoff until needed by quick pan.
+  Clock discontinuities still reset motion before any scan.

@@ -55,6 +55,7 @@ export class Regions {
   private skip = 0;
   private decodedMs = NaN;
   private turnRad = 0;
+  private predictionReady = false;
   private expected = 0;
   private readonly byId: BoardTag[] = [];
   private readonly layout: readonly BoardTag[];
@@ -107,22 +108,13 @@ export class Regions {
   }
 
   /** Constant velocity in board mm and constant angular velocity, as in §7.2. */
-  private predict(ms: number): boolean {
+  private predict(ms: number): void {
     const a = this.older;
-    const b = this.last;
-    const dt = ms - this.lastMs;
-    if (!b || !(dt >= 4 && dt <= 100)) {
-      this.reset();
-      return false;
-    }
+    const b = this.last!; // detect checked the lock and capture interval
     if (!a) {
       this.predicted.set(b);
     } else {
-      const ratio = dt / this.dtMs;
-      if (!(ratio > 0 && ratio <= 3)) {
-        this.reset();
-        return false;
-      }
+      const ratio = (ms - this.lastMs) / this.dtMs;
       const { r, t, lastR, delta } = this;
       mat4GetRotation(a, r);
       mat4GetRotation(b, lastR);
@@ -136,7 +128,7 @@ export class Regions {
       mat4FromRotationTranslation(r, t, this.predicted);
     }
     cameraFromBoardCv(this.predicted, this.r, this.t);
-    return true;
+    this.predictionReady = true;
   }
 
   private project(mm: Float64Array, k: CameraIntrinsics): boolean {
@@ -157,7 +149,15 @@ export class Regions {
 
   /** Null requests a full-frame pass on this same image. */
   detect(image: GrayImage, k: CameraIntrinsics, ms: number): TagDetection[] | null {
-    if (!this.predict(ms) || !this.options.roi) return null;
+    // Check the clock on every frame, but defer the matrix work on full
+    // scans until quick pan actually needs it after a failed decode.
+    this.predictionReady = false;
+    const dt = ms - this.lastMs;
+    if (!this.last || !(dt >= 4 && dt <= 100) || (this.older && !(dt <= 3 * this.dtMs))) {
+      this.reset();
+      return null;
+    }
+    if (!this.options.roi) return null;
     if (this.skip > 0) {
       this.skip--;
       return null;
@@ -166,6 +166,7 @@ export class Regions {
       this.age = 0;
       return null;
     }
+    this.predict(ms);
     const { reader, matcher, quad, found, options } = this;
     let count = 0;
     let visible = 0;
@@ -203,7 +204,7 @@ export class Regions {
     }
     this.age = 0;
     // Keep the full detector running. After two misses, retry the shortcut
-    // after 2, 4, ... 32 frames, still predicting for quick pan throughout.
+    // after 2, 4, ... 32 frames. Quick pan remains available throughout.
     this.failures = Math.min(this.failures + 1, 6);
     if (this.failures >= 2) this.skip = 1 << (this.failures - 1);
     return null;
@@ -222,14 +223,9 @@ export class Regions {
   /** Only after the full search decoded nothing. These are private pose
    * correspondences, never reported as decoded IDs or used for calibration. */
   outlines(image: GrayImage, k: CameraIntrinsics, ms: number): TagDetection[] | null {
-    if (
-      !this.options.quickPan ||
-      !this.older ||
-      ms - this.decodedMs > 235 ||
-      this.turnRad < 0.001 * this.dtMs ||
-      this.turnRad > 0.25
-    )
-      return null;
+    if (!this.options.quickPan || !this.older || ms - this.decodedMs > 235) return null;
+    if (!this.predictionReady) this.predict(ms);
+    if (this.turnRad < 0.001 * this.dtMs || this.turnRad > 0.25) return null;
     const { found } = this;
     let count = 0;
     this.expected = 0;
