@@ -440,7 +440,7 @@ export interface MotionOptions {
   captureLagMs?: number;
 }
 
-/** Fixed ring of [time ms, beta, gamma, alpha (°/s), x, y, z (m/s²)]. */
+/** Fixed ring of [time ms, alpha, beta, gamma (°/s), x, y, z (m/s²)]. */
 export interface MotionSamples {
   data: Float64Array;
   next: number;

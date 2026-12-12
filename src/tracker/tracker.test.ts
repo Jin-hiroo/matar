@@ -263,7 +263,7 @@ describe('tracker', () => {
     for (const cb of listeners)
       cb({ timeStamp: 154, rotationRate: { alpha: 20, beta: 0, gamma: 0 } } as DeviceMotionEvent);
     h.video.tick(166);
-    expect(h.worker.frames()[2]?.motion?.data[3]).toBe(20);
+    expect(h.worker.frames()[2]?.motion?.data[1]).toBe(20);
     h.worker.result(3, 166, null, K, 'prior', undefined, pose(2).boardFromCamera, 64);
     expect(poses[2]).toMatchObject({ gyro: 'carried', carriedMs: 64, pose: null });
     expect(poses[2]?.smoothed?.[12]).toBe(2);
