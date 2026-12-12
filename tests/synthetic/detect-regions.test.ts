@@ -13,6 +13,7 @@ import {
   randomViewPose,
   renderBoard,
 } from '../../src/synth/index.js';
+import type { TagDetection } from '../../src/types.js';
 import { FrameProcessor } from '../../src/worker/process.js';
 import { defaultStages } from '../../src/worker/stages.js';
 import { gridBoard, pickIds } from './detect-helpers.js';
@@ -137,8 +138,19 @@ it('refreshes, falls back on the same frame and forgets stale motion', () => {
     });
   const still = image(0);
   const shifted = image(22);
+  let previous: TagDetection[] | undefined;
+  let corners: TagDetection['corners'] | undefined;
   for (let i = 0; i <= 16; i++) {
-    expect(p.process(still, i, i * 33, info, 0).result.detections).toHaveLength(9);
+    const detections = p.process(still, i, i * 33, info, 0).result.detections;
+    expect(detections).toHaveLength(9);
+    if (i === 1) {
+      previous = detections;
+      corners = detections[0]?.corners;
+    }
+    if (i > 1 && i < 16) {
+      expect(detections).toBe(previous);
+      expect(detections[0]?.corners).toBe(corners);
+    }
     expect(scans).toBe(i === 16 ? 2 : 1);
   }
   expect(p.process(shifted, 17, 561, info, 0).result.detections).toHaveLength(9);
