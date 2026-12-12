@@ -1,0 +1,199 @@
+/**
+ * Synthetic rear camera (§5.8). Poses are GL boardFromCamera (column-major,
+ * mm), the shutter clock has an arbitrary origin, and the display is jittered.
+ * Non-null assertions refer to the fixed pose entries and expected results.
+ */
+import { describe, expect, it } from 'vitest';
+import { PoseMotion } from '../../src/pose/motion.js';
+import { intrinsicsFromFov, lookAtPose, rollPose } from '../../src/synth/camera.js';
+import { mulberry32, normalSampler } from '../../src/synth/random.js';
+import { MotionRing } from '../../src/tracker/motion.js';
+import type { Mat4, MotionOptions, TagDetection } from '../../src/types.js';
+import { FrameProcessor } from '../../src/worker/process.js';
+import { defaultStages } from '../../src/worker/stages.js';
+import { panPath, trueTurnRate } from '../replay/synthetic.js';
+import { a4Ring12, observe, poseError, singleTag } from './pose-helpers.js';
+
+const board = a4Ring12();
+const k = intrinsicsFromFov(1280, 720, 65);
+const start = lookAtPose([40, 400, 150], [0, 0, 0]);
+const gray = { width: k.width, height: k.height, data: new Uint8Array(0) };
+const info = { path: 'gray' as const, format: null, codedWidth: 0, codedHeight: 0, rotationDeg: 0 };
+
+function sample(alpha: number | null, beta = 0, gamma = 0, x = 0, y = 0, z = 9.81) {
+  return {
+    rotationRate: { alpha, beta, gamma },
+    accelerationIncludingGravity: { x, y, z },
+  } as DeviceMotionEvent;
+}
+
+function sequence(motion?: MotionOptions) {
+  const ring = new MotionRing(motion ?? {});
+  let detections: TagDetection[] = [];
+  const processor = new FrameProcessor(
+    {
+      ...defaultStages,
+      createDetector: () => ({ detect: () => detections, setIds() {} }),
+    },
+    board,
+    k,
+    { motion, fovPriorDeg: 65, autoFocal: false, debug: false, rollingShutter: false },
+  );
+  let i = 0;
+  return {
+    processor,
+    ring,
+    frame(pose?: Mat4, event?: DeviceMotionEvent, angleDeg = 0) {
+      const capture = 1000 + 32 * i;
+      if (event) {
+        for (let t = capture - 32; t <= capture; t += 4) ring.push(event, t);
+      }
+      detections = pose ? observe(board, k, pose, null, 0) : [];
+      const shown = capture + (i % 2 ? 64 : 80);
+      return processor.process(
+        gray,
+        ++i,
+        shown,
+        info,
+        0,
+        angleDeg,
+        capture + 123456,
+        ring.read(capture),
+      ).result;
+    },
+  };
+}
+
+describe('DeviceMotion cues', () => {
+  it('follows an accelerating pan using the shutter intervals and a display lag estimate', () => {
+    const path = panPath(520, 40, 17, 0.7);
+    const options = { gyro: true, captureLagMs: 70 };
+    const ring = new MotionRing(options);
+    const motion = new PoseMotion(options);
+    let next = 0;
+    for (let i = 0; i <= 4; i++) {
+      const t = 165 + 32 * i;
+      const shown = t + 70 - (i % 2 ? 16 : 0);
+      for (; next <= shown; next += 10) {
+        const [x, y, z] = trueTurnRate(path, next);
+        ring.push(sample(z, x, y), next);
+      }
+      const samples = ring.read();
+      motion.begin(samples, 0, shown, i ? 32 : null);
+      const result = motion.finish(samples, i ? undefined : path(t), i ? 32 : null);
+      if (i) expect(poseError(result!, path(t)).rotDeg).toBeLessThan(0.1);
+    }
+  });
+
+  it('routes gravity without a rotation rate through the worker to a lone ambiguous tag', () => {
+    const tag = singleTag(20);
+    const truth = lookAtPose([0, 520, 300], [0, 0, 0]);
+    const noise = normalSampler(mulberry32(74));
+    let detections: TagDetection[] = [];
+    const motion = { gravity: true, gyro: true };
+    const ring = new MotionRing(motion);
+    const processor = new FrameProcessor(
+      {
+        ...defaultStages,
+        createDetector: () => ({ detect: () => detections, setIds() {} }),
+      },
+      tag,
+      k,
+      { motion, fovPriorDeg: 65, autoFocal: false, debug: false },
+    );
+    for (let i = 0; i < 200; i++) {
+      detections = observe(tag, k, truth, noise, 0.3);
+      const visual = defaultStages.estimatePose(detections, tag, k)!;
+      if (poseError(visual.boardFromCamera, truth).rotDeg < 30) continue;
+      ring.push(sample(null, 0, 0, 0, -9.81 * truth[5]!, -9.81 * truth[9]!), 100);
+      const { result } = processor.process(gray, 1, 100, info, 0, 0, undefined, ring.read());
+      expect(poseError(result.pose!.boardFromCamera, truth).rotDeg).toBeLessThan(10);
+      return;
+    }
+    throw new Error('seed 74 gave no mirror solution');
+  });
+
+  it('carries a turn over missed tags on the capture clock and expires without refreshing the anchor', () => {
+    const s = sequence({ gyro: true, maxCarryMs: 100 });
+    const rate = sample(125);
+    s.frame(start, rate);
+    for (let i = 1; i <= 3; i++) {
+      const f = s.frame(undefined, rate);
+      expect(f.pose).toBeNull();
+      expect(f.carriedMs).toBe(i * 32);
+      const error = poseError(f.gyroPose!, rollPose(start, i * 4));
+      expect(error.posMm).toBeLessThan(1e-5);
+      expect(error.rotDeg).toBeLessThan(1e-5);
+    }
+    for (let i = 0; i < 5; i++) expect(s.frame(undefined, rate).gyroPose).toBeNull();
+    expect(s.frame(start, rate).gyroPose).toBeUndefined();
+    const short = sequence({ gyro: true, maxCarryMs: 20 });
+    short.frame(start, rate);
+    expect(short.frame(undefined, rate).gyroPose).toBeNull();
+  });
+
+  it('blends a 4° drift back to the visual pose over 80 ms without modifying raw measurements', () => {
+    const s = sequence({ gyro: true });
+    const rate = sample(125);
+    s.frame(start, rate);
+    const gap = s.frame(undefined, rate);
+    for (const [i, residual] of [2.4, 0.8, 0].entries()) {
+      const truth = rollPose(start, 4 * (i + 1));
+      const r = s.frame(truth, rate);
+      expect(poseError(r.pose!.boardFromCamera, truth).rotDeg).toBeLessThan(1e-5);
+      expect(poseError(r.gyroPose ?? r.pose!.boardFromCamera, truth).rotDeg).toBeCloseTo(
+        residual,
+        4,
+      );
+      expect(r.carriedMs).toBe(i < 2 ? 0 : undefined);
+    }
+    expect(poseError(gap.gyroPose!, rollPose(start, 4)).rotDeg).toBeLessThan(1e-5);
+  });
+
+  it('keeps the visual path for absent, null or invalid rates and aborts on a hole or reset', () => {
+    for (const event of [undefined, sample(null), sample(NaN), sample(Infinity)]) {
+      const s = sequence({ gyro: true });
+      s.frame(start, event);
+      expect(s.frame(undefined, event).gyroPose).toBeUndefined();
+    }
+    const s = sequence({ gyro: true });
+    const rate = sample(125);
+    s.frame(start, rate);
+    expect(s.frame(undefined, rate).gyroPose).toBeTruthy();
+    s.frame();
+    expect(s.frame().gyroPose).toBeNull();
+    expect(s.frame(undefined, rate).gyroPose).toBeNull();
+    s.frame(start, rate);
+    expect(s.frame(undefined, rate, 180).gyroPose).toBeUndefined();
+    s.frame(start, rate);
+    s.processor.setBoard(board);
+    expect(s.frame(undefined, rate).gyroPose).toBeUndefined();
+    s.frame(start, rate);
+    s.ring.reset();
+    expect(s.frame(undefined, rate).gyroPose).toBeUndefined();
+  });
+
+  it('maps landscape device axes, aligns to captureTime, and rejects dynamic or stale gravity', () => {
+    const options = { gyro: true, gravity: true };
+    const ring = new MotionRing(options);
+    const motion = new PoseMotion(options);
+    for (let t = 0; t <= 200; t += 5) {
+      ring.push(t <= 120 ? sample(0, 100, 0, 5.886, 0, 7.848) : sample(0, -100, 0, 0, 0, 15), t);
+    }
+    const samples = ring.read(80);
+    expect(motion.begin(samples, 90, 160, null)?.upCamera?.[1]).toBeCloseTo(0.6, 8);
+    motion.finish(samples, start, null);
+    motion.begin(ring.read(120), 90, 185, 40);
+    const out = motion.finish(samples, undefined, 40)!;
+    // Device X becomes GL camera Y. A positive turn brings +Z towards +X.
+    const angle = (4 * Math.PI) / 180;
+    for (let i = 0; i < 3; i++) {
+      expect(out[8 + i]).toBeCloseTo(
+        Math.cos(angle) * start[8 + i]! + Math.sin(angle) * start[i]!,
+        8,
+      );
+    }
+    expect(motion.begin(ring.read(160), 90, 230, 40)).toBeUndefined();
+    expect(motion.begin(ring.read(280), 90, 350, 120)).toBeUndefined();
+  });
+});

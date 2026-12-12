@@ -64,6 +64,7 @@ import type {
 import { createInlinePort } from '../worker/inline.js';
 import { workerPort, type WorkerPort } from '../worker/port.js';
 import { canvasFrameSource, defaultFrameSource, type FrameSource } from './grab.js';
+import { MotionRing } from './motion.js';
 
 /** Everything the tracker takes from the browser (injected in tests). */
 export interface TrackerEnv {
@@ -82,6 +83,7 @@ export interface TrackerEnv {
   canvasSource(): FrameSource;
   hidden(): boolean;
   onVisibilityChange(cb: () => void): () => void;
+  onMotion?(cb: (event: DeviceMotionEvent) => void): () => void;
   screenAngleDeg(): number;
   now(): number;
   /** resolves after `ms` */
@@ -123,6 +125,10 @@ export function browserEnv(): TrackerEnv {
     onVisibilityChange(cb) {
       document.addEventListener('visibilitychange', cb);
       return () => document.removeEventListener('visibilitychange', cb);
+    },
+    onMotion(cb) {
+      window.addEventListener('devicemotion', cb);
+      return () => window.removeEventListener('devicemotion', cb);
     },
     screenAngleDeg: () =>
       typeof screen !== 'undefined' && screen.orientation ? screen.orientation.angle : 0,
@@ -181,6 +187,8 @@ class TrackerImpl extends EventTarget implements Tracker {
   private ownsPort = false;
   private source: FrameSource;
   private readonly filter: PoseFilter | null;
+  private readonly motion?: MotionRing;
+  private removeMotion?: () => void;
   private frameId = 0;
   private inFlight: number | null = null;
   /** results of frames up to this ID were computed for the board before `setBoard` */
@@ -192,7 +200,7 @@ class TrackerImpl extends EventTarget implements Tracker {
   private rafHandle: number | null = null;
   private lastVideoTime = -1;
   /** the newest frame that came while one was in flight, for a late grab */
-  private missed: { timestampMs: number; mediaTime: number } | null = null;
+  private missed: { timestampMs: number; mediaTime: number; captureTimeMs?: number } | null = null;
   private hiddenNow = false;
   private muted = false;
   private reacquiring: Promise<void> | null = null;
@@ -220,6 +228,7 @@ class TrackerImpl extends EventTarget implements Tracker {
       this.ownsVideo = true;
     }
     this.source = env.frameSource();
+    if (opts.motion?.gyro || opts.motion?.gravity) this.motion = new MotionRing(opts.motion);
     this.filter = opts.smoothing === false ? null : createPoseFilter(opts.smoothing ?? {});
   }
 
@@ -286,6 +295,7 @@ class TrackerImpl extends EventTarget implements Tracker {
     this._state = 'stopped';
     this.startGen++;
     this.stopLoop();
+    this.stopMotion();
     this.releaseCamera();
     for (const c of this.cleanups.splice(0)) c();
     if (this.port) {
@@ -301,6 +311,7 @@ class TrackerImpl extends EventTarget implements Tracker {
 
   setBoard(board: Board): void {
     this.board = board;
+    this.motion?.reset();
     this.filter?.reset();
     this.staleUpTo = this.frameId; // a frame in flight is solved for the old board
     this.port?.postMessage({ type: 'board', board });
@@ -383,6 +394,7 @@ class TrackerImpl extends EventTarget implements Tracker {
         if (!this.live(gen)) return;
         void this.applyExposure(camera, gen);
         this.filter?.reset();
+        this.motion?.reset();
         this.updatePause();
       } catch (e) {
         if (!this.live(gen)) return;
@@ -502,6 +514,7 @@ class TrackerImpl extends EventTarget implements Tracker {
       debug: this.opts.debug ?? false,
     };
     const d = this.opts.detector;
+    if (this.motion) o.motion = this.opts.motion;
     if (d?.decimate !== undefined) o.decimate = d.decimate;
     if (d?.maxCorrectedBits !== undefined) o.maxCorrectedBits = d.maxCorrectedBits;
     if (d?.minContrast !== undefined) o.minContrast = d.minContrast;
@@ -555,9 +568,11 @@ class TrackerImpl extends EventTarget implements Tracker {
     if (prevK && (prevK.width !== msg.intrinsics.width || prevK.height !== msg.intrinsics.height)) {
       this.filter?.reset(); // new orientation: the old pose isn't comparable
     }
-    const smoothed = this.filter
-      ? this.filter.update(msg.pose?.boardFromCamera ?? null, t)
-      : (msg.pose?.boardFromCamera ?? null);
+    const raw = msg.pose?.boardFromCamera ?? null;
+    // Never gate a real return against a stale pre-gap filter state.
+    if (msg.gyroPose !== undefined) this.filter?.reset();
+    const smoothed =
+      msg.gyroPose !== undefined ? msg.gyroPose : this.filter ? this.filter.update(raw, t) : raw;
     const cam = this.camera;
     this.keeper?.frame(msg.brightness ?? null, t);
     const stats: TrackerStats = {
@@ -585,6 +600,8 @@ class TrackerImpl extends EventTarget implements Tracker {
       frameId: msg.frameId,
       timestampMs: t,
       pose: msg.pose,
+      gyro: msg.gyroPose ? (msg.pose ? 'blending' : 'carried') : undefined,
+      carriedMs: msg.carriedMs,
       smoothed,
       detections: msg.detections,
       intrinsics: msg.intrinsics,
@@ -623,7 +640,7 @@ class TrackerImpl extends EventTarget implements Tracker {
     if (typeof v.requestVideoFrameCallback === 'function') {
       this.rvfcHandle = v.requestVideoFrameCallback((now, meta) => {
         this.rvfcHandle = null;
-        this.onVideoFrame(meta.expectedDisplayTime || now, meta.mediaTime);
+        this.onVideoFrame(meta.expectedDisplayTime || now, meta.mediaTime, meta.captureTime);
         this.scheduleNext();
       });
     } else {
@@ -639,17 +656,17 @@ class TrackerImpl extends EventTarget implements Tracker {
     }
   }
 
-  private onVideoFrame(timestampMs: number, mediaTime?: number): void {
+  private onVideoFrame(timestampMs: number, mediaTime?: number, captureTimeMs?: number): void {
     if (this._state !== 'running' || !this.port) return;
     if (this.inFlight !== null) {
       this.missed =
         mediaTime !== undefined && this.source.path === 'videoframe'
-          ? { timestampMs, mediaTime }
+          ? { timestampMs, mediaTime, captureTimeMs }
           : null;
       return;
     }
     this.missed = null;
-    this.sendFrame(timestampMs, null);
+    this.sendFrame(timestampMs, null, captureTimeMs);
   }
 
   /**
@@ -662,11 +679,15 @@ class TrackerImpl extends EventTarget implements Tracker {
     const m = this.missed;
     this.missed = null;
     if (!m || this._state !== 'running' || this.inFlight !== null || !this.port) return;
-    this.sendFrame(m.timestampMs, m.mediaTime);
+    this.sendFrame(m.timestampMs, m.mediaTime, m.captureTimeMs);
   }
 
   /** `expectMediaTime` (s): send only if the grabbed frame is that one. */
-  private sendFrame(timestampMs: number, expectMediaTime: number | null): void {
+  private sendFrame(
+    timestampMs: number,
+    expectMediaTime: number | null,
+    captureTimeMs?: number,
+  ): void {
     const port = this.port;
     if (!port) return;
     const source = this.source;
@@ -717,6 +738,7 @@ class TrackerImpl extends EventTarget implements Tracker {
     } else {
       return;
     }
+    if (this.motion) msg.motion = this.motion.read(captureTimeMs);
     this.inFlight = frameId;
     port.postMessage(msg, port.kind === 'module' ? transfer : []);
   }
@@ -728,10 +750,20 @@ class TrackerImpl extends EventTarget implements Tracker {
     return this._state === 'stopped';
   }
 
+  private stopMotion(): void {
+    this.removeMotion?.();
+    this.removeMotion = undefined;
+    this.motion?.reset();
+  }
+
   private setState(state: TrackerState): void {
     const previous = this._state;
     if (previous === state) return;
     this._state = state;
+    const ring = this.motion;
+    if (ring && state === 'running') {
+      this.removeMotion = this.env.onMotion?.((e) => ring.push(e, e.timeStamp));
+    } else if (ring) this.stopMotion();
     this.emitState(state, previous);
   }
 

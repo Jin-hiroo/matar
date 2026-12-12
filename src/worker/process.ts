@@ -34,6 +34,8 @@
  * The stages are injected (`Stages`) so tests can use fakes; the defaults are
  * in `./stages.ts`.
  */
+import type { PoseOptions } from '../pose/estimate.js';
+import { PoseMotion } from '../pose/motion.js';
 import type {
   Board,
   BoardPose,
@@ -45,6 +47,7 @@ import type {
   FrameInfo,
   GrayImage,
   Mat4,
+  MotionSamples,
   ShutterEstimator,
   TagDetection,
   WorkerOptions,
@@ -59,6 +62,7 @@ export interface Stages {
     board: Board,
     intrinsics: CameraIntrinsics,
     previous?: Mat4,
+    options?: PoseOptions,
   ): BoardPose | null;
   createFocalEstimator(initial: {
     intrinsics: CameraIntrinsics;
@@ -102,6 +106,7 @@ export class FrameProcessor {
   private provided: CameraIntrinsics | null;
   private previous: Mat4 | undefined;
   private previousKey = '';
+  private readonly motion?: PoseMotion;
 
   constructor(
     private readonly stages: Stages,
@@ -111,11 +116,13 @@ export class FrameProcessor {
   ) {
     this.board = board;
     this.provided = intrinsics;
+    if (options.motion) this.motion = new PoseMotion(options.motion);
   }
 
   setBoard(board: Board): void {
     this.board = board;
     this.detector?.setIds(board.tags.map((t) => t.id));
+    this.motion?.reset();
     this.previous = undefined;
     for (const s of this.sizes.values()) s.focal.reset();
     // the readout is the camera's, not the board's: keep it, forget the last frame's corners
@@ -146,12 +153,14 @@ export class FrameProcessor {
     grayMs: number,
     screenAngleDeg = 0,
     captureMs?: number,
+    samples?: MotionSamples,
   ): { result: ResultMessage; intrinsics: IntrinsicsMessage | null } {
     const t0 = now();
     const { width, height } = gray;
     const key = sizeKey(width, height);
     const state = this.stateFor(width, height);
     if (key !== this.previousKey) {
+      this.motion?.reset();
       this.previous = undefined; // a pose from another orientation is no hint
       this.previousKey = key;
     }
@@ -168,7 +177,11 @@ export class FrameProcessor {
     const moved = shutter.correct(detections, motionMs, width, height);
     const corrects = this.options.rollingShutter !== false;
     const tags = corrects ? moved : detections;
-    const pose = tags.length ? this.stages.estimatePose(tags, this.board, k, this.previous) : null;
+    const hint = this.motion?.begin(samples, screenAngleDeg, timestampMs, this.lastDtMs);
+    const pose = tags.length
+      ? this.stages.estimatePose(tags, this.board, k, this.previous, hint)
+      : null;
+    const gyroPose = this.motion?.finish(samples, pose?.boardFromCamera, this.lastDtMs);
     this.previous = pose?.boardFromCamera ?? this.previous;
     if (pose && corrects) shutter.add(pose, this.board, k);
     const t2 = now();
@@ -212,6 +225,10 @@ export class FrameProcessor {
       },
       frame,
     };
+    if (gyroPose !== undefined) {
+      result.gyroPose = gyroPose;
+      if (gyroPose) result.carriedMs = this.motion?.ageMs;
+    }
     if (this.options.debug) {
       result.debugFrameIndex = readFrameIndex(gray.data, width, height);
       result.thumbnail = thumbnail(gray);

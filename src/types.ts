@@ -258,6 +258,7 @@ export interface ShutterEstimator {
 
 /** Per-tracker settings the worker needs. */
 export interface WorkerOptions {
+  motion?: MotionOptions;
   decimate?: 1 | 2 | 'auto';
   maxCorrectedBits?: number;
   minContrast?: number;
@@ -290,6 +291,8 @@ export type MainToWorker =
       displayHeight: number;
       /** `screen.orientation.angle` at grab time, degrees */
       screenAngleDeg: number;
+      /** Recent DeviceMotion samples, only when enabled (§5.8). */
+      motion?: MotionSamples;
       /** exactly one of `videoFrame` (transferred) and `gray` (fallback, tests) */
       videoFrame?: VideoFrame;
       gray?: { width: number; height: number; data: ArrayBuffer };
@@ -327,6 +330,10 @@ export type WorkerToMain =
       detections: TagDetection[];
       /** raw, unsmoothed */
       pose: BoardPose | null;
+      /** GL boardFromCamera (column-major, mm), null when the gyro carry expired. */
+      gyroPose?: Mat4 | null;
+      /** Capture time since the last measurement in ms, zero during blend. */
+      carriedMs?: number;
       /** the intrinsics this frame was solved with */
       intrinsics: CameraIntrinsics;
       focalSource: FocalSource;
@@ -422,8 +429,30 @@ export interface CameraExposure {
   readonly asking: boolean;
 }
 
+/** Optional rear-camera DeviceMotion cues. Both default off. */
+export interface MotionOptions {
+  gyro?: boolean;
+  /** Only for a horizontal mat, printed side up. */
+  gravity?: boolean;
+  /** Rotation-only carry in ms (default 150, capped at 250). */
+  maxCarryMs?: number;
+  /** Display delay in ms when rVFC has no captureTime (default 0). */
+  captureLagMs?: number;
+}
+
+/** Fixed ring of [time ms, beta, gamma, alpha (°/s), x, y, z (m/s²)]. */
+export interface MotionSamples {
+  data: Float64Array;
+  next: number;
+  count: number;
+  generation: number;
+  captureTimeMs?: number;
+}
+
 export interface TrackerOptions {
   board: Board;
+  /** DeviceMotion is opt-in. Request permission yourself in a tap where needed. */
+  motion?: MotionOptions;
   /** created if omitted: playsinline, muted, kept in the DOM (1 × 1 px, opacity 0) */
   video?: HTMLVideoElement;
   camera?: {
@@ -509,6 +538,10 @@ export interface PoseEvent extends Event {
   readonly timestampMs: number;
   /** this frame's raw estimate; null if the frame gave none */
   readonly pose: BoardPose | null;
+  /** When present, smoothed uses gyro carry or the transition back to tags. */
+  readonly gyro?: 'carried' | 'blending';
+  /** Capture time since the last tag pose in ms during gyro carry, zero on blend. */
+  readonly carriedMs?: number;
   /**
    * filtered `boardFromCamera` (GL, mm, column-major); holds the last value
    * through short gaps, null once lost (§5.6). Tracking ⇔ `smoothed !== null`.
