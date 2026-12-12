@@ -30,6 +30,16 @@ export interface RefineOptions {
   minStep?: number;
 }
 
+/** Scaled two-component norm for the inner Huber loops, in pixels. */
+function residualPx(u: number, v: number): number {
+  const x = Math.abs(u);
+  const y = Math.abs(v);
+  const large = Math.max(x, y);
+  if (large === 0 || large === Infinity) return large;
+  const ratio = Math.min(x, y) / large;
+  return large * Math.sqrt(1 + ratio * ratio);
+}
+
 /** Projects board point (x, 0, z) through (R, t); returns Z (≤ 0 = behind the camera) and writes u, v. */
 function project(
   r: Mat3,
@@ -97,7 +107,7 @@ export class PoseProblem implements LmProblem {
     for (let i = 0; i < n; i++) {
       const Z = project(r, t, k, boardXz[2 * i]!, boardXz[2 * i + 1]!, uv);
       if (!(Z > 1e-9)) return Infinity;
-      const e = Math.hypot(uv[0]! - px[2 * i]!, uv[1]! - px[2 * i + 1]!);
+      const e = residualPx(uv[0]! - px[2 * i]!, uv[1]! - px[2 * i + 1]!);
       c += e <= huber ? 0.5 * e * e : huber * (e - 0.5 * huber);
     }
     return c;
@@ -125,7 +135,7 @@ export class PoseProblem implements LmProblem {
       const yn = Y * iz;
       const ru = fx * xn + k.cx - px[2 * i]!;
       const rv = fy * yn + k.cy - px[2 * i + 1]!;
-      const e = Math.hypot(ru, rv);
+      const e = residualPx(ru, rv);
       let w = 1;
       if (e <= huber) c += 0.5 * e * e;
       else {
@@ -138,25 +148,52 @@ export class PoseProblem implements LmProblem {
       const vy = fy * iz;
       const vz = -fy * yn * iz;
       // rows: du = [ux·(0, Pz, −Py) + uz·(Py, −Px, 0), ux, 0, uz]
-      ju[0] = uz * Py;
-      ju[1] = ux * Pz - uz * Px;
-      ju[2] = -ux * Py;
-      ju[3] = ux;
-      ju[4] = 0;
-      ju[5] = uz;
+      const u0 = uz * Py;
+      const u1 = ux * Pz - uz * Px;
+      const u2 = -ux * Py;
       // dv = [vy·(−Pz, 0, Px) + vz·(Py, −Px, 0), 0, vy, vz]
-      jv[0] = -vy * Pz + vz * Py;
-      jv[1] = -vz * Px;
-      jv[2] = vy * Px;
-      jv[3] = 0;
-      jv[4] = vy;
-      jv[5] = vz;
-      for (let a = 0; a < 6; a++) {
-        const wa = w * ju[a]!;
-        const wb = w * jv[a]!;
-        jtr[a] = jtr[a]! + wa * ru + wb * rv;
-        for (let b = a; b < 6; b++) jtj[a * 6 + b] = jtj[a * 6 + b]! + wa * ju[b]! + wb * jv[b]!;
-      }
+      const v0 = -vy * Pz + vz * Py;
+      const v1 = -vz * Px;
+      const v2 = vy * Px;
+      // Fixed 6-column Jacobian. Accumulate the upper triangle directly,
+      // skipping du/dty and dv/dtx (zero). Keep u then v addition order.
+      const wu0 = w * u0,
+        wv0 = w * v0;
+      const wu1 = w * u1,
+        wv1 = w * v1;
+      const wu2 = w * u2,
+        wv2 = w * v2;
+      const wux = w * ux,
+        wvy = w * vy;
+      const wuz = w * uz,
+        wvz = w * vz;
+      jtr[0] = jtr[0]! + wu0 * ru + wv0 * rv;
+      jtr[1] = jtr[1]! + wu1 * ru + wv1 * rv;
+      jtr[2] = jtr[2]! + wu2 * ru + wv2 * rv;
+      jtr[3] = jtr[3]! + wux * ru;
+      jtr[4] = jtr[4]! + wvy * rv;
+      jtr[5] = jtr[5]! + wuz * ru + wvz * rv;
+
+      jtj[0] = jtj[0]! + wu0 * u0 + wv0 * v0;
+      jtj[1] = jtj[1]! + wu0 * u1 + wv0 * v1;
+      jtj[2] = jtj[2]! + wu0 * u2 + wv0 * v2;
+      jtj[3] = jtj[3]! + wu0 * ux;
+      jtj[4] = jtj[4]! + wv0 * vy;
+      jtj[5] = jtj[5]! + wu0 * uz + wv0 * vz;
+      jtj[7] = jtj[7]! + wu1 * u1 + wv1 * v1;
+      jtj[8] = jtj[8]! + wu1 * u2 + wv1 * v2;
+      jtj[9] = jtj[9]! + wu1 * ux;
+      jtj[10] = jtj[10]! + wv1 * vy;
+      jtj[11] = jtj[11]! + wu1 * uz + wv1 * vz;
+      jtj[14] = jtj[14]! + wu2 * u2 + wv2 * v2;
+      jtj[15] = jtj[15]! + wu2 * ux;
+      jtj[16] = jtj[16]! + wv2 * vy;
+      jtj[17] = jtj[17]! + wu2 * uz + wv2 * vz;
+      jtj[21] = jtj[21]! + wux * ux;
+      jtj[23] = jtj[23]! + wux * uz;
+      jtj[28] = jtj[28]! + wvy * vy;
+      jtj[29] = jtj[29]! + wvy * vz;
+      jtj[35] = jtj[35]! + wuz * uz + wvz * vz;
     }
     for (let a = 0; a < 6; a++) for (let b = 0; b < a; b++) jtj[a * 6 + b] = jtj[b * 6 + a]!;
     return c;
@@ -199,9 +236,6 @@ export class PoseProblem implements LmProblem {
     return s;
   }
 }
-
-const ju = new Float64Array(6);
-const jv = new Float64Array(6);
 
 /** Shared scratch for 6-parameter LM runs. */
 export const poseLmScratch: LmScratch = createLmScratch(6);
