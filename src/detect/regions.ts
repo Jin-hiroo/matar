@@ -50,6 +50,8 @@ export class Regions {
   private lastMs = NaN;
   private dtMs = NaN;
   private age = 0;
+  private failures = 0;
+  private skip = 0;
   private decodedMs = NaN;
   private turnRad = 0;
 
@@ -82,6 +84,7 @@ export class Regions {
 
   reset(): void {
     this.older = this.last = undefined;
+    this.failures = this.skip = 0;
     this.age = 0;
   }
 
@@ -139,7 +142,7 @@ export class Regions {
       if (!(depth > 0)) return false;
       const u = k.cx + (k.fx * (r[0]! * x + r[2]! * z + t[0]!)) / depth;
       const v = k.cy + (k.fy * (r[3]! * x + r[5]! * z + t[1]!)) / depth;
-      if (!(u >= 0 && u < k.width && v >= 0 && v < k.height)) return false;
+      if (!(u >= -0.5 && u <= k.width - 0.5 && v >= -0.5 && v <= k.height - 0.5)) return false;
       pixels[i] = u;
       pixels[i + 1] = v;
     }
@@ -148,7 +151,12 @@ export class Regions {
 
   /** Null requests a full-frame pass on this same image. */
   detect(image: GrayImage, k: CameraIntrinsics, ms: number): TagDetection[] | null {
-    if (!this.predict(ms) || !this.options.roi || ++this.age >= REFRESH) {
+    if (!this.predict(ms) || !this.options.roi) return null;
+    if (this.skip > 0) {
+      this.skip--;
+      return null;
+    }
+    if (++this.age >= REFRESH) {
       this.age = 0;
       return null;
     }
@@ -157,8 +165,10 @@ export class Regions {
     let visible = 0;
     for (const tag of this.tags) {
       if (!this.project(tag.mm, k)) continue;
+      const matched = this.outline.find(image, this.pixels, quad);
+      if (matched === null) continue;
       visible++;
-      if (!this.outline.find(image, this.pixels, quad)) continue;
+      if (!matched) continue;
       if (
         !reader.read(
           image.data,
@@ -181,10 +191,15 @@ export class Regions {
       this.keep(d, count++);
     }
     if (count >= MIN_TAGS && count >= visible * 0.8) {
+      this.failures = 0;
       found.length = count;
       return found;
     }
     this.age = 0;
+    // Keep the full detector running. After two misses, retry the shortcut
+    // after 2, 4, ... 32 frames, still predicting for quick pan throughout.
+    this.failures = Math.min(this.failures + 1, 6);
+    if (this.failures >= 2) this.skip = 1 << (this.failures - 1);
     return null;
   }
 

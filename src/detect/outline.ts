@@ -20,6 +20,7 @@ export class Outline {
     profiles: new Float32Array(WIDTH * SAMPLES),
     mean: new Float32Array(WIDTH),
   }));
+  private readonly lengths = new Float64Array(4);
   private paper = 0;
   private readonly offsets = new Float64Array(4);
 
@@ -27,7 +28,14 @@ export class Outline {
     this.lut = linearizationLut(gamma);
   }
 
-  find(image: GrayImage, predicted: Float64Array, corners: Float64Array, blurred = false): boolean {
+  /** Null means the prediction cannot be sampled, false means a readable strip failed. */
+  find(
+    image: GrayImage,
+    predicted: Float64Array,
+    corners: Float64Array,
+    blurred = false,
+  ): boolean | null {
+    if (!this.fits(image, predicted, blurred)) return null;
     this.paper = 0;
     for (let i = 0; i < 4; i++) {
       if (!this.side(image, predicted, i, blurred)) return false;
@@ -39,16 +47,46 @@ export class Outline {
     return quadShapeOk(corners, 16);
   }
 
+  // Every profile lies between the first and last. Check their extreme
+  // samples once, including the extra pixel needed for bilinear reads.
+  private fits(image: GrayImage, q: Float64Array, blurred: boolean): boolean {
+    const reach = blurred ? PAN_REACH : REACH;
+    for (let i = 0; i < 8; i += 2) {
+      const ax = q[i]!;
+      const ay = q[i + 1]!;
+      const dx = q[(i + 2) & 7]! - ax;
+      const dy = q[(i + 3) & 7]! - ay;
+      const len = Math.hypot(dx, dy);
+      if (!(len >= (blurred ? 32 : 20))) return false;
+      this.lengths[i / 2] = len;
+      const margin = blurred ? 0.25 : Math.min(0.2, 6 / len);
+      const t = margin + ((1 - 2 * margin) * 0.5) / SAMPLES;
+      const u = ax + dx * t;
+      const v = ay + dy * t;
+      const x = ax + dx * (1 - t);
+      const y = ay + dy * (1 - t);
+      const nx = dy / len;
+      const ny = -dx / len;
+      if (
+        Math.min(u, x) + Math.min(-REACH * nx, reach * nx) < 0 ||
+        Math.max(u, x) + Math.max(-REACH * nx, reach * nx) >= image.width - 1 ||
+        Math.min(v, y) + Math.min(-REACH * ny, reach * ny) < 0 ||
+        Math.max(v, y) + Math.max(-REACH * ny, reach * ny) >= image.height - 1
+      )
+        return false;
+    }
+    return true;
+  }
+
   private side(image: GrayImage, q: Float64Array, side: number, blurred: boolean): boolean {
-    const { width: w, height: h, data } = image;
+    const { width: w, data } = image;
     const { lut, lines } = this;
     const { mean, profiles } = this.samples[side]!;
     const ax = q[2 * side]!;
     const ay = q[2 * side + 1]!;
     const dx = q[(2 * side + 2) & 7]! - ax;
     const dy = q[(2 * side + 3) & 7]! - ay;
-    const len = Math.hypot(dx, dy);
-    if (!(len >= (blurred ? 32 : 20))) return false;
+    const len = this.lengths[side]!;
     const nx = dy / len;
     const ny = -dx / len;
     const margin = blurred ? 0.25 : Math.min(0.2, 6 / len);
@@ -59,13 +97,6 @@ export class Outline {
       const t = margin + ((1 - 2 * margin) * (i + 0.5)) / SAMPLES;
       const px = ax + dx * t;
       const py = ay + dy * t;
-      if (
-        px < Math.abs(nx) * reach ||
-        px >= w - 1 - Math.abs(nx) * reach ||
-        py < Math.abs(ny) * reach ||
-        py >= h - 1 - Math.abs(ny) * reach
-      )
-        return false;
       for (let j = 0; j < width; j++) {
         const x = px + (j - REACH) * nx;
         const y = py + (j - REACH) * ny;
