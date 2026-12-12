@@ -168,7 +168,6 @@ export class TagDetector implements Detector {
     if (d === 2 && !this.follower2) d = 1; // too small to decimate
     const follower = d === 1 ? this.follower1 : this.follower2;
     this.lastDecimate = d;
-    this.calls++;
     if (follower) {
       let search = data;
       if (d === 2) {
@@ -195,7 +194,7 @@ export class TagDetector implements Detector {
       follower.run(this.labels, minPoints, this.sink);
       this.gray = NO_IMAGE;
     }
-    this.rememberForAuto();
+    this.rememberForAuto(this.out);
     return this.out;
   }
 
@@ -212,11 +211,13 @@ export class TagDetector implements Detector {
     return this.prevMinCellPx >= AUTO_MIN_CELL_PX ? 2 : 1;
   }
 
-  /** Records this call's tag count and smallest cell edge (shortest side / cells). */
-  private rememberForAuto(): void {
+  /** Advance automatic decimation once per frame, including worker ROI hits. */
+  rememberForAuto(detections: readonly TagDetection[]): void {
+    this.calls++;
+    if (this.decimateMode !== 'auto') return;
     const n = this.def.family.squareCells;
     let minCell = Infinity;
-    for (const det of this.out) {
+    for (const det of detections) {
       const c = det.corners;
       for (let i = 0; i < 4; i++) {
         const a = c[i]!;
@@ -225,7 +226,7 @@ export class TagDetector implements Detector {
         if (side < minCell) minCell = side;
       }
     }
-    this.prevCount = this.out.length;
+    this.prevCount = detections.length;
     this.prevMinCellPx = minCell;
   }
 

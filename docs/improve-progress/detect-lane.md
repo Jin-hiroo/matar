@@ -49,3 +49,8 @@ and the final worker comparisons. Neither option is enabled by default.
   solver inliers against all sampleable predictions and rejects a second
   translated layout supporting all or all but one inlier (minimum six).
   Both row slips are rejected. The original pan still recovers 3/3.
+- a3992c9 covers the two slips. The refresh tests reproduced the stale
+  decimation and stale focal prediction separately. Counting decoded ROI
+  frames for auto decimation retains nine tags at frame 16. After a real
+  focal estimate with both modes enabled the next frame scans once, then
+  resumes ROI. All four refresh tests pass.
