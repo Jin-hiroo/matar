@@ -93,6 +93,9 @@ const exposureReqMs = Number(params.get('exposure'));
 const edgeGamma = Number(params.get('edgeGamma'));
 /** `?rs=0`: no rolling-shutter correction (`rollingShutter: false`) */
 const rollingShutter = params.get('rs') !== '0';
+/** Opt-in rear-camera motion cues. The recorder requests permission in Start. */
+const gyro = params.has('gyro') && params.get('gyro') !== '0';
+const gravity = params.has('gravity') && params.get('gravity') !== '0';
 /**
  * `?centre=dx,dy`: the lens centre to start from, px from the image centre
  * (+ = right, down), set on the saved calibration (the frame size comes from
@@ -252,6 +255,11 @@ async function start(): Promise<void> {
   calibrationNote = startNote;
   const tracker = createTracker({
     board,
+    motion: {
+      gyro,
+      gravity,
+      maxCarryMs: Number(params.get('gyro')) > 1 ? Number(params.get('gyro')) : undefined,
+    },
     worker: inline ? false : undefined,
     debug,
     ...(fovDeg > 10 && fovDeg < 170 ? { fovPriorDeg: fovDeg } : {}),
@@ -826,7 +834,11 @@ function hudText(
     `tags ${e.detections.length}  err ${e.pose ? e.pose.rmsErrPx.toFixed(2) : '-'} px  jitter ${jitter === null ? '-' : jitter.toFixed(2)} mm (hold still)`,
     `f ${s.focal.fx.toFixed(1)} px (${s.focal.source}${s.focal.stdDevPct === null ? '' : ` ±${s.focal.stdDevPct.toFixed(2)} %`})`,
     ...(exposureReqMs > 0 ? [exposureHud(s.camera.exposure, s.camera.brightness)] : []),
-    e.smoothed ? 'tracking' : 'searching…',
+    e.gyro
+      ? `gyro ${e.gyro} ${e.carriedMs?.toFixed(0)} ms`
+      : e.smoothed
+        ? 'tracking'
+        : 'searching…',
   ].join('\n');
 }
 
