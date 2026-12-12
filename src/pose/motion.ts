@@ -34,7 +34,7 @@ function row(s: MotionSamples, i: number): number {
  * A false return breaks prediction before either stage sees the frame. */
 export class PredictionClock {
   timeMs = NaN;
-  private hasCapture = false;
+  #hasCapture = false;
 
   tick(shownMs: number, dtMs: number | null, captureMs?: number, lagMs = 0): boolean {
     const previous = this.timeMs;
@@ -43,66 +43,66 @@ export class PredictionClock {
     const estimate = shownMs - lagMs;
     const drifted = !direct && !(Math.abs(next - estimate) <= FRESH_MS);
     this.timeMs = drifted ? estimate : next;
-    const continuous = !!dtMs && direct === this.hasCapture && !drifted && next > previous;
-    this.hasCapture = direct;
+    const continuous = !!dtMs && direct === this.#hasCapture && !drifted && next > previous;
+    this.#hasCapture = direct;
     return continuous;
   }
 }
 
 export class PoseMotion {
-  private readonly up: Vec3 = [0, 0, 0];
-  private readonly hint: PoseOptions = { upCamera: this.up };
-  private readonly step = new PoseStep();
-  private readonly limitMs: number;
-  private readonly samples: MotionSamples = {
+  readonly #up: Vec3 = [0, 0, 0];
+  readonly #hint: PoseOptions = { upCamera: this.#up };
+  readonly #step = new PoseStep();
+  readonly #limitMs: number;
+  readonly #samples: MotionSamples = {
     data: new Float64Array(MOTION_ROWS * MOTION_STRIDE),
     count: 0,
     next: 0,
     generation: -1,
   };
-  private angleDeg = NaN;
-  private c = 1;
-  private s = 0;
-  private timeMs = NaN;
+  #angleDeg = NaN;
+  #c = 1;
+  #s = 0;
+  #timeMs = NaN;
   readonly history = { disagreements: 0 };
-  private visualMs = -Infinity;
-  private last = new Float64Array(16);
-  private lastMs = NaN;
-  private candidate = new Float64Array(16);
-  private pending = false;
-  private readonly display = new Float64Array(16);
-  private unconfirmed = false;
+  #visualMs = -Infinity;
+  #last = new Float64Array(16);
+  #lastMs = NaN;
+  #candidate = new Float64Array(16);
+  #pending = false;
+  readonly #display = new Float64Array(16);
+  #unconfirmed = false;
   ageMs = 0;
-  private remainingMs = 0;
+  #remainingMs = 0;
 
   constructor(private readonly options: MotionOptions) {
-    this.limitMs = options.gyro ? Math.min(250, options.maxCarryMs ?? 150) : 0;
+    this.#limitMs = options.gyro ? Math.min(250, options.maxCarryMs ?? 150) : 0;
   }
 
   get recentPose(): boolean {
-    return this.timeMs - this.visualMs <= 250;
+    return this.#timeMs - this.#visualMs <= 250;
   }
 
   reset(): void {
-    this.samples.count = this.samples.next = 0;
+    this.#samples.count = this.#samples.next = 0;
     this.history.disagreements = 0;
-    this.visualMs = -Infinity;
-    this.lastMs = NaN;
-    this.pending = this.unconfirmed = false;
-    this.ageMs = this.remainingMs = 0;
-    this.timeMs = NaN;
+    this.#visualMs = -Infinity;
+    this.#lastMs = NaN;
+    this.#pending = this.#unconfirmed = false;
+    this.ageMs = this.#remainingMs = 0;
+    this.#timeMs = NaN;
   }
 
   /** Align sample lookup to a capture instant on the event clock, ms. */
   begin(batch: MotionBatch | undefined, angleDeg: number, timeMs: number): PoseOptions | undefined {
-    const samples = this.samples;
-    if (!batch || batch.generation !== samples.generation || angleDeg !== this.angleDeg) {
+    const samples = this.#samples;
+    if (!batch || batch.generation !== samples.generation || angleDeg !== this.#angleDeg) {
       this.reset();
       if (!batch) return;
       samples.generation = batch.generation;
-      this.angleDeg = angleDeg;
-      this.c = Math.cos(angleDeg * DEG);
-      this.s = Math.sin(angleDeg * DEG);
+      this.#angleDeg = angleDeg;
+      this.#c = Math.cos(angleDeg * DEG);
+      this.#s = Math.sin(angleDeg * DEG);
     }
     // Keep the history here. A delayed capture can precede the first new
     // sample, or an entire frame can arrive between sensor events.
@@ -115,21 +115,21 @@ export class PoseMotion {
     }
     // The result for the previous frame has now passed the main-thread
     // filter. A rejected jump advances neither the anchor nor its clock.
-    if (this.pending && !batch.rejectedPrevious) {
-      const spare = this.last;
-      this.last = this.candidate;
-      this.candidate = spare;
-      this.lastMs = this.timeMs;
+    if (this.#pending && !batch.rejectedPrevious) {
+      const spare = this.#last;
+      this.#last = this.#candidate;
+      this.#candidate = spare;
+      this.#lastMs = this.#timeMs;
     }
-    this.pending = false;
-    this.timeMs = timeMs;
+    this.#pending = false;
+    this.#timeMs = timeMs;
     if (!this.options.gravity) return;
     let nearest = -1;
     let distanceMs = FRESH_MS;
     const a = samples.data;
     for (let i = samples.count - 1; i >= 0; i--) {
       const j = row(samples, i);
-      const d = Math.abs(a[j]! - this.timeMs);
+      const d = Math.abs(a[j]! - this.#timeMs);
       if (d > distanceMs) continue;
       distanceMs = d;
       nearest = j;
@@ -141,71 +141,71 @@ export class PoseMotion {
     // accelerometer by choosing up towards the back of the GL camera.
     if (!(g >= 8.8 && g <= 10.8 && Math.abs(z) > 1)) return;
     const k = Math.sign(z) / g;
-    this.up[0] = (this.c * x - this.s * y) * k;
-    this.up[1] = (this.s * x + this.c * y) * k;
-    this.up[2] = z * k;
-    return this.hint;
+    this.#up[0] = (this.#c * x - this.#s * y) * k;
+    this.#up[1] = (this.#s * x + this.#c * y) * k;
+    this.#up[2] = z * k;
+    return this.#hint;
   }
 
   /** Column-major GL boardFromCamera in mm. Undefined uses the usual filter, null ends carry. */
   finish(raw: Mat4 | undefined): Mat4 | null | undefined {
     if (!raw) this.history.disagreements = 0;
-    if (!this.samples.count || !(this.limitMs > 0)) {
-      if (raw) this.visualMs = this.timeMs;
+    if (!this.#samples.count || !(this.#limitMs > 0)) {
+      if (raw) this.#visualMs = this.#timeMs;
       return;
     }
-    const dtMs = this.timeMs - this.lastMs;
-    if (dtMs > 0 && (!raw || this.ageMs || this.remainingMs)) {
-      if (this.turn(this.last, dtMs)) {
-        this.lastMs = this.timeMs;
+    const dtMs = this.#timeMs - this.#lastMs;
+    if (dtMs > 0 && (!raw || this.ageMs || this.#remainingMs)) {
+      if (this.#turn(this.#last, dtMs)) {
+        this.#lastMs = this.#timeMs;
         // A lone jump on return must not buy another carry window. Compare
         // with the turned anchor, never with the interpolated display.
         const hold =
           raw &&
-          !this.step.near(raw, this.last) &&
-          !(this.unconfirmed && this.step.near(raw, this.candidate));
-        this.unconfirmed = !!hold;
+          !this.#step.near(raw, this.#last) &&
+          !(this.#unconfirmed && this.#step.near(raw, this.#candidate));
+        this.#unconfirmed = !!hold;
         if (!raw || hold) {
-          if (raw) this.candidate.set(raw);
-          this.remainingMs = 0;
+          if (raw) this.#candidate.set(raw);
+          this.#remainingMs = 0;
           this.ageMs += dtMs;
-          if (this.ageMs <= this.limitMs) return this.last.slice();
-          this.lastMs = NaN;
+          if (this.ageMs <= this.#limitMs) return this.#last.slice();
+          this.#lastMs = NaN;
           return null;
         }
         if (this.ageMs) {
-          this.remainingMs = BLEND_MS;
-          this.display.set(this.last);
+          this.#remainingMs = BLEND_MS;
+          this.#display.set(this.#last);
         } else {
-          this.turn(this.display, dtMs);
+          this.#turn(this.#display, dtMs);
         }
-      } else this.remainingMs = 0;
+      } else this.#remainingMs = 0;
     }
-    this.unconfirmed = false;
+    this.#unconfirmed = false;
     if (raw) {
-      this.visualMs = this.timeMs;
+      this.#visualMs = this.#timeMs;
       this.ageMs = 0;
-      this.pending = true;
-      this.candidate.set(raw);
-      if (dtMs < this.remainingMs) {
-        this.step.move(this.display, raw, dtMs / this.remainingMs, this.display);
-        this.remainingMs -= dtMs;
-        return this.display.slice();
+      this.#pending = true;
+      this.#candidate.set(raw);
+      if (dtMs < this.#remainingMs) {
+        this.#step.move(this.#display, raw, dtMs / this.#remainingMs, this.#display);
+        this.#remainingMs -= dtMs;
+        return this.#display.slice();
       }
     } else {
-      this.lastMs = NaN;
+      this.#lastMs = NaN;
     }
-    this.remainingMs = 0;
+    this.#remainingMs = 0;
     return this.ageMs ? null : undefined;
   }
 
   /** Turn a column-major GL pose using nearest samples split at time midpoints. */
-  private turn(out: Mat4, dtMs: number): boolean {
-    const samples = this.samples;
-    const { rotation, delta, w } = this.step;
+  #turn(out: Mat4, dtMs: number): boolean {
+    const samples = this.#samples;
+    const { rotation, delta, w } = this.#step;
     mat4GetRotation(out, rotation);
     const a = samples.data;
-    const end = this.timeMs;
+    const end = this.#timeMs;
     let start = end - dtMs;
     if (
       samples.count < 2 ||
@@ -223,8 +223,8 @@ export class PoseMotion {
       const x = a[j + 1]!, y = a[j + 2]!, z = a[j + 3]!; // prettier-ignore
       if (!(Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) <= 2000)) return false;
       const k = ((until - start) * DEG) / 1000;
-      w[0] = (this.c * x - this.s * y) * k;
-      w[1] = (this.s * x + this.c * y) * k;
+      w[0] = (this.#c * x - this.#s * y) * k;
+      w[1] = (this.#s * x + this.#c * y) * k;
       w[2] = z * k;
       rotationFromAxisAngle(w, delta);
       mat3Mul(rotation, delta, rotation);

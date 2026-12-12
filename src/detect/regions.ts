@@ -25,38 +25,38 @@ const REFRESH = 16;
 const MIN_TAGS = 6;
 
 export class Regions {
-  private readonly outline: Outline;
-  private readonly tags;
-  private readonly found: TagDetection[];
-  private readonly step = new PoseStep();
-  private readonly predicted = new Float64Array(16);
-  private readonly pixels = new Float64Array(8);
-  private readonly quad = new Float64Array(8);
-  private last?: Mat4;
-  private older?: Mat4;
-  private lastMs = NaN;
-  private dtMs = NaN;
-  private age = 0;
-  private failures = 0;
-  private skip = 0;
-  private decodedMs = NaN;
-  private turnRad = 0;
-  private predictionReady = false;
-  private expected = 0;
-  private readonly byId: BoardTag[] = [];
-  private readonly layout: readonly BoardTag[];
+  readonly #outline: Outline;
+  readonly #tags;
+  readonly #found: TagDetection[];
+  readonly #step = new PoseStep();
+  readonly #predicted = new Float64Array(16);
+  readonly #pixels = new Float64Array(8);
+  readonly #quad = new Float64Array(8);
+  #last?: Mat4;
+  #older?: Mat4;
+  #lastMs = NaN;
+  #dtMs = NaN;
+  #age = 0;
+  #failures = 0;
+  #skip = 0;
+  #decodedMs = NaN;
+  #turnRad = 0;
+  #predictionReady = false;
+  #expected = 0;
+  readonly #byId: BoardTag[] = [];
+  readonly #layout: readonly BoardTag[];
 
   constructor(
     board: Board,
     private readonly options: WorkerOptions,
     private readonly detector: TagDetector,
   ) {
-    this.outline = new Outline(detector.reader.lut);
-    this.layout = board.tags;
-    if (options.quickPan) for (const tag of board.tags) this.byId[tag.id] = tag;
+    this.#outline = new Outline(detector.reader.lut);
+    this.#layout = board.tags;
+    if (options.quickPan) for (const tag of board.tags) this.#byId[tag.id] = tag;
     const mm = boardCorners(board);
-    this.found = new Array<TagDetection>(board.tags.length);
-    this.tags = board.tags.map(({ id }) => ({
+    this.#found = new Array<TagDetection>(board.tags.length);
+    this.#tags = board.tags.map(({ id }) => ({
       mm: mm.get(id)!,
       detection: {
         id,
@@ -73,9 +73,9 @@ export class Regions {
   }
 
   reset(): void {
-    this.older = this.last = undefined;
-    this.failures = this.skip = 0;
-    this.age = 0;
+    this.#older = this.#last = undefined;
+    this.#failures = this.#skip = 0;
+    this.#age = 0;
   }
 
   remember(pose: BoardPose | null, ms: number, decoded = true): void {
@@ -83,26 +83,26 @@ export class Regions {
       this.reset();
       return;
     }
-    this.older = this.last;
-    if (decoded) this.decodedMs = ms;
-    this.last = pose.boardFromCamera;
-    this.dtMs = ms - this.lastMs;
-    this.lastMs = ms;
+    this.#older = this.#last;
+    if (decoded) this.#decodedMs = ms;
+    this.#last = pose.boardFromCamera;
+    this.#dtMs = ms - this.#lastMs;
+    this.#lastMs = ms;
   }
 
   /** Constant velocity in board mm and constant angular velocity, as in §7.2. */
-  private predict(ms: number): void {
-    const a = this.older;
-    const b = this.last!; // detect checked the lock and capture interval
-    if (a) this.turnRad = this.step.move(b, a, (this.lastMs - ms) / this.dtMs, this.predicted);
-    else this.predicted.set(b);
-    cameraFromBoardCv(this.predicted, this.step.rotation, this.step.w);
-    this.predictionReady = true;
+  #predict(ms: number): void {
+    const a = this.#older;
+    const b = this.#last!; // detect checked the lock and capture interval
+    if (a) this.#turnRad = this.#step.move(b, a, (this.#lastMs - ms) / this.#dtMs, this.#predicted);
+    else this.#predicted.set(b);
+    cameraFromBoardCv(this.#predicted, this.#step.rotation, this.#step.w);
+    this.#predictionReady = true;
   }
 
-  private project(mm: Float64Array, k: CameraIntrinsics): boolean {
-    const { rotation: r, w: t } = this.step;
-    const pixels = this.pixels;
+  #project(mm: Float64Array, k: CameraIntrinsics): boolean {
+    const { rotation: r, w: t } = this.#step;
+    const pixels = this.#pixels;
     for (let i = 0; i < 8; i += 2) {
       const x = mm[i]!;
       const z = mm[i + 1]!;
@@ -121,59 +121,61 @@ export class Regions {
   detect(image: GrayImage, k: CameraIntrinsics, ms: number): TagDetection[] | null {
     // Check the clock on every frame, but defer the matrix work on full
     // scans until quick pan actually needs it after a failed decode.
-    this.predictionReady = false;
-    this.outline.remaining = STRIP_SAMPLES;
-    const dt = ms - this.lastMs;
-    if (!this.last || !(dt >= 4 && dt <= 100) || (this.older && !(dt <= 3 * this.dtMs))) {
+    this.#predictionReady = false;
+    this.#outline.remaining = STRIP_SAMPLES;
+    const dt = ms - this.#lastMs;
+    if (!this.#last || !(dt >= 4 && dt <= 100) || (this.#older && !(dt <= 3 * this.#dtMs))) {
       this.reset();
       return null;
     }
     if (!this.options.roi) return null;
-    if (this.skip > 0) {
-      this.skip--;
+    if (this.#skip > 0) {
+      this.#skip--;
       return null;
     }
-    if (++this.age >= REFRESH) {
-      this.age = 0;
+    if (++this.#age >= REFRESH) {
+      this.#age = 0;
       return null;
     }
-    this.predict(ms);
-    const decoded = this.search(image, k, false);
+    this.#predict(ms);
+    const decoded = this.#search(image, k, false);
     if (decoded) {
-      this.failures = 0;
+      this.#failures = 0;
       this.detector.rememberForAuto(decoded);
       return decoded;
     }
-    this.age = 0;
+    this.#age = 0;
     // Keep the full detector running. After two misses, retry the shortcut
     // after 2, 4, ... 32 frames. Quick pan remains available throughout.
-    this.failures = Math.min(this.failures + 1, 6);
-    if (this.failures >= 2) this.skip = 1 << (this.failures - 1);
+    this.#failures = Math.min(this.#failures + 1, 6);
+    if (this.#failures >= 2) this.#skip = 1 << (this.#failures - 1);
     return null;
   }
 
   /** Only after the full search decoded nothing. These are private pose
    * correspondences, never reported as decoded IDs or used for calibration. */
   outlines(image: GrayImage, k: CameraIntrinsics, ms: number): TagDetection[] | null {
-    if (!this.options.quickPan || !this.older || ms - this.decodedMs > 235) return null;
-    if (!this.predictionReady) this.predict(ms);
-    if (this.turnRad < 0.001 * this.dtMs || this.turnRad > 0.25) return null;
-    return this.search(image, k, true);
+    if (!this.options.quickPan || !this.#older || ms - this.#decodedMs > 235) return null;
+    if (!this.#predictionReady) this.#predict(ms);
+    if (this.#turnRad < 0.001 * this.#dtMs || this.#turnRad > 0.25) return null;
+    return this.#search(image, k, true);
   }
 
-  private search(image: GrayImage, k: CameraIntrinsics, blurred: boolean): TagDetection[] | null {
-    const { found, quad, detector } = this;
+  #search(image: GrayImage, k: CameraIntrinsics, blurred: boolean): TagDetection[] | null {
+    const found = this.#found;
+    const quad = this.#quad;
+    const detector = this.detector;
     const { reader, matcher } = detector;
     let count = 0;
-    this.expected = 0;
-    for (const tag of this.tags) {
+    this.#expected = 0;
+    for (const tag of this.#tags) {
       // Even if all remaining tags match, 80% support is now impossible.
-      if (5 * (this.expected - count) > this.tags.length) return null;
-      if (!this.project(tag.mm, k)) continue;
-      const matched = this.outline.find(image, this.pixels, quad, blurred);
-      if (this.outline.remaining < 0) return null;
+      if (5 * (this.#expected - count) > this.#tags.length) return null;
+      if (!this.#project(tag.mm, k)) continue;
+      const matched = this.#outline.find(image, this.#pixels, quad, blurred);
+      if (this.#outline.remaining < 0) return null;
       if (matched === null) continue;
-      this.expected++;
+      this.#expected++;
       if (!matched) continue;
       const d = tag.detection;
       if (!blurred) {
@@ -190,7 +192,7 @@ export class Regions {
       }
       found[count++] = d;
     }
-    if (count < MIN_TAGS || count < 0.8 * this.expected) return null;
+    if (count < MIN_TAGS || count < 0.8 * this.#expected) return null;
     found.length = count;
     return found;
   }
@@ -198,7 +200,7 @@ export class Regions {
   /** Reject a poor fit, weak support or a camera jump even at low residual. */
   agrees(pose: BoardPose): boolean {
     const used = pose.usedTagIds;
-    if (!(pose.rmsErrPx <= 1) || used.length < MIN_TAGS || used.length < 0.8 * this.expected)
+    if (!(pose.rmsErrPx <= 1) || used.length < MIN_TAGS || used.length < 0.8 * this.#expected)
       return false;
     // A row alone leaves tilt poorly constrained. Require the smaller
     // eigenvalue of the inlier centre covariance to exceed (half a side)².
@@ -208,7 +210,7 @@ export class Regions {
       yy = 0,
       xy = 0,
       side2 = 0;
-    for (const d of this.found) {
+    for (const d of this.#found) {
       if (!used.includes(d.id)) continue;
       const [a, b, c, e] = d.corners;
       const u = (a[0] + b[0] + c[0] + e[0]) / 4;
@@ -225,30 +227,32 @@ export class Regions {
     yy -= (y * y) / used.length;
     xy -= (x * y) / used.length;
     if (xx + yy - Math.hypot(xx - yy, 2 * xy) < side2 / 2) return false;
-    return this.step.near(pose.boardFromCamera, this.predicted, 8, 0.02) && !this.ambiguous(used);
+    return (
+      this.#step.near(pose.boardFromCamera, this.#predicted, 8, 0.02) && !this.#ambiguous(used)
+    );
   }
 
   // Translating both camera and tags leaves all projected corners unchanged.
   // Test alternate assignments on the whole board, including tags outside
   // the predicted crop. With at most one unmatched inlier, at least one of
   // the first two must have a counterpart, so they seed all such shifts.
-  private ambiguous(used: readonly number[]): boolean {
+  #ambiguous(used: readonly number[]): boolean {
     const required = Math.max(MIN_TAGS, used.length - 1);
     for (let i = 0; i <= used.length - required; i++) {
-      const anchor = this.byId[used[i]!]!;
-      for (const other of this.layout) {
+      const anchor = this.#byId[used[i]!]!;
+      for (const other of this.#layout) {
         if (other === anchor || Math.abs(other.sizeMm - anchor.sizeMm) > anchor.sizeMm / 64)
           continue;
         const dxMm = other.centerMm[0] - anchor.centerMm[0];
         const dzMm = other.centerMm[1] - anchor.centerMm[1];
         let matches = 0;
         for (let j = 0; j < used.length; j++) {
-          const tag = this.byId[used[j]!]!;
+          const tag = this.#byId[used[j]!]!;
           const xMm = tag.centerMm[0] + dxMm;
           const zMm = tag.centerMm[1] + dzMm;
           // Allow small layout rounding errors (one eighth of a cell).
           const toleranceMm = tag.sizeMm / 64;
-          for (const candidate of this.layout) {
+          for (const candidate of this.#layout) {
             if (
               Math.abs(candidate.centerMm[0] - xMm) <= toleranceMm &&
               Math.abs(candidate.centerMm[1] - zMm) <= toleranceMm &&
