@@ -185,6 +185,11 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       Measured: readouts within 1 ms; cube top 1.4 → 0.4 px and 5.1 → 0.9 px;
       focal 949 → 1134 px then within 1 %.
 
+- [x] **P8 Single-tag ambiguity** (§5.2). Bound the ratio test using the
+      residual degrees of freedom and corner noise. Seed 305, 20 mm at 60 cm,
+      500 views with a previous pose, 437 correct at fixed ratio and 500
+      with the noise floor. The solver also accepts a measured up vector.
+
 ## WS-C Camera, worker, tracker, demo
 
 - [x] **C1 Camera**: constraints, lens selection as a pure function of
@@ -370,8 +375,7 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
 
 ## Later (not v0.1)
 
-ROI tracking · WASM SIMD stages · a degrees-of-freedom-aware ambiguity
-threshold for single small tags (§5.2) · worker-side `MediaStreamTrackProcessor` ·
+ROI tracking · WASM SIMD stages · worker-side `MediaStreamTrackProcessor` ·
 principal point and k1 in the focal bundle · per-tile offset estimation for
 tiled boards · gravity to break the planar ambiguity · more families ·
 frame intervals snapped to the camera's frame period where only display times
