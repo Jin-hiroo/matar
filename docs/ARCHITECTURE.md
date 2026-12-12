@@ -297,13 +297,17 @@ For every detected tag present in the board: four pairs
    Treat the solutions as ambiguous when the second RMS is below 1.5 times
    the first (Schweighofer & Pinz 2006). For one tag the ratio is noisy.
    With n = 4 corners, 2n − 6 = 2 residual degrees of freedom and coordinate
-   noise σ = 0.3 px, expected squared RMS is σ² (2n − 6) / n. Give the
-   threshold a floor of three times its square root (0.64 px). An explicit
+   noise σ = 0.3 px, expected squared RMS is σ² (2n − 6) / n. With motion
+   samples or an up cue, give the threshold a floor of three times its
+   square root (0.64 px). Visual-only tracking keeps the ratio. An explicit
    `ambiguityRatio` selects a fixed ratio without the floor.
    In a tie prefer the board normal nearest `PoseOptions.upCamera` (unit
    up in GL camera axes, horizontal mat only) if its dot product exceeds
    0.94 and beats the other by over 0.02. Otherwise prefer the rotation
-   nearest the previous pose if given. In 500 seeded views of a 20 mm tag
+   nearest the previous pose if given. In the motion path this prior expires
+   after 250 ms. If only the floor keeps the prior branch for three
+   consecutive frames, take the better fit on the third. A missing fit
+   breaks the streak. In 500 seeded views of a 20 mm tag
    at 60 cm with 0.3 px noise, the correct branch was chosen 391 times
    without a cue, 437 with a previous pose and fixed ratio, and 500 with
    either the previous pose and floor or up alone and floor (2° cue error).

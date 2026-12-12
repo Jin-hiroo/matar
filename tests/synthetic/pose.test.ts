@@ -20,6 +20,7 @@ import {
   ippeRotations,
   ippeTranslation,
 } from '../../src/pose/index.js';
+import { estimateTrackedPose } from '../../src/pose/estimate.js';
 import { intrinsicsFromFov, lookAtPose, randomViewPose } from '../../src/synth/camera.js';
 import { mulberry32, normalSampler } from '../../src/synth/random.js';
 import type { Board, Mat4, TagDetection, Vec2, Vec3 } from '../../src/types.js';
@@ -256,9 +257,9 @@ describe('P3 planar ambiguity', () => {
       });
       const dets = observe(tag20, K, truth, noise, 0.3);
       const prev = perturbRotation(truth, 2, g);
-      const a = estimatePose(dets, tag20, K, prev)!;
+      const a = estimateTrackedPose(dets, tag20, K, prev, undefined, { disagreements: 0 })!;
       const b = estimatePose(dets, tag20, K)!;
-      const old = estimatePose(dets, tag20, K, prev, { ambiguityRatio: 1.5 })!;
+      const old = estimatePose(dets, tag20, K, prev)!;
       // Row Y of the column-major boardFromCamera is board up in camera axes.
       const upCamera: Vec3 = [prev[1]!, prev[5]!, prev[9]!];
       const gravity = estimatePose(dets, tag20, K, undefined, { upCamera })!;
