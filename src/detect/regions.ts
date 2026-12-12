@@ -37,7 +37,7 @@ export class Regions {
   private readonly reader: TagReader;
   private readonly matcher: CodeMatcher;
   private readonly tags;
-  private readonly found: TagDetection[] = [];
+  private readonly found: TagDetection[];
   private readonly r = new Float64Array(9);
   private readonly t = new Float64Array(3);
   private readonly lastR = new Float64Array(9);
@@ -63,6 +63,7 @@ export class Regions {
     this.matcher = new CodeMatcher(def);
     this.matcher.setIds(board.tags.map((tag) => tag.id));
     const mm = boardCorners(board);
+    this.found = new Array<TagDetection>(board.tags.length);
     this.tags = board.tags.map(({ id }) => ({
       mm: mm.get(id)!,
       detection: {
@@ -152,7 +153,7 @@ export class Regions {
       return null;
     }
     const { reader, matcher, quad, found, options } = this;
-    found.length = 0;
+    let count = 0;
     let visible = 0;
     for (const tag of this.tags) {
       if (!this.project(tag.mm, k)) continue;
@@ -177,19 +178,24 @@ export class Regions {
       if (e < 0 || matcher.id[e] !== d.id || matcher.rot[e] !== 0) continue;
       d.hammingBits = matcher.distance;
       d.margin = reader.margin;
-      this.keep(d);
+      this.keep(d, count++);
     }
-    if (found.length >= MIN_TAGS && found.length >= visible * 0.8) return found;
+    if (count >= MIN_TAGS && count >= visible * 0.8) {
+      found.length = count;
+      return found;
+    }
     this.age = 0;
     return null;
   }
 
-  private keep(d: TagDetection): void {
+  // Overwrite existing slots. Clearing the array and pushing every frame
+  // can release and then regrow its backing store even at constant count.
+  private keep(d: TagDetection, index: number): void {
     for (let i = 0; i < 4; i++) {
       d.corners[i]![0] = this.quad[2 * i]!;
       d.corners[i]![1] = this.quad[2 * i + 1]!;
     }
-    this.found.push(d);
+    this.found[index] = d;
   }
 
   /** Only after the full search decoded nothing. These are private pose
@@ -204,15 +210,17 @@ export class Regions {
     )
       return null;
     const { found } = this;
-    found.length = 0;
+    let count = 0;
     for (const tag of this.tags) {
       if (this.project(tag.mm, k) && this.outline.find(image, this.pixels, this.quad, true)) {
         tag.detection.margin = 0;
         tag.detection.hammingBits = 0;
-        this.keep(tag.detection);
+        this.keep(tag.detection, count++);
       }
     }
-    return found.length >= MIN_TAGS ? found : null;
+    if (count < MIN_TAGS) return null;
+    found.length = count;
+    return found;
   }
 
   /** Reject a poor fit, weak support or a camera jump even at low residual. */
