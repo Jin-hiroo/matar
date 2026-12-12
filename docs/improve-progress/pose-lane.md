@@ -31,3 +31,6 @@
 - Corrected the live and replay rotation rates and synthetic fixtures to
   [W3C DeviceMotion order](https://www.w3.org/TR/orientation-event/#devicemotionrotationrate).
   All nine signed axis tests at 0?, 90? and 270? failed before the fix.
+- Reproduced 16 ms of reported carry for 32 ms of capture time. The canvas
+  regression now checks a full 4? turn and expiry at the next frame with a
+  50 ms limit. Clock reversals, repeats and source changes reset prediction.

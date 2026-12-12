@@ -181,7 +181,7 @@ export class FrameProcessor {
     const pose = tags.length
       ? this.stages.estimatePose(tags, this.board, k, this.previous, hint)
       : null;
-    const gyroPose = this.motion?.finish(samples, pose?.boardFromCamera, this.lastDtMs);
+    const gyroPose = this.motion?.finish(samples, pose?.boardFromCamera);
     this.previous = pose?.boardFromCamera ?? this.previous;
     if (pose && corrects) shutter.add(pose, this.board, k);
     const t2 = now();
