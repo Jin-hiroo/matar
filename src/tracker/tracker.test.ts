@@ -48,7 +48,10 @@ class FakeVideo {
   mediaTime = 0;
   private cbs = new Map<
     number,
-    (now: number, meta: { expectedDisplayTime: number; mediaTime: number }) => void
+    (
+      now: number,
+      meta: { expectedDisplayTime: number; mediaTime: number; captureTime?: number },
+    ) => void
   >();
   private next = 1;
   setAttribute(): void {}
@@ -56,7 +59,10 @@ class FakeVideo {
     return Promise.resolve();
   }
   requestVideoFrameCallback(
-    cb: (now: number, meta: { expectedDisplayTime: number; mediaTime: number }) => void,
+    cb: (
+      now: number,
+      meta: { expectedDisplayTime: number; mediaTime: number; captureTime?: number },
+    ) => void,
   ) {
     const h = this.next++;
     this.cbs.set(h, cb);
@@ -66,11 +72,11 @@ class FakeVideo {
     this.cbs.delete(h);
   }
   /** a new video frame (media time `mediaTime` s) is presented and its callbacks run */
-  tick(t: number, mediaTime = t / 1000): void {
+  tick(t: number, mediaTime = t / 1000, captureTime?: number): void {
     this.mediaTime = mediaTime;
     const cbs = [...this.cbs.values()];
     this.cbs.clear();
-    for (const cb of cbs) cb(t, { expectedDisplayTime: t, mediaTime });
+    for (const cb of cbs) cb(t, { expectedDisplayTime: t, mediaTime, captureTime });
   }
 }
 
@@ -581,7 +587,8 @@ describe('tracker', () => {
     h.md.opened[0]!.end(); // the only open camera
     await tick();
     await tick();
-    h.video.tick(43);
+    h.video.tick(43, 0.043, 32);
+    expect(h.worker.frames()[1]?.captureTimeMs).toBe(32);
     expect(h.worker.frames()[1]?.resetPrediction).toBe(true);
     h.worker.result(2, 43, pose(0));
     h.video.tick(76);

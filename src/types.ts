@@ -295,6 +295,8 @@ export type MainToWorker =
       displayHeight: number;
       /** `screen.orientation.angle` at grab time, degrees */
       screenAngleDeg: number;
+      /** rVFC capture instant for guided prediction without a motion batch, ms. */
+      captureTimeMs?: number;
       /** First frame after a source or session change, even without sensor data. */
       resetPrediction?: boolean;
       /** Recent DeviceMotion samples, only when enabled (§5.8). */

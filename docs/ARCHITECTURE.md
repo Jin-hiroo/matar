@@ -281,7 +281,8 @@ stages remain possible later optimisations.
 shortcut. After a fit with at least 6 inliers and RMS ≤ 1.5 px, project every
 board tag at the last pose, extrapolating position and rotation with the
 last two poses when available (§7.2, capture clock, 4 to 100 ms, at most
-3 previous intervals). Search only strips padded by 10 px across the four
+3 previous intervals). Use the same prediction clock as §5.8, including
+on canvas with no sensor readings. Search only strips padded by 10 px across the four
 predicted edges. For each side, locate the strongest outward step of 16
 averaged linear-light profiles, then fit a line to the gradient centres
 near that step. Intersect the lines and require the usual border, contrast

@@ -55,6 +55,38 @@ it(
       expect(result.pose.usedTagIds.length).toBeGreaterThanOrEqual(6);
     }
 
+    // The canvas has no VideoFrame timestamp. Display refreshes alternate
+    // between one and three ticks despite steady 30 Hz captures.
+    for (const gyro of [true, false]) {
+      const ring = new MotionRing({ gyro });
+      const p = new FrameProcessor(defaultStages, BOARD, k, {
+        ...options,
+        quickPan: true,
+        roi: true,
+        motion: { gyro },
+      });
+      for (const [i, shown] of [0, FRAME_MS / 2, 2 * FRAME_MS].entries()) {
+        const t = i * FRAME_MS;
+        ring.push({ rotationRate: { alpha: 0, beta: 132, gamma: 0 } } as DeviceMotionEvent, t);
+        const result = p.process(
+          images[i]!,
+          i,
+          shown,
+          frame,
+          0,
+          0,
+          undefined,
+          ring.read(t),
+          t,
+        ).result;
+        if (i === 2) {
+          expect(result.detections).toHaveLength(0);
+          expect(result.pose?.usedTagIds).toHaveLength(16);
+          expect(result.gyroPose).toBeUndefined();
+        }
+      }
+    }
+
     // Reuse the frames to inject an incorrect timing prediction, a false
     // match with low residual and a high residual at the correct camera.
     for (const fault of ['early', 'jump', 'residual', 'blank', 'wrong frame', 'gap']) {

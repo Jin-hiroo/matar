@@ -36,7 +36,7 @@
  */
 import { Regions } from '../detect/regions.js';
 import type { AmbiguityHistory, PoseOptions } from '../pose/estimate.js';
-import { PoseMotion, type MotionBatch } from '../pose/motion.js';
+import { PoseMotion, PredictionClock, type MotionBatch } from '../pose/motion.js';
 import type {
   Board,
   BoardPose,
@@ -113,6 +113,7 @@ export class FrameProcessor {
   private previous: Mat4 | undefined;
   private previousPath?: FrameInfo['path'];
   private readonly motion?: PoseMotion;
+  private readonly clock?: PredictionClock;
 
   constructor(
     private readonly stages: Stages,
@@ -125,6 +126,7 @@ export class FrameProcessor {
     if (options.roi || options.quickPan) this.regions = new Regions(board, options);
     if (options.motion?.gyro || options.motion?.gravity)
       this.motion = new PoseMotion(options.motion);
+    if (this.motion || this.regions) this.clock = new PredictionClock();
   }
 
   setBoard(board: Board): void {
@@ -177,6 +179,7 @@ export class FrameProcessor {
     screenAngleDeg = 0,
     captureMs?: number,
     samples?: MotionBatch,
+    captureTimeMs = samples?.captureTimeMs,
   ): { result: ResultMessage; intrinsics: IntrinsicsMessage | null } {
     const t0 = now();
     const { width, height } = gray;
@@ -191,17 +194,29 @@ export class FrameProcessor {
     const k = state.focal.intrinsics;
     const motionMs = this.tick(timestampMs, captureMs);
     const shutterKey = `${key}@${screenAngleDeg}`;
-    if (shutterKey !== this.shutterKey) this.resetPrediction();
-    const hint = this.motion?.begin(samples, screenAngleDeg, timestampMs, this.lastDtMs);
+    const clock = this.clock;
+    if (
+      (clock &&
+        !clock.tick(
+          timestampMs,
+          this.lastDtMs,
+          captureTimeMs,
+          this.options.motion?.captureLagMs,
+        )) ||
+      shutterKey !== this.shutterKey
+    )
+      this.resetPrediction();
+    const predictionMs = clock?.timeMs ?? motionMs;
+    const hint = this.motion?.begin(samples, screenAngleDeg, predictionMs);
     if (samples && this.motion && (!this.motion.recentPose || samples.rejectedPrevious)) {
       this.previous = undefined;
       this.regions?.reset();
     }
-    const decoded = this.regions?.detect(gray, k, motionMs);
+    const decoded = this.regions?.detect(gray, k, predictionMs);
     if (decoded) detector.rememberForAuto?.(decoded);
     const detections = decoded ?? detector.detect(gray);
     const outlines =
-      !detections.length && this.regions ? this.regions.outlines(gray, k, motionMs) : null;
+      !detections.length && this.regions ? this.regions.outlines(gray, k, predictionMs) : null;
     const t1 = now();
 
     const focalSource = state.focal.source;
@@ -227,7 +242,7 @@ export class FrameProcessor {
     const measured = pose;
     if (gyroPose !== undefined && this.motion?.ageMs) pose = null;
     this.previous = pose?.boardFromCamera ?? this.previous;
-    this.regions?.remember(pose, motionMs, !outlines);
+    this.regions?.remember(pose, predictionMs, !outlines);
     if (pose && !outlines && corrects) shutter.add(pose, this.board, k);
     const t2 = now();
 
