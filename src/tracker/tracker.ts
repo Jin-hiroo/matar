@@ -39,7 +39,7 @@ import {
   type OpenedCamera,
 } from '../camera/index.js';
 import { currentPlatform, type Platform } from '../camera/platform.js';
-import { createPoseFilter } from '../pose/index.js';
+import { OneEuroPoseFilter } from '../pose/filter.js';
 import type {
   Board,
   CameraExposure,
@@ -50,7 +50,6 @@ import type {
   IntrinsicsEvent,
   MainToWorker,
   PoseEvent,
-  PoseFilter,
   StateEvent,
   Tracker,
   TrackerErrorCode,
@@ -186,7 +185,7 @@ class TrackerImpl extends EventTarget implements Tracker {
   private port: WorkerPort | null = null;
   private ownsPort = false;
   private source: FrameSource;
-  private readonly filter: PoseFilter | null;
+  private readonly filter: OneEuroPoseFilter | null;
   private readonly motion?: MotionRing;
   private removeMotion?: () => void;
   private frameId = 0;
@@ -229,7 +228,7 @@ class TrackerImpl extends EventTarget implements Tracker {
     }
     this.source = env.frameSource();
     if (opts.motion?.gyro || opts.motion?.gravity) this.motion = new MotionRing(opts.motion);
-    this.filter = opts.smoothing === false ? null : createPoseFilter(opts.smoothing ?? {});
+    this.filter = opts.smoothing === false ? null : new OneEuroPoseFilter(opts.smoothing ?? {});
   }
 
   get state(): TrackerState {
@@ -542,10 +541,12 @@ class TrackerImpl extends EventTarget implements Tracker {
         );
         return;
       case 'fallback':
+        this.motion?.reset();
         if (msg.frameId === this.inFlight) this.inFlight = null;
         this.source = this.env.canvasSource();
         return;
       case 'error':
+        if (msg.frameId !== undefined) this.motion?.reset();
         if (msg.frameId !== undefined && msg.frameId === this.inFlight) this.inFlight = null;
         this.emitError(msg.code, msg.message);
         return;
@@ -573,6 +574,7 @@ class TrackerImpl extends EventTarget implements Tracker {
     if (msg.gyroPose !== undefined) this.filter?.reset();
     const smoothed =
       msg.gyroPose !== undefined ? msg.gyroPose : this.filter ? this.filter.update(raw, t) : raw;
+    if (this.motion && raw && this.filter?.rejectedJump) this.motion.rejectPrevious();
     const cam = this.camera;
     this.keeper?.frame(msg.brightness ?? null, t);
     const stats: TrackerStats = {

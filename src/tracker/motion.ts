@@ -4,14 +4,15 @@
  * gravity (m/s²). The worker aligns them to the displayed orientation.
  * No permission calls and no objects created in the event handler.
  */
-import type { MotionOptions, MotionSamples } from '../types.js';
+import type { MotionBatch } from '../pose/motion.js';
+import type { MotionOptions } from '../types.js';
 
 const CAPACITY = 32;
 const STRIDE = 7;
 
 export class MotionRing {
   private readonly data = new Float64Array(STRIDE * CAPACITY);
-  private readonly samples: MotionSamples = {
+  private readonly samples: MotionBatch = {
     data: new Float64Array(this.data.length),
     count: 0,
     next: 0,
@@ -21,6 +22,7 @@ export class MotionRing {
   private count = 0;
   private generation = 0;
   private lastMs = -Infinity;
+  private rejected = false;
 
   constructor(private readonly options: MotionOptions) {}
 
@@ -28,6 +30,11 @@ export class MotionRing {
     this.generation++;
     this.next = this.count = 0;
     this.lastMs = -Infinity;
+    this.rejected = false;
+  }
+
+  rejectPrevious(): void {
+    this.rejected = true;
   }
 
   push(e: DeviceMotionEvent, timeMs: number): void {
@@ -50,7 +57,7 @@ export class MotionRing {
   }
 
   /** One frame in flight. Freeze the ring for the asynchronous inline reader too. */
-  read(captureTimeMs?: number): MotionSamples | undefined {
+  read(captureTimeMs?: number): MotionBatch | undefined {
     if (!this.count) return undefined;
     const s = this.samples;
     s.data.set(this.data);
@@ -58,6 +65,8 @@ export class MotionRing {
     s.count = this.count;
     s.next = this.next;
     s.captureTimeMs = captureTimeMs;
+    s.rejectedPrevious = this.rejected;
+    this.rejected = false;
     return s;
   }
 }
