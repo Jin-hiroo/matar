@@ -366,7 +366,8 @@ function sizeKey(w: number, h: number): string {
   return `${w}x${h}`;
 }
 
-function now(): number {
+/** Shared clock for frame reading and processing, in milliseconds. */
+export function now(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
 

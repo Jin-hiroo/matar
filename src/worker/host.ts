@@ -10,7 +10,7 @@
  */
 import type { MainToWorker, WorkerToMain } from '../types.js';
 import { FrameReader, type VideoFrameLike } from './frame.js';
-import { FrameProcessor, type Stages } from './process.js';
+import { FrameProcessor, now, type Stages } from './process.js';
 
 type Post = (msg: WorkerToMain, transfer?: Transferable[]) => void;
 
@@ -114,8 +114,4 @@ function postResult(
   // update, it would put the tracker's focal source back to 'prior'
   post(result, transfer);
   if (intrinsics) post(intrinsics);
-}
-
-function now(): number {
-  return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
