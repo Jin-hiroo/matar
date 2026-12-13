@@ -377,7 +377,7 @@ async function start(): Promise<void> {
   const onCameraFrame = (now: number, meta: VideoFrameCallbackMetadata): void => {
     cameraT = meta.expectedDisplayTime || now;
     report.addCameraFrame(cameraT);
-    recorder.addCameraFrame(cameraT);
+    recorder.addCameraFrame(cameraT, meta.captureTime, meta.receiveTime);
     video.requestVideoFrameCallback(onCameraFrame);
   };
   if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(onCameraFrame);
