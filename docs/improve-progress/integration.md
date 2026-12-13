@@ -530,3 +530,25 @@ unmeasured.
   the four standard benchmark cases passed. The fake camera produced a
   pose on 62/62 late frames, with worst errors of 0.28 mm and 0.027°
   and focal length 474.7 px.
+
+## Failed fits and held matrices after ba9c682
+
+A decode without a fit now ends active carry and uses the ordinary
+visual hold. Once display tracking is lost, only a fit restores it.
+The filter copies accepted poses into one reusable buffer so editing a
+drawn `smoothed` matrix cannot change a later `visualHold`.
+
+- On `ba9c682`, the five-frame sequence lost tracking on frames 3 and 4,
+  the seeded comparison failed at index 33, and the live draw reached
+  -97 mm. The fix keeps tracking through all five frames, matches all
+  512 flags with equal hold and carry limits, and draws at 1 mm.
+  The expiry control passed on both revisions.
+- All 1,599 replay frames matched main `f354bf7` and `ba9c682` in default,
+  raw and smoothed modes. Default and raw retained 1,158 poses and 20 spikes.
+- Two alternating benchmark runs against `ba9c682` gave median paired
+  differences within 0.012 ms per frame across default, steady and pan
+  scenes. Both builds recovered all 160 blurs and carried all 160 blanks.
+  Core plus worker fell from 44,994 to 44,979 gzip bytes. The worker and
+  three.js adapter stayed at 29,276 and 3,238 bytes.
+- Lint, typecheck, 486 unit and synthetic tests, and 17 Playwright tests
+  passed. The fake camera produced poses on all 59 late frames.
