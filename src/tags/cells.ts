@@ -10,7 +10,7 @@
 import { getFamilyDef, type FamilyDef } from './families.js';
 
 /** Value (0/1) of bit i of a code split into hi/lo words, i = 0 most significant. */
-export function codeBit(def: FamilyDef, hi: number, lo: number, i: number): number {
+function codeBit(def: FamilyDef, hi: number, lo: number, i: number): number {
   const pos = def.nbits - 1 - i; // position from the least significant end
   return pos >= 32 ? (hi >>> (pos - 32)) & 1 : (lo >>> pos) & 1;
 }

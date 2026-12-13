@@ -19,7 +19,7 @@ export interface PlaneLayoutLike {
   stride: number;
 }
 
-export type GrayKind = 'luma-plane' | 'rgb' | 'bgr' | null;
+type GrayKind = 'luma-plane' | 'rgb' | 'bgr' | null;
 
 /** How a `VideoFrame.format` maps to gray; null = not convertible (opaque or unknown). */
 export function grayKind(format: string | null): GrayKind {
@@ -79,7 +79,7 @@ export function grayFromPacked(
   }
 }
 
-export type Rotation = 0 | 90 | 180 | 270;
+type Rotation = 0 | 90 | 180 | 270;
 
 /** Normalises any multiple of 90° to 0 | 90 | 180 | 270 (other angles → 0). */
 export function normaliseRotation(deg: number): Rotation {

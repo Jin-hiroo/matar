@@ -75,7 +75,7 @@ const ISO_TOLERANCE = 0.1;
  */
 const REFERENCE_RANGE = [24, 240] as const;
 /** the brightness is averaged over at least this long before it is compared, ms… */
-export const BRIGHTNESS_WINDOW_MS = 500;
+const BRIGHTNESS_WINDOW_MS = 500;
 /**
  * …or this long from the first step until the picture is first as bright as
  * the reference: every window adds to how long a wrong first step shows (on
@@ -83,7 +83,7 @@ export const BRIGHTNESS_WINDOW_MS = 500;
  * frame then, DEVICE-TESTS.md 2026-12-08). Afterwards the longer window keeps
  * a dark or bright thing passing through the picture from moving the exposure.
  */
-export const SETTLING_WINDOW_MS = 250;
+const SETTLING_WINDOW_MS = 250;
 /** …and over at least this many frames */
 const BRIGHTNESS_MIN_FRAMES = 5;
 /** a mean gray value within this share of the reference is left alone */
@@ -108,14 +108,14 @@ const GAIN_EXPONENT_RANGE = [1, 4] as const;
 /** one change multiplies or divides time × ISO by at most this */
 const MAX_STEP = 2;
 /** the time never gets longer than this (a frame interval at 30 a second), ms */
-export const LONGEST_MS = 33;
+const LONGEST_MS = 33;
 /** an exposure left automatic is read again this often, ms */
 export const AUTO_RECHECK_MS = 1000;
 /** weight of the newest frame in the mean gray value under the automatic exposure */
 const AUTO_WEIGHT = 0.2;
 
 /** The parts of a `MediaStreamTrack` used here. */
-export interface ExposureTrack {
+interface ExposureTrack {
   getCapabilities?(): MediaTrackCapabilities;
   getSettings(): MediaTrackSettings;
   applyConstraints(constraints: MediaTrackConstraints): Promise<void>;
@@ -136,7 +136,7 @@ interface ExposureCapabilities {
 }
 
 /** The track's exposure time (ms) and ISO as it reports them, null where it doesn't. */
-export function readExposure(track: ExposureTrack): Pick<CameraExposure, 'timeMs' | 'iso'> {
+function readExposure(track: ExposureTrack): Pick<CameraExposure, 'timeMs' | 'iso'> {
   const s = track.getSettings() as { exposureTime?: unknown; iso?: unknown };
   return {
     timeMs: typeof s.exposureTime === 'number' ? s.exposureTime / 10 : null,

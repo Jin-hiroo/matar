@@ -31,17 +31,17 @@ import type { LensKind } from '../types.js';
 import type { Platform } from './platform.js';
 
 /** The plain wide rear lens on iOS (English label; RESEARCH.md §1.1). */
-export const IOS_WIDE_LABELS: readonly string[] = ['Back Camera'];
+const IOS_WIDE_LABELS: readonly string[] = ['Back Camera'];
 
 /** iOS virtual multi-lens rear devices (English labels; RESEARCH.md §1.1). */
-export const IOS_VIRTUAL_LABELS: readonly string[] = [
+const IOS_VIRTUAL_LABELS: readonly string[] = [
   'Back Dual Camera',
   'Back Dual Wide Camera',
   'Back Triple Camera',
 ];
 
 /** A `videoinput` from `enumerateDevices()`. */
-export interface VideoInputInfo {
+interface VideoInputInfo {
   deviceId: string;
   label: string;
 }

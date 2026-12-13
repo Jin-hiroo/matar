@@ -12,7 +12,7 @@ import type { MainToWorker, WorkerToMain } from '../types.js';
 import { FrameReader, type VideoFrameLike } from './frame.js';
 import { FrameProcessor, type Stages } from './process.js';
 
-export type Post = (msg: WorkerToMain, transfer?: Transferable[]) => void;
+type Post = (msg: WorkerToMain, transfer?: Transferable[]) => void;
 
 export function createHost(post: Post, stages: Stages): (msg: MainToWorker) => Promise<void> {
   let processor: FrameProcessor | null = null;

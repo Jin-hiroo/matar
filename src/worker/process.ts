@@ -89,7 +89,7 @@ const RECOVERY_LIMIT_MS = 12;
  * an unknown readout of up to 30 ms, which moves a frame's own focal length by
  * about 1 %).
  */
-export const STILL_SKEW_SIDES = 0.0018;
+const STILL_SKEW_SIDES = 0.0018;
 /** a step of the motion clock that no shutter estimator takes for an interval between frames, ms */
 const NO_MOTION_MS = 1e6;
 

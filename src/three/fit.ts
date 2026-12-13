@@ -14,7 +14,7 @@
  */
 import type { CameraIntrinsics } from '../types.js';
 
-export interface CoverFit {
+interface CoverFit {
   /** intrinsics of the visible crop; `width`/`height` = the canvas size, CSS px */
   k: CameraIntrinsics;
   /** background texture `repeat` (UV), ≤ 1 per axis */

@@ -12,7 +12,7 @@
  */
 import { grayFromPacked } from '../worker/gray.js';
 
-export interface GrabbedFrame {
+interface GrabbedFrame {
   /** null on the canvas path */
   frame: VideoFrame | null;
   /** set on the canvas path: display-oriented gray, buffer transferred to the worker */
@@ -26,7 +26,7 @@ export interface FrameSource {
   recycle(buf: ArrayBuffer): void;
 }
 
-export function videoFrameSource(): FrameSource {
+function videoFrameSource(): FrameSource {
   return {
     path: 'videoframe',
     grab(video) {

@@ -59,7 +59,7 @@ export interface LayoutBorderTagsOptions {
 }
 
 /** Default `marginMm` of `layoutBorderTags`. */
-export const DEFAULT_LAYOUT_MARGIN_MM = 8;
+const DEFAULT_LAYOUT_MARGIN_MM = 8;
 
 const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 

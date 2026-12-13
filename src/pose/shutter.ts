@@ -79,7 +79,7 @@ import { boardCorners } from './estimate.js';
 import { cameraFromBoardCv } from './frames.js';
 
 /** Tuning of `createShutterEstimator`. */
-export interface ShutterOptions {
+interface ShutterOptions {
   /** no motion from frames closer together or further apart than this, ms */
   minDtMs: number;
   maxDtMs: number;
@@ -115,7 +115,7 @@ export interface ShutterOptions {
   leftShare: number;
 }
 
-export const SHUTTER_DEFAULTS: ShutterOptions = {
+const SHUTTER_DEFAULTS: ShutterOptions = {
   minDtMs: 4,
   maxDtMs: 150,
   maxGapMs: 1000,

@@ -29,7 +29,7 @@ export interface DeviceInfoLike {
 const REAR_LABEL = /\b(back|rear|environment)\b/i;
 
 /** Does this device face away from the user? */
-export function isRearCamera(d: DeviceInfoLike): boolean {
+function isRearCamera(d: DeviceInfoLike): boolean {
   let facing: string[] | undefined;
   try {
     facing = d.getCapabilities?.().facingMode;

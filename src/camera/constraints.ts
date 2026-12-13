@@ -25,7 +25,7 @@ export interface CameraRequest {
 }
 
 /** Defaults of §6.1: 1280 × 720 px, 30 fps. */
-export const DEFAULT_CAMERA = { width: 1280, height: 720, frameRate: 30 } as const;
+const DEFAULT_CAMERA = { width: 1280, height: 720, frameRate: 30 } as const;
 
 /** Constraints for `getUserMedia` (§6.1). */
 export function cameraConstraints(req: CameraRequest = {}): MediaStreamConstraints {

@@ -36,7 +36,7 @@ export interface VideoFrameLike {
   copyTo(dest: Uint8Array, options?: { format?: string }): Promise<readonly PlaneLayoutLike[]>;
 }
 
-export interface DisplayInfo {
+interface DisplayInfo {
   displayWidth: number;
   displayHeight: number;
   screenAngleDeg: number;

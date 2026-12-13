@@ -39,20 +39,20 @@ import {
  * Default `minContrast`, DN (ARCHITECTURE.md says 10; 15 with block extrema keeps
  * 2–4 DN sensor noise on flat paper unknown, D5).
  */
-export const DEFAULT_MIN_CONTRAST = 15;
-export const DEFAULT_EDGE_GAMMA = 2.2;
+const DEFAULT_MIN_CONTRAST = 15;
+const DEFAULT_EDGE_GAMMA = 2.2;
 /** Minimum outer-border length, search-image px (§4.1 step 3). */
-export const MIN_PERIMETER_PX = 32;
+const MIN_PERIMETER_PX = 32;
 /** Minimum quad side, search-image px (§4.1 step 3). */
-export const MIN_SIDE_PX = 8;
+const MIN_SIDE_PX = 8;
 
 /** Placeholder for `gray` between calls (so the frame isn't retained). */
 const NO_IMAGE = new Uint8Array(0);
 
 /** 'auto' decimation: a full-resolution search at least every this many calls while some IDs are missing (§4.1 step 1). */
-export const AUTO_FULL_RES_EVERY = 8;
+const AUTO_FULL_RES_EVERY = 8;
 /** 'auto' decimation: ×2 only if the previous call's smallest cell was ≥ this, full-res px (×2 still finds 99.6 % of tags at 3–4 px/cell). */
-export const AUTO_MIN_CELL_PX = 5;
+const AUTO_MIN_CELL_PX = 5;
 
 /** The detector implementation; `createDetector` returns it as a `Detector`. */
 export class TagDetector implements Detector {

@@ -51,7 +51,7 @@ export function stopStream(stream: MediaStream): void {
 }
 
 /** Device, label and zoom capability of an open track. */
-export function trackLensInfo(track: MediaStreamTrack): TrackLensInfo {
+function trackLensInfo(track: MediaStreamTrack): TrackLensInfo {
   const settings = track.getSettings() as MediaTrackSettings & { zoom?: number };
   let caps: { zoom?: { min?: number; max?: number } } = {};
   try {
