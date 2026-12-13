@@ -114,7 +114,10 @@ Missing or denied sensors leave the visual path available.
   A single tag needs a clear error advantage or a gravity tie-break. Set
   `motion.maxCarryMs` to limit prediction (default 150 ms, maximum 250 ms).
   `motion.captureLagMs` estimates the display delay if capture time is
-  unavailable (default 0). Translation and motion during unreported delay
+  unavailable (default 0). Consecutive tag fits also time the sensor
+  against the frames and measure how much of its turn is relative to the
+  sheet, so a sheet held and moved with the phone damps the carried turn
+  (ARCHITECTURE.md §5.8). Translation and motion during unreported delay
   can still move the overlay off the paper.
 - `e.pose` stays the raw tag fit or null. During prediction `e.smoothed`
   carries the camera, `e.gyro` is `'carried'` and `e.carriedMs` gives its age

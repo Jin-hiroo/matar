@@ -294,7 +294,16 @@ async function motionTracker(gyro = true, smoothing?: TrackerOptions['smoothing'
   const gray = { width: 640, height: 480, data: new Uint8Array(0) };
   function frame(t: number, measurement: BoardPose | 'failed' | null, shownMs = t) {
     raw = measurement;
-    emit({ timeStamp: t, rotationRate: { alpha: 0, beta: 0, gamma: 125 } } as DeviceMotionEvent);
+    // Fits turn with the sensor (15°/s about the camera axis) on a still sheet.
+    if (measurement && measurement !== 'failed') {
+      const m = Float64Array.from(measurement.boardFromCamera) as Mat4;
+      const a = (15 * Math.PI * t) / 180_000;
+      m[0] = m[5] = Math.cos(a);
+      m[1] = Math.sin(a);
+      m[4] = -m[1];
+      raw = { ...measurement, boardFromCamera: m };
+    }
+    emit({ timeStamp: t, rotationRate: { alpha: 0, beta: 0, gamma: 15 } } as DeviceMotionEvent);
     h.video.tick(shownMs, t / 1000, t);
     const f = h.worker.frames().at(-1);
     if (!f) throw new Error('missing frame');
@@ -423,14 +432,15 @@ describe('tracker', () => {
   it('keeps expired carry lost across VideoFrame to canvas fallback until a fit', async () => {
     const { tracker, video, worker, frame } = await motionTracker();
     frame(100, pose(1));
-    for (let i = 1; i <= 4; i++) expect(frame(100 + 32 * i, null)?.gyro).toBe('carried');
+    for (let i = 1; i <= 4; i++)
+      expect(frame(100 + 32 * i, null)?.gyro, `gap ${i}`).toBe('carried');
     expect(frame(260, null)?.smoothed).toBeNull();
     video.tick(276);
     worker.reply({ type: 'fallback', frameId: 7, reason: 'opaque-frame' });
     expect(frame(292, null)?.smoothed).toBeNull();
     expect(worker.frames().at(-1)?.gray).toBeDefined();
     expect(frame(324, pose(1))?.smoothed?.[12]).toBe(1);
-    expect(frame(356, null)?.gyro).toBe('carried');
+    expect(frame(356, null)?.gyro, 'after return').toBe('carried');
     tracker.stop();
   });
 
