@@ -8,21 +8,10 @@
  */
 import type { Mat3 } from '../types.js';
 
-/** A new zero 3×3 matrix. */
-export function mat3Create(): Mat3 {
-  return new Float64Array(9);
-}
-
 /** Identity (row-major). */
 export function mat3Identity(out: Mat3 = new Float64Array(9)): Mat3 {
   out.fill(0);
   out[0] = out[4] = out[8] = 1;
-  return out;
-}
-
-/** Copies `a` into `out`. */
-export function mat3Copy(a: Mat3, out: Mat3 = new Float64Array(9)): Mat3 {
-  out.set(a);
   return out;
 }
 

@@ -15,13 +15,7 @@ export {
   type TrackLensInfo,
   type VideoInputInfo,
 } from './lens.js';
-export {
-  cameraErrorCode,
-  checkCameraEnvironment,
-  errorMessage,
-  MatarError,
-  toCameraError,
-} from './errors.js';
+export { cameraErrorCode, checkCameraEnvironment, MatarError, toCameraError } from './errors.js';
 export { isRearCamera, listCameras, toCameraList, type CameraInfo } from './list.js';
 export {
   EXPOSURE_ATTEMPTS,

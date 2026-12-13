@@ -45,7 +45,6 @@ import type {
   Detector,
   DetectorOptions,
   FocalEstimator,
-  FocalSource,
   FrameInfo,
   GrayImage,
   Mat4,
@@ -160,12 +159,6 @@ export class FrameProcessor {
     this.resetPrediction();
     this.shutterKey = '';
     this.lastTimestampMs = NaN;
-  }
-
-  /** Intrinsics in use for a frame size (creating the prior/provided state on first use). */
-  intrinsicsFor(width: number, height: number): { k: CameraIntrinsics; source: FocalSource } {
-    const s = this.stateFor(width, height);
-    return { k: s.focal.intrinsics, source: s.focal.source };
   }
 
   process(
