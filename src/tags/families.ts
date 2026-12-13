@@ -27,22 +27,18 @@ export interface FamilyDef {
 
 export const DEFAULT_FAMILY = 'tag36h11';
 
-function parseHexCodes(rows: readonly string[]): { hi: Uint32Array; lo: Uint32Array } {
-  const words = rows.join(' ').split(' ');
-  const hi = new Uint32Array(words.length);
-  const lo = new Uint32Array(words.length);
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i] as string;
-    hi[i] = parseInt(w.slice(0, w.length - 8) || '0', 16) >>> 0;
-    lo[i] = parseInt(w.slice(-8), 16) >>> 0;
-  }
-  return { hi, lo };
-}
-
 let tag36h11: FamilyDef | undefined;
 
 function makeTag36h11(): FamilyDef {
-  const { hi, lo } = parseHexCodes(TAG36H11_CODES_HEX);
+  // Fixed-width codes: one high hex digit and eight low digits per ID.
+  const hex = TAG36H11_CODES_HEX;
+  const hi = new Uint32Array(hex.length / 9);
+  const lo = new Uint32Array(hi.length);
+  for (let i = 0; i < hi.length; i++) {
+    const start = 9 * i;
+    hi[i] = parseInt(hex.charAt(start), 16) >>> 0;
+    lo[i] = parseInt(hex.slice(start + 1, start + 9), 16) >>> 0;
+  }
   return Object.freeze({
     family: Object.freeze({
       name: 'tag36h11',
