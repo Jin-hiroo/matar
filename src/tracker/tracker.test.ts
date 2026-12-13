@@ -243,7 +243,7 @@ function pose(x: number): BoardPose {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe('tracker', () => {
-  it('carries from the last accepted pose across a rejected spike immediately before loss', async () => {
+  it('uses the visual jump gate through a gyro gap and discards rejected anchors', async () => {
     let emit: (event: DeviceMotionEvent) => void = () => {};
     const h = harness({
       onMotion(cb) {
@@ -261,22 +261,28 @@ describe('tracker', () => {
       {
         ...defaultStages,
         createDetector: () => ({
-          detect: () => [
-            {
-              id: 0,
-              corners: [
-                [0, 0],
-                [1, 0],
-                [1, 1],
-                [0, 1],
-              ],
-              hammingBits: 0,
-              margin: 1,
-            },
-          ],
+          detect: () =>
+            raw
+              ? [
+                  {
+                    id: 0,
+                    corners: [
+                      [0, 0],
+                      [1, 0],
+                      [1, 1],
+                      [0, 1],
+                    ],
+                    hammingBits: 0,
+                    margin: 1,
+                  },
+                ]
+              : [],
           setIds() {},
         }),
-        estimatePose: () => raw,
+        estimatePose(_tags, _board, _intrinsics, _previous, _options, history) {
+          if (history) history.resolved = true;
+          return raw;
+        },
       },
       BOARD,
       K,
@@ -303,18 +309,36 @@ describe('tracker', () => {
     const spike = frame(132, pose(201));
     expect(spike?.pose?.boardFromCamera[12]).toBe(201);
     expect(spike?.smoothed?.[12]).toBe(1);
-    const gap = frame(164, null);
-    expect(gap?.smoothed?.[12]).toBe(1);
-    expect(gap?.smoothed?.[1]).toBeCloseTo(Math.sin((8 * Math.PI) / 180), 8);
-    expect(gap?.carriedMs).toBe(64);
-    expect(frame(196, null)?.smoothed).toBeNull();
-    frame(228, pose(1));
-    frame(260, null);
-    const rejected = frame(292, pose(201));
-    expect(rejected).toMatchObject({ gyro: 'carried', carriedMs: 64 });
+    expect(frame(164, null)?.gyro).toBeUndefined();
+    frame(196, pose(1));
+    expect(frame(228, null)).toMatchObject({ gyro: 'carried', carriedMs: 32 });
+    const rejected = frame(260, pose(201));
+    expect(rejected?.gyro).toBeUndefined();
     expect(rejected?.pose?.boardFromCamera[12]).toBe(201);
     expect(rejected?.smoothed?.[12]).toBe(1);
-    expect(frame(324, null)?.smoothed).toBeNull();
+    expect(frame(292, null)?.gyro).toBeUndefined();
+    expect(frame(324, pose(201))?.smoothed?.[12]).toBe(1);
+    expect(frame(356, pose(201))?.smoothed?.[12]).toBe(201);
+    expect(frame(388, null)?.carriedMs).toBe(32);
+    tracker.stop();
+  });
+
+  it('expires the visual hold on its own clock during carry', async () => {
+    const h = harness();
+    const tracker = createTracker(
+      { board: BOARD, motion: { gyro: true }, smoothing: { lostAfterMs: 40 } },
+      h.env,
+    );
+    const poses: PoseEvent[] = [];
+    tracker.addEventListener('pose', (e) => poses.push(e as PoseEvent));
+    await tracker.start();
+    h.video.tick(100);
+    h.worker.result(1, 100, pose(1));
+    h.video.tick(164);
+    h.worker.result(2, 164, null, K, 'prior', undefined, pose(1).boardFromCamera, 64);
+    h.video.tick(196);
+    h.worker.result(3, 196, pose(201));
+    expect(poses[2]?.smoothed?.[12]).toBe(201);
     tracker.stop();
   });
 
@@ -918,7 +942,7 @@ describe('tracker', () => {
         fovPriorDeg: 60,
         autoFocal: false,
         debug: true,
-        detector: { edgeGamma: 1, roi: true, quickPan: true },
+        detector: { edgeGamma: 1, roi: true, quickPan: true, quickPanDeadlineMs: 18 },
       },
       h.env,
     );
@@ -935,6 +959,7 @@ describe('tracker', () => {
         edgeGamma: 1,
         roi: true,
         quickPan: true,
+        quickPanDeadlineMs: 18,
       },
     });
     const b2: Board = { ...BOARD, tags: [] };

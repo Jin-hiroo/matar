@@ -234,8 +234,10 @@ export class MatarThree {
       this.scene.background = this.liveTex;
       // the newest video frame's timestamp, on the motion clock: as far after the
       // newest pose as its timestamp is after that pose's
-      const newest = this.samples[this.samples.length - 1];
-      if (newest) {
+      const newest = this.samples.at(-1);
+      if (this.current?.gyro) {
+        carriedMs += Math.max(0, (this.liveFrameT ?? performance.now()) - this.current.timestampMs);
+      } else if (newest) {
         const target = newest.t + (this.liveFrameT ?? performance.now()) - newest.shown;
         this.applyExtrapolated(target);
         // the camera stands for that video frame, however old the last pose event is
@@ -288,40 +290,32 @@ export class MatarThree {
    * the motion ended (`resetMotion`) gets its own pose and nothing else.
    */
   private applyPose(e: PoseEvent): void {
-    const m =
-      e.gyro || this.poseKind === 'smoothed' ? e.smoothed : (e.pose?.boardFromCamera ?? null);
-    if (this.stale.has(e)) {
-      const own = m ?? e.smoothed;
-      if (own) setPose(this.camera, own);
-      this.carriedMs = e.carriedMs ?? (e.pose ? 0 : Infinity);
+    if (!e.smoothed) {
+      this.carriedMs = Infinity;
       return;
     }
     const t = this.motionOf.get(e) ?? e.timestampMs; // every event went through onPose
-    if (e.gyro && e.smoothed) {
-      // Already advanced to this capture. Do not extrapolate the old visual
-      // velocity over it, or test a recovering measurement against that velocity.
-      this.jumps = 0;
-      this.checked = false;
-      this.carriedMs = e.carriedMs ?? 0;
-      this.lastOwnMs = t - this.carriedMs;
-      if (this.mode === 'live') this.addSample(t, e.timestampMs, e.smoothed);
-      else {
-        this.samples.length = 0;
-        setPose(this.camera, e.smoothed);
-      }
+    const smoothed = this.poseKind === 'smoothed';
+    const m = smoothed || e.gyro ? e.smoothed : e.pose?.boardFromCamera;
+    if (e.gyro || this.stale.has(e)) {
+      // Only the timestamp of the filter's hold advances. Gyro rotations
+      // never enter the velocity samples or the raw spike gate.
+      const held = this.samples.at(-1);
+      if (e.gyro && smoothed && held) held.t = t;
+      setPose(this.camera, m ?? e.smoothed);
+      this.carriedMs = e.carriedMs ?? (e.pose ? 0 : Infinity);
       return;
     }
     let own = false;
     // a quick turn changes speed by more than the gate allows from one frame to the
     // next: a pose from enough tags is taken as it is (DEVICE-TESTS.md 2026-11-13)
-    const trusted = this.poseKind === 'raw' && trustedPose(e);
-    if (m && (this.poseKind === 'smoothed' || !this.isJump(t, m, trusted))) {
+    if (m && (smoothed || !this.isJump(t, m, trustedPose(e)))) {
       this.addSample(t, e.timestampMs, m);
       if (this.mode !== 'live') setPose(this.camera, m);
       // smoothed mode: the filter holds its output for a frame without a pose and for
       // one whose pose jumped; a held output is further from the pose than the gate
-      own = e.pose !== null && (this.poseKind === 'raw' || isNear(m, e.pose.boardFromCamera));
-    } else if (e.smoothed) {
+      own = e.pose !== null && (!smoothed || isNear(m, e.pose.boardFromCamera));
+    } else {
       // nothing to extrapolate from (e.g. built during a loss hold): the hold pose
       if (!this.samples.length) setPose(this.camera, e.smoothed);
       else if (this.mode !== 'live') this.applyExtrapolated(t);
@@ -512,7 +506,7 @@ export class MatarThree {
     // applies this event
     const k = this.lastK;
     if (
-      (!e.smoothed && !e.pose) ||
+      !e.smoothed ||
       e.frameId < this.lastFrameId ||
       (k && (k.width !== e.intrinsics.width || k.height !== e.intrinsics.height))
     ) {

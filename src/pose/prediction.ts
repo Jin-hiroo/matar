@@ -1,5 +1,5 @@
 /**
- * Interpolation for gyro display and extrapolation for guided detection.
+ * Rotation scratch for phone motion and extrapolation for guided detection.
  * GL boardFromCamera poses are column-major in mm, rotations row-major.
  * Non-null assertions index fixed-size matrices and vectors.
  */

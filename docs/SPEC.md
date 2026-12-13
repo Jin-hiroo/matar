@@ -82,6 +82,10 @@ fits from blurred tag outlines in the module worker (default off, compatible
 with `roi`). A pose with empty `detections` means the IDs in `usedTagIds`
 were inferred from geometry. Only decoded tags can grant spike immunity.
 Use a clip to test this mode, since a recording saves only decoded corners.
+The worker starts outline recovery only while less than
+`detector.quickPanDeadlineMs` has elapsed since gray input (default 12 ms).
+Raise it on devices with slower full scans, or set it to `Infinity` to allow
+recovery regardless of scan time. This can increase frame latency.
 
 ### Optional phone motion
 
@@ -93,21 +97,24 @@ directly in a tap, before awaiting other work. The tracker never asks.
 Missing or denied sensors leave the visual path available.
 
 - `gyro` turns the last accepted camera from decoded tags in place
-  through short tag losses. Set
+  through short tag losses. Any decode ends prediction immediately. The
+  usual visual filter, jump checks and scan schedule apply on return.
+  A rejected or ambiguous fit leaves the next gap without gyro carry.
+  A single tag needs a clear error advantage or a gravity tie-break. Set
   `motion.maxCarryMs` to limit prediction (default 150 ms, maximum 250 ms).
   `motion.captureLagMs` estimates the display delay if capture time is
   unavailable (default 0). Translation and motion during unreported delay
   can still move the overlay off the paper.
 - `e.pose` stays the raw tag fit or null. During prediction `e.smoothed`
   carries the camera, `e.gyro` is `'carried'` and `e.carriedMs` gives its age
-  on the capture clock. On reacquisition `'blending'` and 0 mark the short
-  return to measured poses. Both three.js modes use this output. Outside
-  these intervals the optional event fields are absent or undefined.
+  on the capture clock. Both three.js modes draw the carried pose.
+  Outside carry the optional event fields are absent or undefined.
+  A null `e.smoothed` ends tracking even if a diagnostic raw fit is present.
   `MatarThree.update().carriedMs` also covers ordinary holds and spikes.
 - `gravity` breaks ties between planar pose solutions. Pure-stage callers
   can supply `estimatePose` with `options.upCamera`, a unit vector pointing
   up in GL camera coordinates. The visual-only path keeps the 1.5 ratio.
-  Motion samples or an up cue enable the single-tag noise floor. An explicit
+  Gravity tracking or an up cue enables the single-tag noise floor. An explicit
   `options.ambiguityRatio` always uses a fixed ratio (§5.2 of ARCHITECTURE.md).
 
 ## 5. Budgets (enforced or measured)

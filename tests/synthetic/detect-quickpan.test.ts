@@ -5,6 +5,7 @@
  */
 import { expect, it, vi } from 'vitest';
 import { TagDetector } from '../../src/detect/detector.js';
+import { Outline } from '../../src/detect/outline.js';
 import { MotionRing } from '../../src/tracker/motion.js';
 import { trustedPose } from '../../src/three/trust.js';
 import type { GrayImage } from '../../src/types.js';
@@ -14,7 +15,9 @@ import { pan, panImage, rowSlip } from './detect-guided-helpers.js';
 import { poseError } from './pose-helpers.js';
 import { BOARD, K_TRUE as k, FRAME_MS } from './shutter-helpers.js';
 
+const frozen = () => 0;
 const options = { fovPriorDeg: 68, autoFocal: false, debug: false };
+const guidedOptions = { ...options, roi: true, quickPan: true };
 const frame = {
   path: 'canvas' as const,
   format: null,
@@ -28,13 +31,8 @@ it(
   () => {
     // Geometry is deterministic even on a loaded test runner. Exercise
     // the actual deadline separately below with a slow full scan.
-    using timer = vi.spyOn(performance, 'now').mockReturnValue(0);
     const full = new FrameProcessor(defaultStages, BOARD, k, options);
-    const guided = new FrameProcessor(defaultStages, BOARD, k, {
-      ...options,
-      roi: true,
-      quickPan: true,
-    });
+    const guided = new FrameProcessor(defaultStages, BOARD, k, guidedOptions, frozen);
     const images: GrayImage[] = [];
     for (let f = 0; f < 5; f++) {
       const ms = (f - 1.5) * FRAME_MS;
@@ -62,12 +60,8 @@ it(
     // between one and three ticks despite steady 30 Hz captures.
     for (const gyro of [true, false]) {
       const ring = new MotionRing({ gyro });
-      const p = new FrameProcessor(defaultStages, BOARD, k, {
-        ...options,
-        quickPan: true,
-        roi: true,
-        motion: { gyro },
-      });
+      const opts = { ...guidedOptions, motion: { gyro } };
+      const p = new FrameProcessor(defaultStages, BOARD, k, opts, frozen);
       for (const [i, shown] of [0, FRAME_MS / 2, 2 * FRAME_MS].entries()) {
         const t = i * FRAME_MS;
         ring.push({ rotationRate: { alpha: 0, beta: 132, gamma: 0 } } as DeviceMotionEvent, t);
@@ -90,17 +84,25 @@ it(
       }
     }
 
-    const slow = new FrameProcessor(defaultStages, BOARD, k, {
-      ...options,
-      roi: true,
-      quickPan: true,
-    });
-    slow.process(images[0]!, 0, 0, frame, 0);
-    slow.process(images[1]!, 1, FRAME_MS, frame, 0);
-    timer.mockReturnValueOnce(0).mockReturnValue(13);
-    const late = slow.process(images[2]!, 2, 2 * FRAME_MS, frame, 0).result;
-    expect(late.detections).toHaveLength(0);
-    expect(late.pose).toBeNull();
+    for (const [quickPanDeadlineMs, scanMs, recover] of [
+      [undefined, 11, true],
+      [undefined, 12, false],
+      [undefined, 13, false],
+      [0, 0, false],
+      [13, 13, false],
+      [18, 13, true],
+      [Infinity, 13, true],
+    ] as const) {
+      const clock = vi.fn(frozen);
+      const opts = { ...guidedOptions, quickPanDeadlineMs };
+      const slow = new FrameProcessor(defaultStages, BOARD, k, opts, clock);
+      slow.process(images[0]!, 0, 0, frame, 0);
+      slow.process(images[1]!, 1, FRAME_MS, frame, 0);
+      clock.mockReturnValueOnce(0).mockReturnValue(scanMs);
+      const late = slow.process(images[2]!, 2, 2 * FRAME_MS, frame, 0).result;
+      expect(late.detections).toHaveLength(0);
+      expect(!!late.pose).toBe(recover);
+    }
 
     // Reuse the frames to inject an incorrect timing prediction, a false
     // match with low residual and a high residual at the correct camera.
@@ -121,6 +123,7 @@ it(
         BOARD,
         k,
         { ...options, quickPan: true },
+        frozen,
       );
       p.process(images[0]!, 0, 0, frame, 0);
       p.process(images[1]!, 1, FRAME_MS, frame, 0);
@@ -155,17 +158,18 @@ it.each([
   (_, intrinsics) => {
     const images = rowSlip(intrinsics);
     for (const roi of [false, true]) {
-      const p = new FrameProcessor(defaultStages, BOARD, intrinsics, {
-        ...options,
-        quickPan: true,
-        roi,
-      });
+      const opts = { ...guidedOptions, roi };
+      const p = new FrameProcessor(defaultStages, BOARD, intrinsics, opts, frozen);
+      using find = vi.spyOn(Outline.prototype, 'find');
       for (const [i, image] of images.entries()) {
         const { result } = p.process(image, i, 66 * i, { ...frame, codedHeight: image.height }, 0);
         if (i < 2) {
           expect(result.pose?.usedTagIds.length).toBeGreaterThanOrEqual(6);
         } else {
           expect(result.detections).toHaveLength(0);
+          expect(
+            find.mock.calls.some(([image, , , blurred]) => image === images[2] && blurred),
+          ).toBe(true);
           expect(result.pose).toBeNull();
         }
       }
@@ -177,15 +181,9 @@ it(
   'carries from the last decode across an outline and a blank, then reacquires before ROI',
   { timeout: 120_000 },
   () => {
-    using timer = vi.spyOn(performance, 'now').mockReturnValue(0);
     const motion = { gyro: true, gravity: true };
     const ring = new MotionRing(motion);
-    const p = new FrameProcessor(defaultStages, BOARD, k, {
-      ...options,
-      roi: true,
-      quickPan: true,
-      motion,
-    });
+    const p = new FrameProcessor(defaultStages, BOARD, k, { ...guidedOptions, motion }, frozen);
     const sharp = panImage(1);
     let i = 0;
     function step(image: GrayImage) {
@@ -212,7 +210,6 @@ it(
     expect(blurred.gyroPose).toBeUndefined();
 
     const gap = step({ ...sharp, data: new Uint8Array(sharp.data.length).fill(200) });
-    expect(timer).toHaveBeenCalled();
     expect(gap.pose).toBeNull();
     expect(gap.carriedMs).toBeCloseTo(2 * FRAME_MS);
     expect(poseError(gap.gyroPose!, pan(1.5 * FRAME_MS)).rotDeg).toBeLessThan(0.1);
@@ -221,12 +218,9 @@ it(
     const back = step(sharp);
     expect(back.pose).toBeTruthy();
     // This repeated sharp frame contradicts the continuing 132°/s turn.
-    // Require a second matching decode before accepting the reversal.
-    expect(back.carriedMs).toBeCloseTo(3 * FRAME_MS);
-    expect(scan).toHaveBeenCalledTimes(1);
-    expect(step(sharp).carriedMs).toBe(0);
-    expect(scan).toHaveBeenCalledTimes(2);
+    expect(back.gyroPose).toBeUndefined();
     expect(step(sharp).pose).toBeTruthy();
-    expect(scan).toHaveBeenCalledTimes(2);
+    expect(step(sharp).pose).toBeTruthy();
+    expect(scan).toHaveBeenCalledTimes(1);
   },
 );

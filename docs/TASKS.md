@@ -190,7 +190,7 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       500 views with a previous pose, 437 correct at fixed ratio and 500
       with the noise floor. The solver also accepts a measured up vector.
 
-- [x] **P9 Optional phone motion** (§5.8). Gyro carry and blend on the
+- [x] **P9 Optional phone motion** (§5.8). Gyro gap carry on the
       capture clock, and gravity for planar ties. Synthetic accelerating
       pan within 0.1°, prediction stops at its limit, empty rates keep
       visual tracking and acceleration alone resolves a mirror solution.

@@ -516,7 +516,10 @@ class TrackerImpl extends EventTarget implements Tracker {
     const d = this.opts.detector;
     // Region results use worker scratch. Only the module transport copies them.
     if (this.port?.kind === 'module' && d?.roi) o.roi = true;
-    if (this.port?.kind === 'module' && d?.quickPan) o.quickPan = true;
+    if (this.port?.kind === 'module' && d?.quickPan) {
+      o.quickPan = true;
+      o.quickPanDeadlineMs = d.quickPanDeadlineMs;
+    }
     if (this.motion) o.motion = this.opts.motion;
     if (d?.decimate !== undefined) o.decimate = d.decimate;
     if (d?.maxCorrectedBits !== undefined) o.maxCorrectedBits = d.maxCorrectedBits;
@@ -574,11 +577,12 @@ class TrackerImpl extends EventTarget implements Tracker {
       this.filter?.reset(); // new orientation: the old pose isn't comparable
     }
     const raw = msg.pose?.boardFromCamera ?? null;
-    // Never gate a real return against a stale pre-gap filter state.
-    if (msg.gyroPose !== undefined) this.filter?.reset();
-    const smoothed =
-      msg.gyroPose !== undefined ? msg.gyroPose : this.filter ? this.filter.update(raw, t) : raw;
-    if (this.motion && raw && this.filter?.rejectedJump) this.motion.rejectPrevious();
+    // Keep the visual filter on its ordinary clock even during carry.
+    let smoothed = msg.gyroPose;
+    if (smoothed === undefined) smoothed = this.filter ? this.filter.update(raw, t) : raw;
+    else this.filter?.expire(t);
+    if (this.motion && raw && msg.detections.length && this.filter?.rejectedJump)
+      this.motion.rejectPrevious();
     const cam = this.camera;
     this.keeper?.frame(msg.brightness ?? null, t);
     const stats: TrackerStats = {
@@ -606,7 +610,7 @@ class TrackerImpl extends EventTarget implements Tracker {
       frameId: msg.frameId,
       timestampMs: t,
       pose: msg.pose,
-      gyro: msg.gyroPose ? (msg.carriedMs ? 'carried' : 'blending') : undefined,
+      gyro: msg.gyroPose ? 'carried' : undefined,
       carriedMs: msg.carriedMs,
       smoothed,
       detections: msg.detections,
