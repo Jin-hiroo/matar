@@ -11,7 +11,7 @@
  * no candidate list is needed.
  *
  * All buffers belong to the detector and are reused; they are reallocated only
- * when the frame size changes (`allocations` counts it, for tests).
+ * when the frame size changes.
  *
  * Input: `GrayImage` (stride = width). Output: `TagDetection[]`, corners in
  * full-res pixels (centres at integer coordinates), TL, TR, BR, BL of the tag
@@ -63,8 +63,6 @@ export class TagDetector implements Detector {
   readonly decimateMode: 1 | 2 | 'auto';
   /** decimation used by the last `detect` call */
   lastDecimate: 1 | 2 = 1;
-  /** number of times the frame buffers were (re)allocated */
-  allocations = 0;
   readonly matcher: CodeMatcher;
   private readonly refiner: EdgeRefiner;
   /** linear-light threshold midpoints (`linearMidpointTable`) */
@@ -233,7 +231,6 @@ export class TagDetector implements Detector {
     this.follower2 = half && hw >= 3 && hh >= 3 ? new BorderFollower(hw, hh) : null;
     const maxPoints = Math.max(this.follower1?.maxPoints ?? 0, this.follower2?.maxPoints ?? 0);
     this.fitter = maxPoints > 0 ? new QuadFitter(maxPoints) : null;
-    this.allocations++;
   }
 
   /** Handles one outer border: quad → refine → read → match → detection. */
