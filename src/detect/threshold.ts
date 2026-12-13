@@ -34,7 +34,7 @@ export const UNKNOWN = 127;
 export const WHITE = 255;
 
 /** Tile edge, px (AprilTag 3). */
-export const TILE_PX = 4;
+const TILE_PX = 4;
 
 /** Writes the 2 × 2 box-averaged image of `src` (w × h) into `out` (⌊w/2⌋ × ⌊h/2⌋). */
 export function decimate2x2(src: Uint8Array, w: number, h: number, out: Uint8Array): void {
@@ -65,7 +65,7 @@ export function thresholdScratchSize(w: number, h: number): number {
 /**
  * Default `whiteMarginDn` of `linearMidpointTable`: ≈ 6σ of 4 DN sensor noise.
  */
-export const MIN_WHITE_MARGIN_DN = 24;
+const MIN_WHITE_MARGIN_DN = 24;
 
 /**
  * Threshold table for `adaptiveThreshold`, entry `lo · 256 + hi` (lo ≤ hi):

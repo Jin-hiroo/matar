@@ -33,7 +33,7 @@ const MARK_NEG = 2;
 const FG_LIMIT = 3;
 
 /** Called once per outer border with `n` points in `xs`/`ys` (0 … n − 1). */
-export type OuterBorderSink = (xs: Int32Array, ys: Int32Array, n: number) => void;
+type OuterBorderSink = (xs: Int32Array, ys: Int32Array, n: number) => void;
 
 /** Border follower for one image size; owns its point buffers. */
 export class BorderFollower {

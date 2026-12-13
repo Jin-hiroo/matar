@@ -21,9 +21,9 @@
 import type { PoseEvent } from '../types.js';
 
 /** a pose fitted to fewer tags than this is judged by the spike gate */
-export const TRUSTED_TAGS = 4;
+const TRUSTED_TAGS = 4;
 /** …and so is one whose tags' centres are less than this many tag sides (RMS) off one line */
-export const TRUSTED_SPREAD = 0.5;
+const TRUSTED_SPREAD = 0.5;
 
 /** Is the event's raw pose one the spike gate has nothing to say about? */
 export function trustedPose(e: Pick<PoseEvent, 'pose' | 'detections'>): boolean {

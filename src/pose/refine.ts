@@ -23,7 +23,7 @@ import { mat3Mul } from '../math/mat3.js';
 import { rotationFromAxisAngle } from '../math/rotation.js';
 import type { CameraIntrinsics, Mat3 } from '../types.js';
 
-export interface RefineOptions {
+interface RefineOptions {
   /** iteration limit (default 10) */
   maxIterations?: number;
   /** stop when the step is below this: |δω| (rad) and |δt|/|t| combined (default 1e-6) */
@@ -228,7 +228,7 @@ export class PoseProblem implements LmProblem {
 }
 
 /** Shared scratch for 6-parameter LM runs. */
-export const poseLmScratch: LmScratch = createLmScratch(6);
+const poseLmScratch: LmScratch = createLmScratch(6);
 
 /** Refines the pose held by `problem` in place. */
 export function refinePose(problem: PoseProblem, options: RefineOptions = {}): LmResult {

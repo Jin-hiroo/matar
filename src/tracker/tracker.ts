@@ -91,7 +91,7 @@ export interface TrackerEnv {
   readyTimeoutMs: number;
 }
 
-export function browserEnv(): TrackerEnv {
+function browserEnv(): TrackerEnv {
   return {
     mediaDevices: () => (typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined),
     platform: currentPlatform,

@@ -36,7 +36,7 @@ import {
 import type { Mat4, OneEuroParams, PoseFilter, PoseFilterOptions } from '../types.js';
 
 /** Defaults of `createPoseFilter` (ARCHITECTURE.md §5.6; to be tuned on device). */
-export const POSE_FILTER_DEFAULTS: {
+const POSE_FILTER_DEFAULTS: {
   position: OneEuroParams;
   rotation: OneEuroParams;
   dCutoffHz: number;
@@ -55,7 +55,7 @@ export const POSE_FILTER_DEFAULTS: {
 };
 
 /** One Euro smoothing factor for a cutoff (Hz) and a time step (s). */
-export function oneEuroAlpha(cutoffHz: number, dtS: number): number {
+function oneEuroAlpha(cutoffHz: number, dtS: number): number {
   return 1 / (1 + 1 / (2 * Math.PI * cutoffHz * dtS));
 }
 
