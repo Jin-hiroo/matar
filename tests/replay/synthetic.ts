@@ -32,7 +32,8 @@ import { SessionRun } from './session.js';
 
 const DEG = Math.PI / 180;
 /** the session's clock at the first capture, ms */
-const SESSION_T0 = 1000;
+/** the motion clock at the first capture, ms */
+export const SESSION_T0 = 1000;
 const REFRESH_MS = 1000 / 60;
 
 interface SessionOptions {

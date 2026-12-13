@@ -31,7 +31,9 @@ import {
   type RecordedFrame,
   type Recording,
 } from '../../demo/recording.js';
-import { createPoseFilter, DEFAULT_FOV_PRIOR_DEG } from '../../src/pose/index.js';
+import { OneEuroPoseFilter } from '../../src/pose/filter.js';
+import { MotionRing } from '../../src/tracker/motion.js';
+import { DEFAULT_FOV_PRIOR_DEG } from '../../src/pose/index.js';
 import { FakeTracker } from '../../src/three/__tests__/fake-tracker.js';
 import { MatarThree, mmToM, type MatarThreeRenderer } from '../../src/three/index.js';
 import type {
@@ -39,6 +41,7 @@ import type {
   CameraIntrinsics,
   FocalSource,
   Mat4,
+  MotionOptions,
   PoseFilterOptions,
   TagDetection,
   Vec2,
@@ -47,6 +50,8 @@ import { FrameProcessor, type Stages } from '../../src/worker/process.js';
 import { defaultStages } from '../../src/worker/stages.js';
 
 export interface ReplayOptions {
+  /** Opt in to approximate sensor replay. The recording omits rVFC captureTime. */
+  motion?: MotionOptions;
   /** rolling-shutter correction; default: as recorded */
   rollingShutter?: boolean;
   /** which pose drives the drawn camera; default: as recorded */
@@ -120,9 +125,14 @@ export function replay(rec: Recording, o: ReplayOptions = {}): ReplayedFrame[] {
       autoFocal: o.autoFocal ?? true,
       rollingShutter: o.rollingShutter ?? rec.options.rollingShutter,
       debug: false,
+      motion: o.motion,
     },
   );
-  const filter = o.smoothing === false ? null : createPoseFilter(o.smoothing ?? {});
+  const filter = o.smoothing === false ? null : new OneEuroPoseFilter(o.smoothing ?? {});
+  const ring = o.motion?.gyro || o.motion?.gravity ? new MotionRing(o.motion) : null;
+  let nextSample = 0;
+  let carrying = false;
+  let lost = false;
   const display = new Display(
     o.pose ?? rec.options.pose,
     o.carryMs ?? rec.options.carryMs ?? Infinity,
@@ -148,16 +158,42 @@ export function replay(rec: Recording, o: ReplayOptions = {}): ReplayedFrame[] {
     // the processor's motion clock from the recorded intervals: a frame without
     // one gets a timestamp that doesn't advance, which it takes for no motion
     clockMs += f.dt ?? 0;
+    // Approximate the grab by subtracting worker time from arrival. Only
+    // feed samples available then, even when sweeping the lag offline.
+    if (ring) {
+      while (nextSample < rec.motion.length) {
+        const row = rec.motion[nextSample]!; // bounded by length
+        const [t, alpha, beta, gamma, x, y, z] = row;
+        if (t === undefined || t > f.at - f.ms) break;
+        ring.push(
+          {
+            rotationRate: { alpha, beta, gamma },
+            accelerationIncludingGravity: { x, y, z },
+          } as DeviceMotionEvent,
+          t,
+        );
+        nextSample++;
+      }
+    }
     const { result } = processor.process(
       { width: f.w, height: f.h, data: empty },
       f.id,
-      clockMs,
+      ring ? f.t : clockMs,
       info,
       0,
       f.ang,
+      ring ? clockMs : undefined,
+      ring?.read(),
     );
     const raw = result.pose?.boardFromCamera ?? null;
-    const smoothed = filter ? filter.update(raw, f.t) : raw;
+    // Mirror Tracker.onResult, including the veto on rejected anchors.
+    const gyro = result.gyroPose;
+    lost = gyro === null || (!gyro && !raw && (lost || (carrying && !result.detections.length)));
+    carrying = !!gyro;
+    const gap = carrying || lost;
+    const visual = filter ? filter.update(raw, f.t) : raw;
+    if (raw && result.detections.length && filter?.accepted === false) ring?.rejectPrevious();
+    const smoothed = gap ? (gyro ?? null) : visual;
     out.push({
       id: f.id,
       t: f.t,
@@ -178,6 +214,8 @@ export function replay(rec: Recording, o: ReplayOptions = {}): ReplayedFrame[] {
         !onScreen || onScreen.has(f.id),
         result.pose?.usedTagIds,
         result.detections,
+        result.carriedMs,
+        gap ? visual : undefined,
       ),
     });
   }
@@ -260,9 +298,11 @@ export class Display {
     render = true,
     used: readonly number[] = [],
     detections: readonly TagDetection[] = [],
+    gyroMs?: number,
+    visualHold?: Mat4 | null,
   ): Drawn {
     this.size = { width: k.width, height: k.height };
-    this.tracker.pose(id, smoothed, k, raw, t, dtMs, used, detections);
+    this.tracker.pose(id, smoothed, k, raw, t, dtMs, used, detections, gyroMs, visualHold);
     if (!render) return { kind: 'skipped', boardFromCamera: null };
     const u = this.ar.update();
     if (!u.tracking || u.carriedMs > this.carryMs) return { kind: 'hidden', boardFromCamera: null };

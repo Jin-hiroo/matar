@@ -6,6 +6,7 @@
  * to compare.
  *
  *   pnpm replay tests/recordings/matar-recording-20261112-134501.json
+ *   pnpm replay rec.json --gyro on --gravity on --lag 30 --timing
  *   pnpm replay rec.json --rs off         # replayed without the rolling-shutter correction
  *   pnpm replay rec.json --pose smoothed  # drawn with the One Euro output
  *   pnpm replay rec.json --lost-after 100 # the pose filter's loss hold, ms
@@ -21,6 +22,10 @@ import { poseDifference, replay, type ReplayOptions } from '../tests/replay/repl
 const { values: args, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    gyro: { type: 'string' },
+    gravity: { type: 'string' },
+    lag: { type: 'string' },
+    timing: { type: 'boolean' },
     rs: { type: 'string' },
     pose: { type: 'string' },
     'lost-after': { type: 'string' },
@@ -28,7 +33,7 @@ const { values: args, positionals } = parseArgs({
   },
 });
 const file = positionals[0];
-if (!file) throw new Error('usage: pnpm replay <recording.json> [--rs on|off] [--pose raw|smoothed] [--lost-after ms] [--carry ms]'); // prettier-ignore
+if (!file) throw new Error('usage: pnpm replay <recording.json> [--rs on|off] [--pose raw|smoothed] [--lost-after ms] [--carry ms] [--gyro on|off] [--gravity on|off] [--lag ms] [--timing]'); // prettier-ignore
 
 const rec: unknown = JSON.parse(readFileSync(file, 'utf8'));
 if (!isRecording(rec)) throw new Error(`${file} is not a matar recording`);
@@ -43,6 +48,21 @@ if (rec.options.bg === 'live') {
 
 const o: ReplayOptions = {};
 const changed: string[] = [];
+if (args.gyro !== undefined || args.gravity !== undefined || args.lag !== undefined) {
+  for (const key of ['gyro', 'gravity'] as const) {
+    const flag = args[key];
+    if (flag !== undefined && flag !== 'on' && flag !== 'off') throw new Error(`--${key} on|off`);
+  }
+  const lag = Number(args.lag ?? 0);
+  if (!Number.isFinite(lag) || lag < 0) throw new Error('--lag <ms>');
+  const gyro = args.gyro === undefined ? !!rec.options.gyro : args.gyro === 'on';
+  const gravity = args.gravity === undefined ? !!rec.options.gravity : args.gravity === 'on';
+  o.motion = { gyro, gravity, captureLagMs: lag, maxCarryMs: rec.options.maxCarryMs };
+  changed.push(`gyro ${gyro}, gravity ${gravity}, assumed display delay ${lag} ms`);
+  console.log(
+    '\nApproximate motion replay uses sensor arrival times and reconstructed capture intervals. No pixels for ROI or outline search.',
+  );
+}
 if (args.rs !== undefined) {
   if (args.rs !== 'on' && args.rs !== 'off') throw new Error('--rs on|off');
   o.rollingShutter = args.rs === 'on';
@@ -66,6 +86,18 @@ if (args.carry !== undefined) {
   changed.push(`content hidden after ${ms} ms without a pose of its own`);
 }
 
+if (args.timing) {
+  const times: number[] = [];
+  for (let i = 0; i < 12; i++) {
+    const start = performance.now();
+    replay(rec, o);
+    if (i >= 3) times.push((performance.now() - start) / rec.frames.length);
+  }
+  times.sort((a, b) => a - b);
+  console.log(
+    `Replay wall time, median of 9 passes after 3 warmups, including simulated draws, excluding image detection: ${times[4]?.toFixed(4)} ms/frame`,
+  );
+}
 const replayed = replayedView(rec, replay(rec, o));
 let both = 0;
 let differ = 0;
