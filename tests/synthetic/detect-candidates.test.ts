@@ -193,13 +193,22 @@ describe('detector candidates (D1)', { timeout: 120_000 }, () => {
         ids: 'all',
         decimate,
       });
-      expect(det.allocations).toBe(1);
-      for (let i = 0; i < 6; i++) det.detect(frames[i % 3]!);
-      expect(det.allocations).toBe(1);
+      // Inspect the buffers directly so production needs no allocation counter.
+      const labels = det['labels'];
+      const scratch = det['scratch'];
+      expect(labels.length).toBeGreaterThan(0);
+      for (let i = 0; i < 6; i++) {
+        det.detect(frames[i % 3]!);
+        expect(det['labels']).toBe(labels);
+        expect(det['scratch']).toBe(scratch);
+      }
       det.detect({ width: 160, height: 120, data: new Uint8Array(160 * 120) });
-      expect(det.allocations).toBe(2);
+      const smaller = det['labels'];
+      expect(smaller).not.toBe(labels);
+      expect(det['scratch']).not.toBe(scratch);
       det.detect(frames[0]!);
-      expect(det.allocations).toBe(3);
+      expect(det['labels']).not.toBe(smaller);
+      expect(det['labels'].length).toBe(labels.length);
     }
   });
 });
