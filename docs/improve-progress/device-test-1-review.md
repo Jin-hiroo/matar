@@ -209,5 +209,5 @@ offset lacks coverage, rather than penalising only that offset.
 - **Runs:** `npx vitest run`: 41 files, 489 tests passed.
   `npx tsc --noEmit -p .`: clean. `npx tsx scripts/replay.ts <device
   recording> --gyro on --lag 30` runs and prints the per-second summary.
-- **No U+2014, U+2015 or `&mdash;`** in any file the commits touch (two
+- **No U+2014, U+2015 or HTML dash entity** in any file the commits touch (two
   existing title dashes were replaced).
