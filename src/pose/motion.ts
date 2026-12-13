@@ -4,10 +4,11 @@
  * Gravity supplies camera up for a level mat. Only tag poses may start a
  * prediction. Capture times or shutter intervals drive the carry.
  * Consecutive tag fits time the sensor against the frames: a carry reads
- * the samples at the offset whose turns matched recent fits best, scaled by
- * how large the fitted turns were against the sensed ones (0 to 1: below 1
- * while the sheet moves with the phone, so not all the turn the sensor sees
- * is relative to the sheet).
+ * the samples at the offset whose turns correlated best with recent fits,
+ * scaled by how large the fitted turns were against the sensed ones (0 to 1:
+ * below 1 while the sheet moves with the phone, so not all the turn the
+ * sensor sees is relative to the sheet). A pair is learned only once the
+ * tracker has accepted its second fit.
  * Mat3 scratch is row-major. Non-null assertions index fixed-size vectors
  * and seven-number rows within the sample ring.
  */
@@ -20,7 +21,10 @@ import type { AmbiguityHistory, PoseOptions } from './estimate.js';
 
 const DEG = Math.PI / 180;
 const FRESH_MS = 40;
+/** Readings per frame batch. */
 export const MOTION_ROWS = 32;
+/** Readings the worker keeps: the widest window, (150 + 100 + 40) ms, and newer ones at 200 Hz. */
+const HISTORY_ROWS = 64;
 export const MOTION_STRIDE = 7;
 /** Sample offsets tried against tag fits, ms before the prediction clock. 0 first: it wins ties. */
 const OFFSETS_MS = [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, -15, -30];
@@ -30,6 +34,8 @@ const QUIET = (0.3 * DEG) ** 2;
 const SPIKE = (10 * DEG) ** 2;
 /** Weight of the previous pairs at each new one. */
 const DECAY = 0.9;
+/** Below this gain the sheet turns with the phone: a carry would hardly turn and would cut the visual hold short. */
+const MIN_GAIN = 0.1;
 
 /** Internal frame feedback. Only one measurement can await the tracker gate. */
 export interface MotionBatch extends MotionSamples {
@@ -46,6 +52,8 @@ function row(s: MotionSamples, i: number): number {
  * A false return breaks prediction before either stage sees the frame. */
 export class PredictionClock {
   timeMs = NaN;
+  /** The last tick changed source between captureTime and the display estimate. */
+  switched = false;
   #hasCapture = false;
 
   tick(shownMs: number, dtMs: number | null, captureMs?: number, lagMs = 0): boolean {
@@ -61,6 +69,7 @@ export class PredictionClock {
     // A fallback clock starts at the new display estimate, even when the
     // previous source's last timestamp happens to be within the drift limit.
     this.timeMs = direct || continuous ? next : estimate;
+    this.switched = direct !== this.#hasCapture;
     this.#hasCapture = direct;
     return continuous;
   }
@@ -72,7 +81,7 @@ export class PoseMotion {
   readonly #step = new PoseStep();
   readonly #limitMs: number;
   readonly #samples: MotionSamples = {
-    data: new Float64Array(MOTION_ROWS * MOTION_STRIDE),
+    data: new Float64Array(HISTORY_ROWS * MOTION_STRIDE),
     count: 0,
     next: 0,
     generation: -1,
@@ -87,13 +96,14 @@ export class PoseMotion {
   #lastMs = NaN;
   ageMs = 0;
   /**
-   * Per offset: this pair's sensed turn · fitted turn, sensed turn² and
-   * squared difference at full gain, then their decayed sums (rad²).
+   * Per offset: this pair's sensed turn · fitted turn and sensed turn² (0
+   * where the offset lacks samples: no turn sensed); then the fitted turn².
+   * Then their decayed sums (rad²). The pair waits for the tracker's verdict
+   * on its second fit.
    */
-  readonly #pair = new Float64Array(3 * OFFSETS);
-  readonly #sums = new Float64Array(3 * OFFSETS);
-  /** Decayed sum of fitted turn², rad². */
-  #fittedSum = 0;
+  readonly #pair = new Float64Array(2 * OFFSETS + 1);
+  readonly #sums = new Float64Array(2 * OFFSETS + 1);
+  #pending = false;
   readonly #trial = new Float64Array(16);
   /** Small-angle turn vectors (rad): fitted, sensed. */
   readonly #fitted: Vec3 = [0, 0, 0];
@@ -117,12 +127,23 @@ export class PoseMotion {
     this.#timeMs = NaN;
   }
 
+  /** Forget the fitted timing: a new frame clock source, frame path, board or session. */
+  resetTiming(): void {
+    this.#sums.fill(0);
+    this.#pending = false;
+    this.offsetMs = 0;
+    this.gain = 1;
+  }
+
   get stalePrior(): boolean {
     return this.history.useFloor && this.#timeMs - this.#visualMs > 250;
   }
 
   /** Align sample lookup to a capture instant on the event clock, ms. */
   begin(batch: MotionBatch | undefined, angleDeg: number, timeMs: number): PoseOptions | undefined {
+    // One frame in flight: the batch vetoes or confirms the last fit.
+    if (this.#pending && batch && !batch.rejectedPrevious) this.#learn();
+    this.#pending = false;
     const samples = this.#samples;
     if (!batch || batch.generation !== samples.generation || angleDeg !== this.#angleDeg) {
       this.reset();
@@ -138,8 +159,8 @@ export class PoseMotion {
       const src = row(batch, i);
       const dst = samples.next * MOTION_STRIDE;
       for (let j = 0; j < MOTION_STRIDE; j++) samples.data[dst + j] = batch.data[src + j]!;
-      samples.next = (samples.next + 1) % MOTION_ROWS;
-      if (samples.count < MOTION_ROWS) samples.count++;
+      samples.next = (samples.next + 1) % HISTORY_ROWS;
+      if (samples.count < HISTORY_ROWS) samples.count++;
     }
     // One frame in flight. Veto a rejected measurement before its first use.
     if (batch.rejectedPrevious) this.#lastMs = NaN;
@@ -186,7 +207,11 @@ export class PoseMotion {
       return;
     }
     const dtMs = this.#timeMs - this.#lastMs;
-    if (dtMs > 0 && this.#turn(this.#last, dtMs, this.offsetMs, this.gain)) {
+    if (
+      dtMs > 0 &&
+      this.gain >= MIN_GAIN &&
+      this.#turn(this.#last, dtMs, this.offsetMs, this.gain)
+    ) {
       this.ageMs += dtMs;
       if (this.ageMs <= this.#limitMs) {
         this.#lastMs = this.#timeMs;
@@ -197,7 +222,7 @@ export class PoseMotion {
     return this.ageMs ? null : undefined;
   }
 
-  /** Fit the offset and gain to the turn from the previous fit to this one. */
+  /** Score each offset on the turn from the previous fit to this one. */
   #compare(raw: Mat4): void {
     const dtMs = this.#timeMs - this.#lastMs;
     if (!(dtMs > 0 && dtMs <= 100)) return;
@@ -206,33 +231,43 @@ export class PoseMotion {
     const vv = dot(v, v);
     if (vv > SPIKE) return;
     const pair = this.#pair;
-    let loudest = vv;
-    for (let i = 0; i < OFFSETS; i++) {
+    pair[2 * OFFSETS] = vv;
+    let loudest = -1;
+    for (let j = 0; j < 2 * OFFSETS; j += 2) {
+      pair[j] = pair[j + 1] = 0;
       this.#trial.set(last);
-      const j = 3 * i;
-      if (this.#turn(this.#trial, dtMs, OFFSETS_MS[i]!, 1)) {
-        const g = turnVector(last, this.#trial, this.#sensed);
-        const gv = (pair[j] = dot(g, v));
-        const gg = (pair[j + 1] = dot(g, g));
-        pair[j + 2] = Math.min(SPIKE, vv - 2 * gv + gg);
-        loudest = Math.max(loudest, gg);
-      } else {
-        pair[j] = pair[j + 1] = 0;
-        pair[j + 2] = SPIKE;
-      }
+      if (!this.#turn(this.#trial, dtMs, OFFSETS_MS[j / 2]!, 1)) continue;
+      const g = turnVector(last, this.#trial, this.#sensed);
+      const gg = dot(g, g);
+      if (gg > SPIKE) continue;
+      pair[j] = dot(g, v);
+      loudest = Math.max(loudest, (pair[j + 1] = gg));
     }
-    if (loudest < QUIET) return;
+    // Learn only from a pair the sensor covered somewhere, and not a quiet one.
+    this.#pending = loudest >= 0 && Math.max(loudest, vv) >= QUIET;
+  }
+
+  /**
+   * Add the pending pair. The offset whose sensed turns correlate best with
+   * the fits wins (0 on ties); the gain is the ratio of turn sizes there,
+   * 0 unless they turn the same way.
+   */
+  #learn(): void {
     const sums = this.#sums;
     let best = 0;
-    for (let i = 0; i < 3 * OFFSETS; i++) sums[i] = sums[i]! * DECAY + pair[i]!;
-    this.#fittedSum = this.#fittedSum * DECAY + vv;
-    // The offset by its error at full gain. The gain there is the ratio of
-    // turn sizes (noise in either signal doesn't shrink it, as it would a
-    // regression slope), 0 unless they turn the same way.
-    for (let i = 1; i < OFFSETS; i++) if (sums[3 * i + 2]! < sums[3 * best + 2]!) best = i;
-    const j = 3 * best;
-    this.offsetMs = OFFSETS_MS[best]!;
-    this.gain = sums[j]! > 0 ? Math.min(1, Math.sqrt(this.#fittedSum / sums[j + 1]!)) : 0;
+    let score = -Infinity;
+    for (let i = 0; i <= 2 * OFFSETS; i++) sums[i] = sums[i]! * DECAY + this.#pair[i]!;
+    // Correlation up to the factor √Σ fitted², the same for every offset
+    for (let j = 0; j < 2 * OFFSETS; j += 2) {
+      const r = sums[j]! / Math.sqrt(sums[j + 1]!);
+      if (r > score) {
+        score = r;
+        best = j;
+      }
+    }
+    this.offsetMs = OFFSETS_MS[best / 2]!;
+    const fitted = sums[2 * OFFSETS]!;
+    this.gain = sums[best]! > 0 ? Math.min(1, Math.sqrt(fitted / sums[best + 1]!)) : 0;
   }
 
   /** Turn a column-major GL pose by gain times the samples offsetMs earlier, nearest ones split at time midpoints. */
@@ -249,7 +284,14 @@ export class PoseMotion {
       a[row(samples, samples.count - 1)]! < end - FRESH_MS
     )
       return false;
-    for (let i = 0; i < samples.count; i++) {
+    // From the last reading at or before start: earlier ones end before it.
+    let i = 0;
+    for (let lo = 1, hi = samples.count - 1; lo <= hi;) {
+      const mid = (lo + hi) >> 1;
+      if (a[row(samples, mid)]! <= start) lo = (i = mid) + 1;
+      else hi = mid - 1;
+    }
+    for (; i < samples.count; i++) {
       const j = row(samples, i);
       const t = a[j]!;
       const next = i + 1 < samples.count ? a[row(samples, i + 1)]! : Infinity;

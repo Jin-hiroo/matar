@@ -8,12 +8,13 @@ import { PoseMotion, PredictionClock, type MotionBatch } from '../../src/pose/mo
 import { intrinsicsFromFov, lookAtPose, rollPose } from '../../src/synth/camera.js';
 import { mulberry32, normalSampler } from '../../src/synth/random.js';
 import { MotionRing } from '../../src/tracker/motion.js';
-import type { Mat4, MotionOptions, TagDetection } from '../../src/types.js';
+import type { Mat4, MotionOptions, TagDetection, Vec3 } from '../../src/types.js';
 import { FrameProcessor } from '../../src/worker/process.js';
 import { defaultStages } from '../../src/worker/stages.js';
 import { panPath, trueTurnRate } from '../replay/synthetic.js';
 import { a4Ring12, observe, poseError, singleTag } from './pose-helpers.js';
 
+const DEG = Math.PI / 180;
 const board = a4Ring12();
 const k = intrinsicsFromFov(1280, 720, 65);
 const start = lookAtPose([40, 400, 150], [0, 0, 0]);
@@ -445,49 +446,166 @@ describe('DeviceMotion cues', () => {
     expect(motion.begin(ring.read(280), 90, 350, 120)).toBeUndefined();
   });
 
+  /** `pose` turned by `deg` about the camera-local unit `axis` (GL camera axes). */
+  function turnPose(pose: Mat4, axis: Vec3, deg: number): Mat4 {
+    const [x, y, z] = axis;
+    const c = Math.cos(deg * DEG);
+    const s = Math.sin(deg * DEG);
+    const k = 1 - c;
+    // prettier-ignore
+    const r = [
+      c + x * x * k, x * y * k - z * s, x * z * k + y * s,
+      y * x * k + z * s, c + y * y * k, y * z * k - x * s,
+      z * x * k - y * s, z * y * k + x * s, c + z * z * k,
+    ]; // row-major
+    const out = Float64Array.from(pose) as Mat4;
+    for (let col = 0; col < 3; col++) {
+      for (let i = 0; i < 3; i++) {
+        let v = 0;
+        for (let m = 0; m < 3; m++) v += pose[4 * m + i]! * r[3 * m + col]!;
+        out[4 * col + i] = v;
+      }
+    }
+    return out;
+  }
+
+  interface SensorTiming {
+    /** camera frame interval, ms */
+    frameMs: number;
+    /** sensor reading interval, ms */
+    readingMs: number;
+    /** how long after the turn a reading is stamped, ms */
+    lateMs: number;
+    /** display time after capture, ms (no captureTime: the clock) */
+    shownMs: number;
+    /** GL camera axis of the turn */
+    axis: Vec3;
+    angleDeg: number;
+    frames: number;
+  }
+
   /**
-   * Frames captured every 33.33 ms but stamped 120 ms later (display time,
-   * no captureTime); the sensor's readings arrive 30 ms after the turn they
-   * measure, so they line up 90 ms before the frame clock. `rollDeg(t)` is the
-   * camera's roll about its axis at true time t (ms); `fits(i)` whether frame
-   * i decodes and which roll its fit shows.
+   * By default frames captured every 33.33 ms but stamped 120 ms later
+   * (display time, no captureTime); the sensor's readings arrive 30 ms after
+   * the turn they measure, so they line up 90 ms before the frame clock.
+   * `turnDeg(t)` is the camera's turn about `axis` at true time t (ms);
+   * `fits(i)` which turn frame i's fit shows, null if it decodes nothing and
+   * 'failed' if it decodes without a fit.
    */
   function lateSensor(
-    rollDeg: (t: number) => number,
-    fits: (i: number, t: number) => number | null,
+    turnDeg: (t: number) => number,
+    fits: (i: number, t: number) => number | null | 'failed',
+    timing: Partial<SensorTiming> = {},
+    rejected?: (i: number) => boolean,
   ) {
+    const { frameMs, readingMs, lateMs, shownMs, axis, angleDeg, frames } = {
+      frameMs: 100 / 3,
+      readingMs: 10,
+      lateMs: 30,
+      shownMs: 120,
+      axis: [0, 0, 1] as Vec3,
+      angleDeg: 0,
+      frames: 40,
+      ...timing,
+    };
+    const c = Math.cos(angleDeg * DEG);
+    const s = Math.sin(angleDeg * DEG);
     const motion = timedMotion({ gyro: true });
     const ring = new MotionRing({ gyro: true });
     let pushed = 0;
     const out: { carried: Mat4 | null | undefined; truth: Mat4 }[] = [];
-    for (let i = 0; i < 40; i++) {
-      const t = 1000 + (100 * i) / 3;
-      const shown = t + 120;
-      // readings every 10 ms, arriving 30 ms late, up to the grab 10 ms before display
-      for (; 1000 - 200 + pushed * 10 + 30 <= shown - 10; pushed++) {
-        const tau = 1000 - 200 + pushed * 10;
-        const rate = (rollDeg(tau + 0.5) - rollDeg(tau - 0.5)) * 1000;
-        ring.push(sample(0, 0, rate), tau + 30);
+    for (let i = 0; i < frames; i++) {
+      const t = 1000 + frameMs * i;
+      const shown = t + shownMs;
+      // readings up to the grab 10 ms before display
+      for (; 800 + pushed * readingMs + lateMs <= shown - 10; pushed++) {
+        const tau = 800 + pushed * readingMs;
+        const rate = (turnDeg(tau + 0.5) - turnDeg(tau - 0.5)) * 1000;
+        // device axes from GL camera axes at this screen angle
+        const w0 = axis[0] * rate, w1 = axis[1] * rate; // prettier-ignore
+        ring.push(sample(c * w0 + s * w1, c * w1 - s * w0, axis[2] * rate), tau + lateMs);
       }
-      motion.begin(ring.read(), 0, shown, i ? 100 / 3 : null);
+      if (rejected?.(i)) ring.rejectPrevious();
+      motion.begin(ring.read(), angleDeg, shown, i ? frameMs : null);
       const fit = fits(i, t);
-      const carried = motion.finish(fit === null ? undefined : rollPose(start, fit), fit !== null);
-      out.push({ carried, truth: rollPose(start, rollDeg(t)) });
+      const carried = motion.finish(
+        typeof fit === 'number' ? turnPose(start, axis, fit) : undefined,
+        fit !== null,
+      );
+      out.push({ carried, truth: turnPose(start, axis, turnDeg(t)) });
     }
     return { out, motion: motion.motion };
   }
 
+  // a shake: ±10° at 2.5 Hz, so a 90 ms timing error turns the wrong way
+  const shake = (t: number) => 10 * Math.sin((2 * Math.PI * (t - 1000)) / 400);
+
   it('times a late sensor against consecutive fits and carries at that offset', () => {
-    // a shake: ±10° at 2.5 Hz, so a 90 ms timing error turns the wrong way
-    const roll = (t: number) => 10 * Math.sin((2 * Math.PI * (t - 1000)) / 400);
-    const { out, motion } = lateSensor(roll, (i, t) => (i === 30 ? null : roll(t)));
+    const { out, motion } = lateSensor(shake, (i, t) => (i === 30 ? null : shake(t)));
     expect(motion.offsetMs).toBe(90);
     expect(motion.gain).toBeCloseTo(1, 2);
     const gap = out[30]!;
     if (!gap.carried) throw new Error('no carry');
     expect(poseError(gap.carried, gap.truth).rotDeg).toBeLessThan(0.2);
     // the hold it replaces
-    expect(poseError(rollPose(start, roll(1000 + 2900 / 3)), gap.truth).rotDeg).toBeGreaterThan(2);
+    expect(poseError(rollPose(start, shake(1000 + 2900 / 3)), gap.truth).rotDeg).toBeGreaterThan(2);
+  });
+
+  it('times pitch, yaw and roll together in landscape', () => {
+    const axis: Vec3 = [0.6, -0.64, 0.48]; // unit: x and y dominate
+    const { out, motion } = lateSensor(shake, (i, t) => (i === 30 ? null : shake(t)), {
+      axis,
+      angleDeg: 90,
+    });
+    expect(motion.offsetMs).toBe(90);
+    expect(motion.gain).toBeCloseTo(1, 2);
+    const gap = out[30]!;
+    if (!gap.carried) throw new Error('no carry');
+    expect(poseError(gap.carried, gap.truth).rotDeg).toBeLessThan(0.2);
+  });
+
+  it('never compares a carried pose with the next fit', () => {
+    // every other frame is lost: each fit follows a carry, so no two fits pair
+    const { out, motion } = lateSensor(shake, (i, t) => (i % 2 ? null : shake(t)));
+    expect(out[29]!.carried).toBeTruthy();
+    expect(motion.offsetMs).toBe(0);
+    expect(motion.gain).toBe(1);
+  });
+
+  it('learns nothing from a fit the tracker rejects', () => {
+    // the sheet turns with 80 % of the phone; frame 25's fit is 6° off
+    const sheet = (t: number) => 0.2 * shake(t);
+    const fit = (bad: number | 'failed') => (i: number, t: number) => (i === 25 ? bad : sheet(t));
+    const vetoed = lateSensor(shake, fit(sheet(1000 + 2500 / 3) + 6), {}, (i) => i === 26);
+    // as if frame 25 decoded but had no fit
+    const failed = lateSensor(shake, fit('failed'));
+    expect(vetoed.motion.gain).toBe(failed.motion.gain);
+    expect(vetoed.motion.offsetMs).toBe(failed.motion.offsetMs);
+  });
+
+  it('times a sensor whose turns the sheet mostly shares by correlation, not sensor energy', () => {
+    // the shake grows, so older sensor windows hold less energy; the fits see a fifth of it
+    const growing = (t: number) => ((t - 800) / 600) * shake(t);
+    const { motion } = lateSensor(growing, (i, t) => 0.2 * growing(t), { frames: 30 });
+    expect(motion.offsetMs).toBe(90);
+    expect(motion.gain).toBeGreaterThan(0.15);
+    expect(motion.gain).toBeLessThan(0.25);
+  });
+
+  it('keeps enough readings at 200 Hz for the largest offsets over dropped frames', () => {
+    // 10 fps capture (100 ms pairs), readings every 5 ms, 120 ms before the clock
+    // and a gentler shake, so a pair's turn stays under the 10° bad-fit limit
+    const gentle = (t: number) => 0.4 * shake(t);
+    const { out, motion } = lateSensor(gentle, (i, t) => (i === 20 ? null : gentle(t)), {
+      frameMs: 100,
+      readingMs: 5,
+      lateMs: 0,
+      frames: 25,
+    });
+    expect(motion.offsetMs).toBe(120);
+    const gap = out[20]!;
+    if (!gap.carried) throw new Error('no carry');
+    expect(poseError(gap.carried, gap.truth).rotDeg).toBeLessThan(0.5);
   });
 
   it('scales a carry by how much of the sensed turn the fits show', () => {
@@ -496,9 +614,8 @@ describe('DeviceMotion cues', () => {
     const split = 1000 + 2000 / 3;
     const sheet = (t: number) => (t < split ? 0 : (roll(t) - roll(split)) / 2);
     const { out, motion } = lateSensor(roll, (i, t) => (i === 15 || i === 35 ? null : sheet(t)));
-    const held = out[15]!.carried;
-    if (!held) throw new Error('no carry');
-    expect(poseError(held, rollPose(start, 0)).rotDeg).toBeLessThan(1e-6);
+    // gain 0 at frame 15: the visual hold applies, as with the gyro off
+    expect(out[15]!.carried).toBeUndefined();
     expect(motion.gain).toBeGreaterThan(0.35);
     expect(motion.gain).toBeLessThan(0.55);
     const back = out[35]!.carried;
@@ -506,5 +623,72 @@ describe('DeviceMotion cues', () => {
     const truth = rollPose(start, sheet(1000 + 3500 / 3));
     const hold = poseError(rollPose(start, sheet(1000 + 3400 / 3)), truth).rotDeg;
     expect(poseError(back, truth).rotDeg).toBeLessThan(0.3 * hold);
+  });
+
+  it('forgets the sensor timing when the clock source, frame path or board changes', () => {
+    // readings stamped at the turn; captureTime 45 ms after capture, display 90 ms after it
+    const ring = new MotionRing({ gyro: true });
+    let detected: TagDetection[] = [];
+    const processor = new FrameProcessor(
+      { ...defaultStages, createDetector: () => ({ detect: () => detected, setIds() {} }) },
+      board,
+      k,
+      { motion: { gyro: true }, fovPriorDeg: 65, autoFocal: false, debug: false, rollingShutter: false }, // prettier-ignore
+    );
+    // test access to the worker's estimator
+    const motion = (processor as unknown as { motion: PoseMotion }).motion;
+    let pushed = 0;
+    let id = 0;
+    interface Frame {
+      fit?: boolean;
+      direct?: boolean;
+      path?: 'gray' | 'canvas';
+      angleDeg?: number;
+      delayMs?: number;
+    }
+    const frame = (i: number, o: Frame = {}) => {
+      const t = 1000 + (100 * i) / 3;
+      const shown = t + 90;
+      for (; 800 + pushed * 10 <= shown - 10; pushed++) {
+        const tau = 800 + pushed * 10;
+        ring.push(sample(0, 0, (shake(tau + 0.5) - shake(tau - 0.5)) * 1000), tau);
+      }
+      const truth = rollPose(start, shake(t));
+      detected = o.fit === false ? [] : observe(board, k, truth, null, 0);
+      const { result } = processor.process(
+        gray,
+        ++id,
+        shown + (o.delayMs ?? 0),
+        { ...info, path: o.path ?? 'gray' },
+        0,
+        o.angleDeg ?? 0,
+        t,
+        ring.read(o.direct ? t + 45 : undefined),
+      );
+      return { carried: result.gyroPose, truth };
+    };
+    for (let i = 0; i < 25; i++) frame(i, { direct: true });
+    expect(motion.offsetMs).toBe(45);
+    // the display estimate: reset at once, then relearned before the first carry
+    frame(25);
+    expect([motion.offsetMs, motion.gain]).toEqual([0, 1]);
+    for (let i = 26; i < 30; i++) frame(i);
+    const gap = frame(30, { fit: false });
+    expect(motion.offsetMs).toBe(90);
+    if (!gap.carried) throw new Error('no carry');
+    expect(poseError(gap.carried, gap.truth).rotDeg).toBeLessThan(0.3);
+    // a display hiccup breaks the clock twice, then the screen turns: all keep it
+    for (let i = 31; i < 35; i++) frame(i);
+    frame(35, { delayMs: 45 });
+    frame(36, { angleDeg: 90 });
+    frame(37);
+    expect(motion.offsetMs).toBe(90);
+    // a new frame path or board forgets it
+    frame(38, { path: 'canvas' });
+    expect([motion.offsetMs, motion.gain]).toEqual([0, 1]);
+    for (let i = 39; i < 45; i++) frame(i, { path: 'canvas' });
+    expect(motion.offsetMs).toBe(90);
+    processor.setBoard(board);
+    expect([motion.offsetMs, motion.gain]).toEqual([0, 1]);
   });
 });

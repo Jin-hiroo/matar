@@ -130,6 +130,7 @@ export class FrameProcessor {
     this.detector?.setIds(board.tags.map((t) => t.id));
     this.initRegions();
     this.motion?.reset();
+    this.motion?.resetTiming();
     this.previous = undefined;
     for (const s of this.sizes.values()) s.focal.reset();
     // the readout is the camera's, not the board's: keep it, forget the last frame's corners
@@ -156,6 +157,7 @@ export class FrameProcessor {
   /** Drop inter-frame state while retaining per-size calibration. */
   restart(): void {
     this.resetPrediction();
+    this.motion?.resetTiming();
     this.shutterKey = '';
     this.lastTimestampMs = NaN;
   }
@@ -194,6 +196,8 @@ export class FrameProcessor {
     if (shutterKey !== this.shutterKey || (continuous === false && this.regions))
       this.resetPrediction();
     else if (continuous === false) this.motion?.reset();
+    // The sensor offset is relative to the clock's source.
+    if (clock?.switched) this.motion?.resetTiming();
     const predictionMs = clock?.timeMs ?? motionMs;
     const hint = this.motion?.begin(samples, screenAngleDeg, predictionMs);
     if (this.motion?.stalePrior) this.previous = undefined;
