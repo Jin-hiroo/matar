@@ -77,7 +77,8 @@ export type RecordedRender = number[];
 /**
  * One motion-sensor sample: time (ms), `rotationRate` alpha, beta, gamma
  * (about the device's z, x, y axes, °/s), `accelerationIncludingGravity`
- * x, y, z (m/s²; 0 where the sensor gave none).
+ * x, y, z (m/s²; 0 where the sensor gave none), and in recordings since
+ * 2026-12-13 the event's `timeStamp` (ms), which the tracker times samples by.
  */
 export type RecordedMotion = number[];
 
@@ -148,6 +149,12 @@ export interface Recording {
   renders: RecordedRender[];
   /** the display time of every camera frame, analysed or not, ms */
   cameraFrames: number[];
+  /**
+   * per camera frame, as its video frame callback reported it: expected
+   * display time, `captureTime` and `receiveTime` (ms; null where the browser
+   * gave none); absent: recordings before 2026-12-13
+   */
+  cameraClocks?: [number, number | null, number | null][];
   motion: RecordedMotion[];
   clips: RecordedClip[];
   /**
@@ -249,6 +256,7 @@ export function isRecording(v: unknown): v is Recording {
     Array.isArray(r.frames) &&
     Array.isArray(r.renders) &&
     Array.isArray(r.cameraFrames) &&
+    (r.cameraClocks === undefined || Array.isArray(r.cameraClocks)) &&
     Array.isArray(r.motion) &&
     Array.isArray(r.clips) &&
     (r.exposures === undefined ||

@@ -50,6 +50,7 @@ export class Recorder {
   private readonly frames: RecordedFrame[] = [];
   private readonly renders: RecordedRender[] = [];
   private readonly cameraFrames: number[] = [];
+  private readonly cameraClocks: [number, number | null, number | null][] = [];
   private readonly motion: RecordedMotion[] = [];
   private readonly clips: RecordedClip[] = [];
   private readonly exposures: RecordedExposure[] = [];
@@ -109,6 +110,7 @@ export class Recorder {
       round(g?.x ?? 0, 2),
       round(g?.y ?? 0, 2),
       round(g?.z ?? 0, 2),
+      round(e.timeStamp, 1),
     ]);
     // `!`: length > 0
     while (this.motion.length && at - this.motion[0]![0]! > RECORD_WINDOW_MS) this.motion.shift();
@@ -148,9 +150,18 @@ export class Recorder {
       this.renders.shift();
   }
 
-  /** A camera frame shown at `t` (every one, analysed or not). */
-  addCameraFrame(t: number): void {
+  /**
+   * A camera frame shown at `t` (every one, analysed or not), with the
+   * callback's `captureTime` and `receiveTime` where the browser gives them.
+   */
+  addCameraFrame(t: number, captureMs?: number, receiveMs?: number): void {
     this.cameraFrames.push(round(t, 1));
+    const clock = (v?: number) => (v === undefined || !Number.isFinite(v) ? null : round(v, 1));
+    this.cameraClocks.push([round(t, 1), clock(captureMs), clock(receiveMs)]);
+    // `!`: length > 0
+    while (this.cameraClocks.length && t - this.cameraClocks[0]![0] > RECORD_WINDOW_MS) {
+      this.cameraClocks.shift();
+    }
     // `!`: length > 0
     while (this.cameraFrames.length && t - this.cameraFrames[0]! > RECORD_WINDOW_MS) {
       this.cameraFrames.shift();
@@ -185,6 +196,7 @@ export class Recorder {
       frames: this.frames.slice(),
       renders: this.renders.slice(),
       cameraFrames: this.cameraFrames.slice(),
+      cameraClocks: this.cameraClocks.slice(),
       motion: this.motion.slice(),
       clips: this.clips.slice(),
       exposures: this.exposures.slice(),
