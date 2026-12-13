@@ -188,6 +188,135 @@ rotation here; its effect on corners in blurred frames needs images.
 - Size (minified gzip): worker 29.28 → **29.76 / 30 kB**, core plus worker
   45.46 / 50 kB, three 3.24 / 8 kB. The worker has 0.24 kB left.
 
+## Review fixes
+
+Findings 1 to 7 of `device-test-1-review.md`, on top of `aa41aaf`.
+
+1. **Timing resets.** `PoseMotion.resetTiming()` clears the offset (0),
+   gain (1), sums and pending pair. `FrameProcessor` calls it when the
+   prediction clock switches between `captureTime` and the display
+   estimate (`PredictionClock.switched`), on `restart()` (frame path change
+   or a camera restart from the tracker) and on `setBoard`. Ordinary clock
+   breaks and orientation changes keep the estimate. Test: learn 45 ms on
+   `captureTime`, switch to the display estimate (90 ms there): reset at
+   once, 90 ms after four pairs, carry within 0.3°; a display hiccup and a
+   screen turn keep it; a new frame path and a new board reset it. Fails on
+   `aa41aaf` and with the `switched` call removed (offset stays 45).
+2. **Tests.** New: a late sensor turning about (0.6, −0.64, 0.48) in GL
+   camera axes at screen angle 90°, so alpha, beta and gamma are all
+   nonzero; and every other frame lost, so each fit follows a carry and
+   nothing may be learned. Mutations, run against `tests/synthetic`,
+   `src/tracker`, `src/worker` and `tests/replay`:
+   - dropping the `!this.ageMs` gate: now caught (the new carried-pair test
+     and an existing tracker test fail).
+   - negating x and y in `turnVector`: still passes, and cannot fail. Both
+     the sensed and the fitted turn go through `turnVector`, so the
+     mutation changes no dot product, correlation or gain (an equivalent
+     mutant). What decides the carry's direction is the x/y mapping in
+     `#turn`. Negating it fails 9 tests and dropping the screen rotation
+     fails 6, including the new landscape test. The review's failure
+     scenario, a sign error that only one side sees, is covered there.
+3. **Rejected fits.** A pair is held in `#pair` and learned at the next
+   `begin` unless that batch says `rejectedPrevious`, so it needs no new
+   storage. Test: a 6° bad fit between good ones, rejected, leaves exactly
+   the offset and gain of a run where that frame decoded without a fit.
+   Fails on `aa41aaf`.
+4. **Low gain.** Below a gain of 0.1 (`MIN_GAIN`), `finish` starts no
+   carry and returns `undefined`, so the visual hold applies as with the
+   gyro off. Documented in §5.8. The moving-sheet test now expects no
+   carry at gain 0. That assertion fails on `aa41aaf`, which carried a
+   still pose there.
+5. **Offset ranking.** Offsets are ranked by correlation,
+   Σ g·v / √(Σ g² Σ v²), and the gain stays the size ratio. An offset
+   without samples, or with a sensed turn over 10°, counts as sensing no
+   turn in that pair, so a partly covered offset scores lower and cannot
+   win on the pairs it happened to cover. A pair no offset covers is not
+   learned. Test: a growing shake (older windows hold less sensor energy)
+   that the sheet mostly shares (fits show a fifth): offset 90, gain 0.15
+   to 0.25. Fails on `aa41aaf`. §5.8 now says fit noise inflates the
+   ratio.
+6. **Ring length.** The worker keeps 64 readings (batches stay at most
+   32): 320 ms at 200 Hz, enough for (150 + 100 + 40) ms and newer
+   readings. `#turn` binary-searches the first reading a window needs,
+   which gives the same result as the old scan and is cheaper. Test:
+   200 Hz readings, 10 fps capture (100 ms pairs), 120 ms offset: found,
+   carry within 0.5°. Fails on `aa41aaf`.
+7. **Replay.** Samples are timed by column 7 (the event `timeStamp`) when
+   present. Availability still uses column 0, the arrival time. The filter
+   gets `gap` as `reuseHold`. Test: the same events delivered 1 ms after
+   their timeStamp replay to the same carry. Fails without the change. The
+   `gap` change cannot be tested by value: both branches return the last
+   accepted pose's values, and the change only matches the tracker and
+   avoids an allocation.
+
+### Verification
+
+- Gyro off: every replay frame is deep-equal between `aa41aaf` and this
+  change, with default, raw, smoothed and explicit motion-off options. On
+  the device recording that is 1,756 frames, and on
+  `matar-recording-20261113-080939.json` 1,599 frames.
+- Cost: PoseMotion `begin` + `finish` per frame, gyro on, a 2.5 Hz shake
+  with all three axes, 90 % decoded, readings at 60 Hz, median of
+  10 × 30,000 frames with the clock-only loop subtracted. Three alternating
+  runs: `aa41aaf` 7.60 / 7.76 / 7.71 µs, this change 4.81 / 4.17 /
+  4.34 µs. With the 64-row history and a linear scan, it was 11.8 to
+  12.8 µs. Allocation-free, no closures.
+- Whole replay of the device recording, gyro and gravity on, lag 0,
+  3 warmups, median of 12 alternating runs: `aa41aaf` 0.2407, this
+  change 0.2413 ms per frame.
+- Size (minified gzip): worker **29.88 / 30 kB** (was 29.76), core plus
+  worker 45.53 / 50 kB (45.46 before the binary search), three
+  3.24 / 8 kB. The worker has 0.12 kB left. Budget unchanged.
+- `npx vitest run`: 496 tests in 41 files passed. `npx tsc --noEmit -p .`
+  is clean, and `npx eslint .` passes (excluding an untracked scratch
+  folder). Prettier passes on the changed files.
+  `docs/improve-progress/device-test-1-review.md` and
+  `pose-lane-baseline.md` were already failing Prettier and are untouched.
+
+### Masked-gap and real-loss tables, re-measured
+
+The scratch script behind the tables above was not committed, and a new
+one does not reproduce its numbers. So every column below comes from
+one new script, and these numbers are comparable only with each other.
+Setup: `replay()` with the display-time fallback (`captureLagMs` 0),
+gyro and gravity on, display carry limit off, `maxCarryMs` 150 (250 for
+real losses). The truth is the unmasked replay's own fit. Masked frames:
+every 12th decoded frame (1 frame), or decoded frames 10 to 12 of every
+12 (3 frames, every masked frame scored). Frames that end up hidden or
+off screen are excluded (counted). Mean / p90 rotation error (n).
+
+| Gap      | Segment | Hold               | `aa41aaf`          | Fixed              |
+| -------- | ------- | ------------------ | ------------------ | ------------------ |
+| 1 frame  | 0–23 s  | 1.43 / 4.29° (48)  | 1.07 / 3.59° (48)  | 0.95 / 2.81° (48)  |
+| 1 frame  | 23–41 s | 0.91 / 1.27° (45)  | 1.15 / 1.37° (45)  | 1.09 / 1.43° (45)  |
+| 1 frame  | 42–60 s | 5.13 / 15.05° (31) | 4.37 / 12.84° (31) | 4.21 / 12.84° (31) |
+| 3 frames | 0–23 s  | 2.22 / 8.02° (146) | 1.77 / 5.70° (143) | 1.77 / 5.85° (144) |
+| 3 frames | 23–41 s | 1.56 / 3.36° (134) | 1.27 / 2.20° (133) | 1.22 / 2.21° (133) |
+| 3 frames | 42–60 s | 7.36 / 19.29° (90) | 6.04 / 19.29° (82) | 5.80 / 19.29° (82) |
+
+Excluded: 4 / 4 / 4 (1 frame), 14 / 26 / 25 (3 frames). With the gyro on,
+more frames end hidden because a carry expires at 150 ms.
+
+Real losses: the first decoded frame after each of the 90 loss runs is
+also hidden. The table gives the mean error of frames that were carried
+(drawn differently from the gyro-off hold) and of the hold on those same
+frames. The gyro-off hold over all those frames: 21.8° (16),
+10.3° (3), 13.8° (56).
+
+| Segment | `aa41aaf` carry / hold (n) | Fixed carry / hold (n) |
+| ------- | -------------------------- | ---------------------- |
+| 0–23 s  | 5.0° / 21.2° (8)           | 6.0° / 21.2° (8)       |
+| 23–41 s | 2.8° / 10.3° (3)           | 2.8° / 10.3° (3)       |
+| 42–60 s | 3.5° / 13.5° (29)          | 3.8° / 13.6° (28)      |
+
+The fixes leave the masked gaps unchanged or slightly better (1 frame,
+0–23 s: mean 1.07 to 0.95°, p90 3.59 to 2.81°). On real losses the carry
+is 0.3 to 1.0° worse, on n of 8 and 28. Those carries span 100 to 180 ms
+of 150 to 300 °/s turns, so a small change in the chosen offset or gain
+moves them by degrees. I did not trace which of the fixes causes the
+difference, or why one fewer loss frame in the shake carries (28
+against 29). Both stay far below the hold.
+
 ## Recommendations
 
 1. **Exposure is the cause of the disappearing cube.** Every loss had

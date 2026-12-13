@@ -656,8 +656,8 @@ either enabled, the tracker listens to `devicemotion`. Each frame sends only
 new readings, at most 32, in a reusable buffer sized to the batch. A row
 holds seven doubles (56 bytes). Once readings start, a frame with no new
 events still sends its timing and filter feedback. No sensor messages
-between frames. The worker keeps the latest 32 readings for delayed
-captures, integrates them and transfers each independent carry
+between frames. The worker keeps the latest 64 readings for delayed
+captures (the widest timing window below at 200 Hz), integrates them and transfers each independent carry
 matrix to the tracker. A pause, a new board, a camera restart,
 an orientation change or a non-forward clock breaks the chain.
 
@@ -696,15 +696,27 @@ an orientation change or a non-forward clock breaks the chain.
    to the anchors: whenever an anchor follows another anchor (not a carry)
    within 100 ms, integrate the samples over their interval at each offset
    from −30 to 150 ms in 15 ms steps and compare the small-angle turn
-   vectors (rad) with the turn between the two fits. Pairs where every
-   turn stays under 0.3° are skipped, and pairs whose fits differ by over
-   10° (a bad fit) too. Sums decay by 0.9 per pair. The offset with the
-   least squared difference at full gain wins (0 on ties, the start). The
-   gain is √(Σ fitted² / Σ sensed²) at that offset, capped at 1, and 0
-   unless the turns point the same way. Below 1 it means the sheet turned
-   with the phone, so part of the sensed turn is not relative to the sheet.
-   A ratio of sizes, unlike a regression slope, isn't shrunk by timing
-   noise. On the 2026-12 Android test the sensor matched the fits about
+   vectors (rad) with the turn between the two fits. An offset without
+   samples over the interval, or with a sensed turn over 10°, counts as
+   sensing no turn. Pairs where every turn stays under 0.3° are skipped,
+   pairs no offset covers too, and pairs whose fits differ by over 10° (a
+   bad fit). A pair is learned at the next frame, and only if the tracker
+   accepted its second fit (the veto below). Sums decay by 0.9 per pair.
+   The offset whose sensed turns correlate best with the fitted ones,
+   Σ g·v / √(Σ g² Σ v²), wins (0 on ties, the start). Unlike the error at
+   full gain, the correlation still finds the offset when the sheet shares
+   most of the turn. The gain is √(Σ fitted² / Σ sensed²) at that offset,
+   capped at 1, and 0 unless the turns point the same way. Below 1 it
+   means the sheet turned with the phone, so part of the sensed turn is
+   not relative to the sheet. A ratio of sizes, unlike a regression slope,
+   isn't shrunk by timing noise, but noise in the fits inflates it. Below
+   a gain of 0.1 no carry starts and the ordinary visual hold applies, as
+   with the gyro off: such a carry would hardly turn and would end at
+   `maxCarryMs`, before the hold would. The offset and gain restart at
+   0 ms and 1 when the prediction clock switches between `captureTime` and
+   the display estimate, on a frame path change or camera restart, and on
+   a new board. Other clock breaks and orientation changes keep them: the
+   device timing stays the same. On the 2026-12 Android test the sensor matched the fits about
    90 ms before the display time (docs/improve-progress/device-test-1.md).
    Missing rates before a carry leave §5.6 and §7.2
    unchanged. After carry starts, lost coverage or expiry ends tracking.
