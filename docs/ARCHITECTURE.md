@@ -282,25 +282,29 @@ shortcut. After a fit with at least 6 inliers and RMS ≤ 1.5 px, project every
 board tag at the last pose, extrapolating position and rotation with the
 last two poses when available (§7.2, capture clock, 4 to 100 ms, at most
 3 previous intervals). Use the same prediction clock as §5.8, including
-on canvas with no sensor readings. Search only strips padded by 10 px across the four
-predicted edges. For each side, locate the strongest outward step of 16
-averaged linear-light profiles, then fit a line to the gradient centres
-near that step. Intersect the lines and require the usual border, contrast
-and code checks, including the predicted ID and rotation.
+on canvas with no sensor readings. Search only strips padded by 10 px
+across the four predicted edges. For each side, locate the strongest
+outward step in the average of 16 linear-light profiles, then fit a line
+to the gradient centres near that step. Intersect the lines and require
+the usual border, contrast and code checks, including the predicted ID
+and rotation.
 
 Run the full detector on the same frame if fewer than 6 tags or under
 80% of predictions with four sampleable strips decode. Check the extreme
 samples of each strip before reading pixels. Stop when 80% support is
 impossible. ROI and quick pan share a budget of 43,008 bilinear samples
 per frame (32 sharp quads). Reserve all four strips before starting a
-sampleable quad. On exhaustion discard the incomplete search and keep
-the full scan. After two failed searches,
-use full detection for 2 frames, doubling up to 32 between retries until
-success or prediction reset. Also scan the whole frame
-every 16th tracking attempt and after loss, board, intrinsics, frame size,
-orientation or clock discontinuities. Accepted automatic focal changes
-also reset prediction. Decimation applies to full scans, using the preceding
-frame's decoded tags and counting ROI frames for the periodic ×1 check.
+sampleable quad. If the budget runs out during ROI, discard the partial
+result and scan the whole image. If it runs out during outline recovery,
+keep the empty full scan. After two failed ROI searches, use full detection
+for 2 frames, doubling up to 32 between retries until success or prediction
+reset. Also scan the whole frame every 16th tracking attempt, after loss
+or a clock discontinuity, and when the board, intrinsics, source, frame
+size or orientation changes. This includes accepted focal estimates and
+a switch from VideoFrame to canvas at the same size. The full detector
+and guided search share one code table, cell reader and gamma table.
+Decimation applies to full scans, using the preceding frame's decoded
+tags and counting ROI frames for the periodic ×1 check.
 The worker reuses the results until the next frame. The module transport
 copies them before reuse. Inline processing keeps the full detector.
 
@@ -309,8 +313,9 @@ the same prediction with or without the ROI shortcut. Only try it after
 a full search returns zero IDs, starting with two consecutive good poses
 and a turn of at least 1 rad/s (at most 0.25 rad in the previous step).
 Stop 235 ms after the last decoded fit, or immediately on failure.
-Skip this optional recovery once detection has taken 12 ms. This is a
-start deadline, not a cap on the full scan or the whole worker frame.
+Skip this optional recovery if 12 ms have elapsed since gray input
+became available. The deadline controls when recovery may start.
+The full scan and the complete worker frame can take longer.
 
 1. For sides at least 32 px long, sample 10 px inward and 22 px outward
    around their predicted middle halves. Estimate paper from the brightest
@@ -656,8 +661,10 @@ an orientation change or a non-forward clock breaks the chain.
    including late grabs. Consecutive capture times determine the rotation
    span, carry age and blend interval. Otherwise anchor at display time less
    `motion.captureLagMs` (default 0), advance by the §5.7 intervals and
-   restart on a clock source change or disagreement over 40 ms. Never subtract a sensor timestamp
-   from a `VideoFrame.timestamp` whose origin is unknown. A wrong delay can
+   restart on a clock source change or disagreement over 40 ms. A source
+   restart or loss of `captureTime` starts a fresh fallback estimate even
+   within that tolerance. Never subtract a sensor timestamp from a
+   `VideoFrame.timestamp` whose origin is unknown. A wrong delay can
    shift the predicted turn, especially when the phone reverses.
 2. For a rear camera, rotate device x, y by the screen angle into GL camera
    axes. For `gravity` use the nearest acceleration including gravity within
@@ -667,7 +674,7 @@ an orientation change or a non-forward clock breaks the chain.
 3. With one frame in flight, the next frame can tell the worker if §5.6
    rejected the previous measurement. Only accepted poses start a carry.
    A rejected jump leaves the last accepted pose and its capture time
-   intact. With smoothing off, every raw measurement is accepted.
+   intact. With smoothing off, only the return gate below applies.
    For `gyro`, integrate alpha, beta, gamma (x, y, z in °/s) over each
    capture interval. Split at sample midpoints and right-multiply each
    local Rodrigues rotation into the last GL camera rotation. Keep the
@@ -683,7 +690,7 @@ an orientation change or a non-forward clock breaks the chain.
    fits within those tolerances of each other. Until then report the raw
    fit but keep carrying on the original budget and exclude it from
    calibration and visual prediction. Only an accepted raw fit renews the
-   anchor, never the display blend. On acceptance, keep turning and blend to the
+   anchor. On acceptance, keep turning and blend the display pose to the
    measurement along the shortest arc and linearly in position over 80 ms
    including the first return interval. Without coverage use the measurement
    directly. `PoseEvent.gyro` is `'carried'` or `'blending'`, with
@@ -895,9 +902,11 @@ normative types are `MainToWorker`, `WorkerToMain` and `WorkerOptions` in
 
 - main → worker: `init` (board, intrinsics or null → prior from the first
   frame, options), `board`, `intrinsics` (provided/prior), `frame` (frameId,
-  timestampMs, display size and screen angle, optional `motion` samples (§5.8)
-  and exactly one of a transferred
-  `videoFrame` or a transferred `gray` buffer), `dispose`.
+  timestampMs, display size and screen angle, optional `motion` samples (§5.8),
+  optional `captureTimeMs` for guided detection without samples, a
+  `resetPrediction` flag on the first frame after a source change or pause,
+  and exactly one of a transferred `videoFrame` or a transferred `gray`
+  buffer), `dispose`.
 - worker → main: `ready`; `result` (frameId, timestampMs, analysed size,
   detections as detected, the raw pose, optional `gyroPose` and `carriedMs`
   (§5.8), **the intrinsics and `focalSource` the
@@ -1093,6 +1102,8 @@ blur had left 1–6 tags; replayed with the trusted poses above, 20 are (18 from
 
 **Carried poses.** With a gyro result (§5.8) the camera already represents
 the capture instant, so the renderer uses its pose and age directly.
+This also applies to a queued draw after a pause. A rejected return can
+have a raw fit and a positive carry age at the same time.
 Otherwise a frame without a pose of its own (and one whose pose was
 taken for a spike) is drawn with the last two poses carried on at constant
 velocity, for as long as the filter's loss hold keeps `tracking` true

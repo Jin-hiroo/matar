@@ -5,7 +5,7 @@ Merge `5f34341` brings in [guided detection](detect-lane.md) at `a3d4558`.
 Merge `df25bd1` adds [pose and motion](pose-lane.md) at `d96b9b5`.
 Both merges preserve the reviewed histories. Timings below are from the
 same shared Windows machine, Node 24.18.0 and pnpm 10.27.0 via Corepack.
-They measure CPU work on this host. Phone latency, sensor alignment and
+They measure elapsed time on this host. Phone latency, sensor alignment and
 real blurred video still need device tests.
 
 ## Decisions
@@ -28,12 +28,13 @@ real blurred video still need device tests.
   blended display matrix never enters either path.
 - The combined synthetic test in `tests/synthetic/detect-quickpan.test.ts`
   uses two sharp views, a blurred view with zero decoded IDs, a blank
-  frame and two sharp views. It checks that quickPan wins on blur, the
-  blank frame has no raw pose and carries for **two** capture intervals
-  (66.67 ms, rotation error below 0.1°), and the first returning image
-  gets a full scan and blend. The next image succeeds via ROI.
+  frame and three repeated sharp views. QuickPan wins on blur. The blank
+  frame has no raw pose and carries for **two** capture intervals
+  (66.67 ms, rotation error below 0.1°). The repeated sharp view
+  contradicts the simulated turn. The first return still carries at
+  100 ms, the second confirms it and blends, and the third uses ROI.
 
-## Verification
+## Verification at 588d7ba
 
 - `pnpm install --frozen-lockfile` and unmodified `pnpm test` passed.
   All 452 tests in 41 files passed in 125.46 s, including the existing
@@ -128,7 +129,7 @@ images. Full scans still contribute to the upper tail.
 
 ## Paired pan timing
 
-A temporary `pnpm bench` case ran the same six inputs as the combined
+A temporary `pnpm bench` case ran the original six-frame combined
 test, rotating the three modes each frame and repetition. Reuse the
 renders, space starts 500 ms apart and discard 12 warmup sequences.
 Each row has 80 measurements per mode, except the pooled row with 480.
@@ -170,3 +171,196 @@ worker timings above to compare features.
 | Close   | 1          | 11.92 / 16.08        | 10.90 / 16.05         |
 | Close   | 2          | 8.52 / 9.93          | 7.67 / 12.19          |
 | Close   | Auto       | 8.18 / 9.10          | 8.15 / 14.37          |
+
+## Integration review fixes through b802809
+
+The comparison point is `588d7ba` on the integration branch. No solver
+changes. The following regressions were reproduced before the fixes.
+
+- With the 20 mm fixture, seed 74 and noisy observation 7038, the first
+  returning fit moved the displayed camera 243.47 mm. A valid return
+  followed by loss also carried a 2.4° blend residual. Now the raw fit
+  stays available for diagnostics. While carrying or blending, a jump
+  beyond 20 mm or 5° needs two consecutive fits within those tolerances.
+  The mirror and the following blanks stay under 0.01 mm and 0.01° at
+  ages 64, 96 and 128 ms. The next blank expires. A valid return carries
+  from the accepted raw pose, independently of the 80 ms display blend.
+- A same-size switch from VideoFrame to canvas found only 15 tags with
+  ROI alone and with a silent gyro. It now finds 20 with no previous
+  pose. Camera restarts and pauses also signal a reset independently of
+  the sensor batch. Both predictions share one clock, using finite,
+  advancing callback capture times or the display-lag and shutter
+  fallback. With 33.33 ms captures and display times of 0, 16.67 and
+  66.67 ms, the first blur went from no pose to 16 outline inliers,
+  with and without gyro samples.
+- One frame reserves at most 43,008 bilinear samples across both guided
+  passes. A 36-tag view falls back to all 36 full detections. The 64-frame
+  occlusion test dropped from 54 quad attempts to 12 by stopping once
+  80% support is impossible. At 12 ms of detection time the worker skips
+  optional outline recovery, preserving the mandatory full scan. The
+  synthetic geometry tests control the clock, including a 13 ms miss.
+- Quick pan alone and both modes together now build one code table per
+  board instead of two. They share the detector's reader and gamma table.
+  Prediction shares rotation interpolation and jump checks. Test-only
+  candidate snapshots and counters moved out of production, saving a
+  32 KiB debug buffer per detector. Native private fields let the bundler
+  shorten internal state names. Minified gzip sizes at `588d7ba` and
+  `b802809` were 45.74 / 45.54 kB for core plus worker, 29.98 / 29.84 kB
+  for the worker alone and 3.27 / 3.27 kB for three.
+
+### Paired replay after fixes
+
+On this host, a temporary tsx harness loaded main and the previous
+integration from git archives alongside the fixed tree. Both default
+and raw replay of `matar-recording-20261113-080939.json` matched main with
+`deepStrictEqual` for all 1,599 frames and the SHA-256 above. There were
+1,158 poses and 20 replay spikes. The recording supplies corners only.
+
+Rotate replay order, warm up three times, then time two sets of six
+replays per version. Worker mean / median / p95 / max in ms, plus average
+wall time per frame. The fixed default worker mean was 49 to 53% below
+main. The peak in the second set shows the effect of isolated stalls.
+
+| Set | Version | Worker ms                      | Wall ms |
+| --- | ------- | ------------------------------ | ------- |
+| 1   | Main    | 0.330 / 0.366 / 0.704 / 32.185 | 0.344   |
+| 1   | Before  | 0.155 / 0.170 / 0.380 / 2.248  | 0.168   |
+| 1   | Fixed   | 0.156 / 0.176 / 0.381 / 2.063  | 0.169   |
+| 2   | Main    | 0.335 / 0.384 / 0.729 / 2.871  | 0.349   |
+| 2   | Before  | 0.160 / 0.179 / 0.387 / 3.008  | 0.172   |
+| 2   | Fixed   | 0.171 / 0.182 / 0.425 / 19.779 | 0.185   |
+
+### Paired image costs after fixes
+
+Both detector options on, fixed intrinsics, same rendered inputs as
+`tests/bench/detect.bench.ts`. Alternate version order per frame and
+reverse it every 16 frames and each repeat to balance full scans. For
+Close 2 and two-column occlusion use 48 warmups and 240 measurements.
+For the 132°/s pan and row slip use 12 warmup sequences, then 80 pairs
+of third frames after two sharp locks, 500 ms between sequences.
+
+| Set | Frame     | Before median / p95 / max ms | Fixed median / p95 / max ms |
+| --- | --------- | ---------------------------- | --------------------------- |
+| 1   | Close 2   | 0.687 / 9.297 / 21.764       | 0.686 / 9.389 / 17.164      |
+| 1   | Occlusion | 2.470 / 4.714 / 23.428       | 2.474 / 4.981 / 16.962      |
+| 1   | Blur      | 4.850 / 5.948 / 8.156        | 4.499 / 5.346 / 8.762       |
+| 1   | Row slip  | 4.158 / 6.815 / 8.520        | 3.598 / 4.594 / 8.226       |
+| 2   | Close 2   | 0.545 / 7.981 / 11.101       | 0.549 / 7.969 / 12.980      |
+| 2   | Occlusion | 1.923 / 2.791 / 4.233        | 1.906 / 2.594 / 6.355       |
+| 2   | Blur      | 4.759 / 9.565 / 32.529       | 4.483 / 7.760 / 8.845       |
+| 2   | Row slip  | 3.691 / 4.812 / 7.056        | 3.257 / 5.131 / 7.473       |
+
+Across both sets the worst worker frame fell from 32.529 to 17.164 ms.
+The pooled maximum fell in all four scenes. Some individual maxima rose,
+by up to 2.123 ms on occlusion in set 2. These timings include scheduling
+noise. Only the strip count and the decision to start recovery are bounded.
+Both versions retained every static pose, recovered all 160 pans and
+rejected all 160 slips. Phone measurements remain open.
+
+## Final verification at 42e6600
+
+**The peak-time target remains open.** Default replay matched main and
+ran faster. With all four options on, repeated timings varied. Some
+individual frames took longer than at `588d7ba`, including a full scan
+to confirm a contradictory return. All switches remain opt-in.
+
+### Correctness and size
+
+- `pnpm lint`, `pnpm typecheck`, all 463 tests in 41 files and all 17
+  Playwright tests passed. All 63 late fake-camera frames had a pose.
+  Worst errors were 0.49 mm and 0.070°, with focal length 474.7 px.
+- Replayed the new regression tests against earlier source snapshots.
+  The mirrored return, blend residual, stale canvas lock, missed capture
+  time, duplicate code tables, dense strip search and late outline tests
+  failed as expected. Their assertions all pass on the final branch.
+- `42e6600` corrects a residual clock offset. A restart or loss of the
+  callback capture clock cleared the prediction history but could leave
+  its time within the 40 ms tolerance of the new estimate. For display
+  time 1032 ms and lag 10 ms, the two new tests got 990 and 1012 ms
+  at `b802809`. Both now start at 1022 ms and advance by the next
+  32 ms camera interval.
+- `pnpm size` passed at both revisions. Minified gzip kB for
+  `588d7ba` / `42e6600` were **29.98 / 29.83** for the worker,
+  **45.74 / 45.54** for core plus worker and **3.27 / 3.27** for three.
+  The worker has about 0.17 kB left.
+- Kept the native private fields and methods. The ES2022 build preserves
+  them. [MDN compatibility data](https://github.com/mdn/browser-compat-data/blob/main/javascript/classes.json)
+  lists both features by Safari 15 and Chrome 84, including their mobile
+  counterparts. In a separate interleaved comparison of `1897c1e` and
+  `b802809`, the seven-frame pan below took 5.468 / 5.295 ms per frame
+  on average, then 5.204 / 5.202 ms. Maxima were 16.200 / 18.638 and
+  13.356 / 13.418 ms. No consistent slowdown in mean or median emerged.
+  These are Node timings. Neither mobile browser was timed.
+
+### Replay of the Android recording
+
+Compared the complete arrays for both default and raw drawing against
+`f354bf7`. The SHA-256 above matched for all 1,599 frames, including
+1,158 poses and 20 spikes, with all switches off and on. For the enabled
+runs the harness injected the same corners and skipped pixel searches.
+There were no motion readings. This measures the silent-sensor fallback.
+
+Three warmups, ten timed replays per version, rotating the starting
+version. Worker times are ms per frame. The last column is the median
+of the ten single-replay maxima.
+
+| Version     | Mean  | Median | p95   | p99   | Max    | Median max |
+| ----------- | ----- | ------ | ----- | ----- | ------ | ---------- |
+| Main        | 0.317 | 0.360  | 0.650 | 1.044 | 3.335  | 1.927      |
+| Before, off | 0.166 | 0.170  | 0.426 | 0.698 | 2.300  | 1.811      |
+| Final, off  | 0.181 | 0.179  | 0.444 | 0.749 | 32.345 | 2.170      |
+| Before, on  | 0.169 | 0.176  | 0.426 | 0.762 | 4.598  | 1.893      |
+| Final, on   | 0.166 | 0.177  | 0.424 | 0.703 | 13.862 | 1.846      |
+
+The default worker mean fell 43% against main. Whole replay time per
+frame, including drawing simulation, fell from 0.331 to 0.195 ms.
+Both final maxima exceeded the previous integration's maxima.
+
+To check whether the same frames were repeatedly slow, run five more
+warmups and 15 timed replays per version, collecting garbage before
+each replay outside the timed interval. Take each frame ID's median
+over the 15 replays, then the largest of those medians. With all options
+on, this fell from 1.243 to 1.006 ms. The highest individual sample
+rose from 3.263 to 38.383 ms. That final sample was frame 310, whose
+median was 0.358 ms. Main also had a 50.328 ms sample on frame 1514
+with a 0.439 ms median. Default worker means in this repeat were
+0.453 ms on main and 0.223 ms on the final branch. The repeat confirms
+the default speedup but does not establish a ceiling on isolated stalls.
+
+### Paired full worker timings
+
+Both revisions passed all 15 cases of `MATAR_ROI=1 pnpm bench --silent=false`
+in separate runs. With ROI and quickPan, Close 2 peaked at 7.767 / 11.759 ms
+(before / final), and two-column occlusion at 3.006 / 1.715 ms. ROI alone
+on that occlusion peaked at 2.962 / 1.849 ms. The quickPan-only recovery
+case missed zero of 80 deadlines on the final branch.
+
+For a direct comparison, a temporary tsx harness alternated `588d7ba`
+and `42e6600` on identical renders with ROI, quickPan, gyro and gravity.
+The pan uses the combined synthetic test's 132°/s readings. Close 2
+and occlusion use zero turn. Fixed intrinsics and sample counts follow
+the paired image test above. Repeat three times. Each cell lists the
+three maxima in ms for `timingsMs.total`, including full scans.
+
+| Frame                           | Before                   | Final                    |
+| ------------------------------- | ------------------------ | ------------------------ |
+| Close 2                         | 13.581 / 12.227 / 16.032 | 12.342 / 14.077 / 12.849 |
+| Two columns hidden              | 6.097 / 3.718 / 26.463   | 8.184 / 3.443 / 26.448   |
+| Blur after two sharp views      | 9.319 / 10.910 / 21.964  | 7.826 / 34.988 / 14.582  |
+| Row slip                        | 9.451 / 10.045 / 15.486  | 7.488 / 13.195 / 9.561   |
+| Seven-frame pan, gap and return | 22.681 / 22.099 / 18.280 | 20.161 / 36.773 / 17.108 |
+
+All 720 static frames per scene kept their poses. Both versions rejected
+240/240 slips. Separate blur recovery succeeded 240/240 before and 236/240
+after. The four late frames had no outline pose. The slowest spent
+34.962 ms in detection, past the 12 ms start deadline.
+
+The seven-frame sequence recovered all 240 blurs and carried all 240
+blanks. Its p95 fell in each set (13.555 to 12.988, 12.682 to 12.237,
+10.798 to 10.648 ms). Mean time rose from 5.779 to 6.534 ms per frame.
+The first returning image contradicts the continuing gyro turn, so the
+worker needs a second full scan before trusting the return. Across the
+three runs the median time for that frame rose from 0.700–0.798 ms to
+6.732–7.398 ms. It also accounted for the 36.773 ms maximum. The next
+frame used ROI. A phone test still needs to show how often this happens
+with real movements, exposure times and sensor lag.
