@@ -306,6 +306,23 @@ describe('DeviceMotion cues', () => {
     expect(frame(3).gyroPose).toBeNull();
   });
 
+  it.each([
+    { captureMs: undefined, dtMs: null },
+    { captureMs: 980, dtMs: 32 },
+  ])(
+    'reanchors fallback timing after a restart or loss of captureTime (%o)',
+    ({ captureMs, dtMs }) => {
+      const clock = new PredictionClock();
+      clock.tick(1000, null, captureMs, 10);
+      // Both old estimates are within the 40 ms drift tolerance, but neither
+      // belongs to the new source. Start at display time less the configured lag.
+      expect(clock.tick(1032, dtMs, undefined, 10)).toBe(false);
+      expect(clock.timeMs).toBe(1022);
+      expect(clock.tick(1048, 32, undefined, 10)).toBe(true);
+      expect(clock.timeMs).toBe(1054);
+    },
+  );
+
   it.each([1000, 990, undefined])(
     'breaks the chain on a discontinuous capture time (%s)',
     (capture) => {
