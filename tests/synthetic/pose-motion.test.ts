@@ -29,6 +29,7 @@ function sample(alpha: number | null, beta = 0, gamma = 0, x = 0, y = 0, z = 9.8
 
 function timedMotion(options: MotionOptions) {
   const motion = new PoseMotion(options);
+  motion.history.resolved = true; // Direct integration tests supply known poses.
   const clock = new PredictionClock();
   return {
     begin(batch: MotionBatch | undefined, angle: number, shownMs: number, dtMs: number | null) {
@@ -39,7 +40,7 @@ function timedMotion(options: MotionOptions) {
   };
 }
 
-function sequence(motion?: MotionOptions, intervalMs = 32) {
+function sequence(motion?: MotionOptions, intervalMs = 32, layout = board) {
   const ring = new MotionRing(motion ?? {});
   let detections: TagDetection[] = [];
   const processor = new FrameProcessor(
@@ -47,7 +48,7 @@ function sequence(motion?: MotionOptions, intervalMs = 32) {
       ...defaultStages,
       createDetector: () => ({ detect: () => detections, setIds() {} }),
     },
-    board,
+    layout,
     k,
     { motion, fovPriorDeg: 65, autoFocal: false, debug: false, rollingShutter: false },
   );
@@ -60,7 +61,7 @@ function sequence(motion?: MotionOptions, intervalMs = 32) {
       if (event) {
         for (let t = capture - intervalMs; t <= capture; t += 4) ring.push(event, t);
       }
-      detections = pose ? observe(board, k, pose, null, 0) : [];
+      detections = pose ? observe(layout, k, pose, null, 0) : [];
       const shown = canvasDisplayMs ?? capture + (i % 2 ? 64 : 80);
       return processor.process(
         gray,
@@ -181,13 +182,14 @@ describe('DeviceMotion cues', () => {
     throw new Error('seed 74 gave no mirror solution');
   });
 
-  it.each(['visual', 'continuous', 'loss'])(
+  it.each(['visual', 'gyro', 'continuous', 'loss'])(
     'recovers from a noisy mirror initialization (%s)',
     (scenario) => {
       const tag = singleTag(20);
       const truth = lookAtPose([0, 520, 300], [0, 0, 0]);
       const noise = normalSampler(mulberry32(74));
-      const motion = scenario === 'visual' ? undefined : { gyro: true };
+      const motion =
+        scenario === 'visual' ? undefined : { gyro: true, gravity: scenario !== 'gyro' };
       const ring = new MotionRing(motion ?? {});
       let detections: TagDetection[] = [];
       const processor = new FrameProcessor(
@@ -200,7 +202,7 @@ describe('DeviceMotion cues', () => {
       function frame(tags: TagDetection[]) {
         detections = tags;
         const t = 32 * ++id;
-        ring.push(sample(0), t);
+        ring.push(sample(0, 0, 0, 0, 0, 0), t);
         return processor.process(gray, id, t, info, 0, 0, undefined, ring.read(t)).result.pose;
       }
       let wrong: TagDetection[] | undefined;
@@ -229,11 +231,18 @@ describe('DeviceMotion cues', () => {
     },
   );
 
-  it('keeps the accepted anchor through a single mirrored reacquisition (seed 74)', () => {
+  it.each([20, 50])('requires a clear single-tag fit to start carry (%i mm)', (sizeMm) => {
+    const truth = lookAtPose([0, 520, 300], [0, 0, 0]);
+    const s = sequence({ gyro: true }, 32, singleTag(sizeMm));
+    expect(s.frame(truth, sample(0)).pose).toBeTruthy();
+    expect(!!s.frame(undefined, sample(0)).gyroPose).toBe(sizeMm === 50);
+  });
+
+  it.each([1, 2])('ends carry without anchoring on %i mirrored returns (seed 74)', (count) => {
     const tag = singleTag(20);
     const truth = lookAtPose([0, 520, 300], [0, 0, 0]);
     const noise = normalSampler(mulberry32(74));
-    const motion = { gyro: true };
+    const motion = { gyro: true, gravity: true };
     const ring = new MotionRing(motion);
     let detections: TagDetection[] = [];
     const processor = new FrameProcessor(
@@ -246,30 +255,39 @@ describe('DeviceMotion cues', () => {
     function frame(tags: TagDetection[]) {
       detections = tags;
       const t = 32 * ++id;
-      ring.push(sample(0), t);
+      // Only the initial lock has an independent up cue.
+      ring.push(
+        id === 1
+          ? sample(0, 0, 0, 0, 9.81 * truth[5]!, 9.81 * truth[9]!)
+          : sample(0, 0, 0, 0, 0, 0),
+        t,
+      );
       return processor.process(gray, id, t, info, 0, 0, undefined, ring.read(t)).result;
     }
     frame(observe(tag, k, truth, null, 0));
     expect(frame([]).carriedMs).toBe(32);
     for (let i = 0; i < 7038; i++) observe(tag, k, truth, noise, 0.3);
-    const mirror = frame(observe(tag, k, truth, noise, 0.3));
-    expect(poseError(mirror.pose!.boardFromCamera, truth).rotDeg).toBeGreaterThan(30);
-    for (const [i, result] of [mirror, frame([]), frame([])].entries()) {
-      expect(poseError(result.gyroPose!, truth).posMm).toBeLessThan(0.01);
-      expect(poseError(result.gyroPose!, truth).rotDeg).toBeLessThan(0.01);
-      expect(result.carriedMs).toBe(64 + 32 * i);
+    const noisy = observe(tag, k, truth, noise, 0.3);
+    const returns = [frame(noisy)];
+    if (count === 2) {
+      noisy[0]!.corners[0][0] += 0.01;
+      returns.push(frame(noisy));
     }
-    expect(frame([]).gyroPose).toBeNull();
+    const gap = frame([]);
+    expect(gap.gyroPose).toBeUndefined();
+    for (const result of returns) {
+      expect(poseError(result.pose!.boardFromCamera, truth).rotDeg).toBeGreaterThan(30);
+      expect(result.gyroPose).toBeUndefined();
+    }
   });
 
-  it('carries from the accepted raw return even during the display blend', () => {
+  it('carries from the accepted raw return on the next gap', () => {
     const s = sequence({ gyro: true });
     const rate = sample(0);
     s.frame(start, rate);
     s.frame(undefined, rate);
     const back = rollPose(start, 4);
-    const blend = s.frame(back, rate);
-    expect(poseError(blend.gyroPose!, back).rotDeg).toBeCloseTo(2.4, 4);
+    expect(s.frame(back, rate).gyroPose).toBeUndefined();
     const gap = s.frame(undefined, rate);
     expect(gap.carriedMs).toBe(32);
     expect(poseError(gap.gyroPose!, back).rotDeg).toBeLessThan(1e-5);
@@ -366,22 +384,17 @@ describe('DeviceMotion cues', () => {
     }
   });
 
-  it('blends a 4° drift back to the visual pose over 80 ms without modifying raw measurements', () => {
+  it('returns to visual poses immediately despite continuing gyro drift', () => {
     const s = sequence({ gyro: true });
+    const visual = sequence();
     const rate = sample(0, 0, 125);
-    s.frame(start, rate);
-    const gap = s.frame(undefined, rate);
-    for (const [i, residual] of [2.4, 0.8, 0].entries()) {
-      const truth = rollPose(start, 4 * (i + 1));
-      const r = s.frame(truth, rate);
-      expect(poseError(r.pose!.boardFromCamera, truth).rotDeg).toBeLessThan(1e-5);
-      expect(poseError(r.gyroPose ?? r.pose!.boardFromCamera, truth).rotDeg).toBeCloseTo(
-        residual,
-        4,
-      );
-      expect(r.carriedMs).toBe(i < 2 ? 0 : undefined);
+    for (const pose of [start, undefined, start, rollPose(start, 4), rollPose(start, 8)]) {
+      const result = s.frame(pose, rate);
+      const expected = visual.frame(pose);
+      expect(result.pose).toEqual(expected.pose);
+      if (pose) expect(result.gyroPose).toBeUndefined();
+      else expect(result.carriedMs).toBe(32);
     }
-    expect(poseError(gap.gyroPose!, rollPose(start, 4)).rotDeg).toBeLessThan(1e-5);
   });
 
   it('keeps the visual path for absent, null or invalid rates and aborts on a hole or reset', () => {

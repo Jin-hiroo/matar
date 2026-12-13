@@ -83,6 +83,58 @@ function tagsSeen(n: number, line = false): TagDetection[] {
 }
 
 describe('pose source', () => {
+  it.each(['drawn', 'skipped', 'queued'])('drops a diagnostic raw pose on loss (%s)', (draw) => {
+    const { tracker, camera, ar } = setup({ background: 'none' });
+    if (draw === 'skipped') {
+      tracker.pose(1, pose(10), K, pose(10));
+      ar.update();
+    }
+    tracker.pose(2, null, K, pose(240));
+    if (draw === 'queued') tracker.dispatchEvent(new Event('state'));
+    if (draw !== 'skipped') {
+      expect(ar.update()).toMatchObject({ tracking: false, carriedMs: Infinity });
+      expect(camera.position.x).toBe(0);
+    }
+    tracker.pose(3, pose(0), K, pose(0));
+    ar.update();
+    tracker.pose(4, pose(0), K);
+    expect(ar.update().tracking).toBe(true);
+    expect(camera.position.x).toBe(0);
+    ar.dispose();
+  });
+
+  it.each(['none', 'live'] as const)(
+    'keeps the visual spike gate across carry (%s)',
+    (background) => {
+      const { tracker, camera, video, ar } = setup({ background });
+      for (const [i, x] of [0, 1, 2, null, 240].entries()) {
+        const t = 32 * (i + 1);
+        video.present(t);
+        if (x === null) tracker.pose(i + 1, pose(2, 4), K, null, t, 32, [], [], 32);
+        else tracker.pose(i + 1, pose(2), K, pose(x), t, 32);
+        ar.update();
+        if (x === null) expect(yaw(camera.quaternion)).toBeCloseTo(4);
+      }
+      expect(camera.position.x * 1000).toBeCloseTo(4);
+      ar.dispose();
+    },
+  );
+
+  it('keeps the smoothed hold interval for live velocity after carry', () => {
+    const { tracker, camera, video, ar } = setup({ background: 'live', pose: 'smoothed' });
+    tracker.pose(1, pose(0), K, pose(0), 32);
+    ar.update();
+    tracker.pose(2, pose(0, 4), K, null, 64, 32, [], [], 32);
+    video.present(80);
+    expect(ar.update().carriedMs).toBe(48);
+    tracker.pose(3, pose(2), K, pose(3), 96, 32);
+    video.present(112);
+    ar.update();
+    expect(camera.position.x * 1000).toBeCloseTo(3);
+    expect(yaw(camera.quaternion)).toBeCloseTo(0);
+    ar.dispose();
+  });
+
   it('keeps a gated raw return out of a queued draw after pause', () => {
     const { tracker, camera, ar } = setup({ background: 'none' });
     tracker.pose(1, pose(0, 8), K, pose(240, 60), 100, 32, [], [], 64);
@@ -101,9 +153,9 @@ describe('pose source', () => {
       tracker.pose(3, pose(0, 8), K, null, 100, 32, [], [], 64);
       expect(ar.update().carriedMs).toBe(64);
       expect(yaw(camera.quaternion)).toBeCloseTo(8);
-      tracker.pose(4, pose(0, 10), K, pose(0, 12), 133, 32, [], [], 0);
+      tracker.pose(4, pose(0, 10), K, pose(0, 12), 133, 32);
       expect(ar.update().carriedMs).toBe(0);
-      expect(yaw(camera.quaternion)).toBeCloseTo(10);
+      expect(yaw(camera.quaternion)).toBeCloseTo(kind === 'raw' ? 12 : 10);
       tracker.pose(5, null, K);
       expect(ar.update().tracking).toBe(false);
       ar.dispose();
@@ -602,9 +654,9 @@ describe("background: 'live'", () => {
     ar.update();
     expect(scene.background).toBeInstanceOf(VideoTexture);
     // 1 mm and 1° per 33.3 ms frame
-    tracker.pose(1, null, K, pose(0, 0), 0);
+    tracker.pose(1, pose(0, 0), K, pose(0, 0), 0);
     ar.update();
-    tracker.pose(2, null, K, pose(1, 1), 100 / 3);
+    tracker.pose(2, pose(1, 1), K, pose(1, 1), 100 / 3);
     video.present(50); // the frame on screen is 16.7 ms newer than the last pose
     ar.update();
     expect(camera.position.x * 1000).toBeCloseTo(1.5, 6);
@@ -614,9 +666,9 @@ describe("background: 'live'", () => {
 
   it('extrapolates at most 100 ms (and 3 pose intervals) ahead', () => {
     const { video, tracker, camera, ar } = setup({ background: 'live' });
-    tracker.pose(1, null, K, pose(0, 0), 0);
+    tracker.pose(1, pose(0, 0), K, pose(0, 0), 0);
     ar.update();
-    tracker.pose(2, null, K, pose(1, 1), 100 / 3);
+    tracker.pose(2, pose(1, 1), K, pose(1, 1), 100 / 3);
     video.present(5000);
     ar.update();
     expect(camera.position.x * 1000).toBeCloseTo(4, 6); // 1 + 3 × 1
@@ -659,9 +711,9 @@ describe("background: 'live'", () => {
 
   it('does not extrapolate across a gap or a restart', () => {
     const { video, tracker, camera, ar } = setup({ background: 'live' });
-    tracker.pose(1, null, K, pose(0, 0), 0);
+    tracker.pose(1, pose(0, 0), K, pose(0, 0), 0);
     ar.update();
-    tracker.pose(2, null, K, pose(50, 0), 1000); // 1 s later: no velocity from that
+    tracker.pose(2, pose(50, 0), K, pose(50, 0), 1000); // 1 s later: no velocity from that
     video.present(1050);
     ar.update();
     expect(camera.position.x * 1000).toBeCloseTo(50, 6);

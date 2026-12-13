@@ -96,8 +96,7 @@ export class FakeTracker extends EventTarget implements Tracker {
         ? { boardFromCamera: raw, rmsErrPx: 0.1, usedTagIds: [...usedTagIds], rejectedTagIds: [] }
         : null,
       smoothed,
-      gyro:
-        gyroMs === undefined ? undefined : gyroMs ? ('carried' as const) : ('blending' as const),
+      gyro: gyroMs === undefined ? undefined : ('carried' as const),
       carriedMs: gyroMs,
       detections: [...detections],
       intrinsics,

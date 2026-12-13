@@ -115,14 +115,15 @@ export class OneEuroPoseFilter implements PoseFilter {
     this.jumps = 0;
   }
 
+  /** Advance the loss timer without allocating a held matrix during gyro carry. */
+  expire(timestampMs: number): void {
+    if (this.has && timestampMs - this.lastPoseMs > this.lostAfterMs) this.reset();
+  }
+
   update(boardFromCamera: Mat4 | null, timestampMs: number): Mat4 | null {
     if (!boardFromCamera) {
-      if (!this.has) return null;
-      if (timestampMs - this.lastPoseMs > this.lostAfterMs) {
-        this.reset();
-        return null;
-      }
-      return this.output();
+      this.expire(timestampMs);
+      return this.has ? this.output() : null;
     }
     this.readRaw(boardFromCamera);
     if (!this.has) return this.resetTo(timestampMs);

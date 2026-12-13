@@ -7,6 +7,9 @@ import { CodeMatcher } from '../../src/detect/decode.js';
 import { TagDetector } from '../../src/detect/detector.js';
 import { Outline } from '../../src/detect/outline.js';
 import { lookAtPose, renderBoard } from '../../src/synth/index.js';
+import { MotionRing } from '../../src/tracker/motion.js';
+import { OneEuroPoseFilter } from '../../src/pose/filter.js';
+import { a4Ring12 } from './pose-helpers.js';
 import type { Board, CameraIntrinsics, GrayImage } from '../../src/types.js';
 import { FrameProcessor } from '../../src/worker/process.js';
 import { defaultStages } from '../../src/worker/stages.js';
@@ -197,4 +200,60 @@ it('reacquires after an automatic focal update with both options enabled', () =>
     }
   }
   throw new Error('no focal estimate');
+});
+
+it('uses the same full scans after a gap with alternating pairs of depths', () => {
+  const layout = a4Ring12();
+  const intrinsics = { width: 640, height: 480, fx: 600, fy: 600, cx: 319.5, cy: 239.5 };
+  const render = (depth: number) =>
+    renderBoard({
+      board: layout,
+      intrinsics,
+      boardFromCamera: lookAtPose([0, depth, 0], [0, 0, 0]),
+      blurSigmaPx: 0.8,
+    });
+  const near = render(600);
+  const far = render(623.1);
+  const blank = { ...near, data: new Uint8Array(near.data.length).fill(255) };
+  const frame = {
+    path: 'canvas' as const,
+    format: null,
+    codedWidth: 640,
+    codedHeight: 480,
+    rotationDeg: 0,
+  };
+  function run(gyro: boolean) {
+    using scan = vi.spyOn(TagDetector.prototype, 'detect');
+    const ring = new MotionRing({ gyro });
+    const filter = new OneEuroPoseFilter({});
+    const p = new FrameProcessor(defaultStages, layout, intrinsics, {
+      roi: true,
+      motion: { gyro },
+      autoFocal: false,
+      fovPriorDeg: 65,
+      debug: false,
+      rollingShutter: false,
+    });
+    const poses = [];
+    for (let i = 0; i < 35; i++) {
+      const t = 32 * i;
+      const image = i === 1 ? blank : i % 4 >= 2 ? far : near;
+      ring.push({ rotationRate: { alpha: 0, beta: 0, gamma: 0 } } as DeviceMotionEvent, t);
+      const { result } = p.process(image, i, t, frame, 0, 0, t, ring.read(t));
+      const raw = result.pose?.boardFromCamera ?? null;
+      filter.update(raw, t);
+      if (raw && filter.rejectedJump) ring.rejectPrevious();
+      if (image === blank) expect(!!result.gyroPose).toBe(gyro);
+      else {
+        expect(raw).toBeTruthy();
+        poses.push(result.gyroPose ?? raw);
+      }
+    }
+    return { scans: scan.mock.calls.length, poses };
+  }
+  const visual = run(false);
+  const gyro = run(true);
+  expect(visual.scans).toBe(5);
+  expect(gyro.scans).toBe(visual.scans);
+  expect(gyro.poses).toEqual(visual.poses);
 });

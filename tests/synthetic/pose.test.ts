@@ -257,7 +257,11 @@ describe('P3 planar ambiguity', () => {
       });
       const dets = observe(tag20, K, truth, noise, 0.3);
       const prev = perturbRotation(truth, 2, g);
-      const a = estimateTrackedPose(dets, tag20, K, prev, undefined, { disagreements: 0 })!;
+      const a = estimateTrackedPose(dets, tag20, K, prev, undefined, {
+        disagreements: 0,
+        useFloor: true,
+        resolved: false,
+      })!;
       const b = estimatePose(dets, tag20, K)!;
       const old = estimatePose(dets, tag20, K, prev)!;
       // Row Y of the column-major boardFromCamera is board up in camera axes.

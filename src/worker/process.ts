@@ -81,8 +81,6 @@ interface SizeState {
 }
 
 const THUMB_MAX_W = 160;
-/** Skip optional outline recovery after the target worker time (§4.3), ms. */
-const RECOVERY_LIMIT_MS = 12;
 /**
  * A frame is offered to the focal self-calibration when the readout leaves its
  * corners at most this many long sides apart (2.3 px at 1280 px: 77 px/s under
@@ -118,6 +116,7 @@ export class FrameProcessor {
     board: Board,
     intrinsics: CameraIntrinsics | null,
     private readonly options: WorkerOptions,
+    private readonly nowMs: () => number = now,
   ) {
     this.board = board;
     this.provided = intrinsics;
@@ -172,7 +171,7 @@ export class FrameProcessor {
     samples?: MotionBatch,
     captureTimeMs = samples?.captureTimeMs,
   ): { result: ResultMessage; intrinsics: IntrinsicsMessage | null } {
-    const t0 = now();
+    const t0 = this.nowMs();
     const { width, height } = gray;
     const key = sizeKey(width, height);
     const state = this.stateFor(width, height);
@@ -186,30 +185,27 @@ export class FrameProcessor {
     const motionMs = this.tick(timestampMs, captureMs);
     const shutterKey = `${key}@${screenAngleDeg}`;
     const clock = this.clock;
-    if (
-      (clock &&
-        !clock.tick(
-          timestampMs,
-          this.lastDtMs,
-          captureTimeMs,
-          this.options.motion?.captureLagMs,
-        )) ||
-      shutterKey !== this.shutterKey
-    )
+    const continuous = clock?.tick(
+      timestampMs,
+      this.lastDtMs,
+      captureTimeMs,
+      this.options.motion?.captureLagMs,
+    );
+    if (shutterKey !== this.shutterKey || (continuous === false && this.regions))
       this.resetPrediction();
+    else if (continuous === false) this.motion?.reset();
     const predictionMs = clock?.timeMs ?? motionMs;
     const hint = this.motion?.begin(samples, screenAngleDeg, predictionMs);
-    if (samples && this.motion && (!this.motion.recentPose || samples.rejectedPrevious)) {
-      this.previous = undefined;
-      this.regions?.reset();
-    }
+    if (this.motion?.stalePrior) this.previous = undefined;
     const decoded = this.regions?.detect(gray, k, predictionMs);
     const detections = decoded ?? detector.detect(gray);
     const outlines =
-      !detections.length && this.regions && now() - t0 < RECOVERY_LIMIT_MS
+      !detections.length &&
+      this.regions &&
+      this.nowMs() - t0 < (this.options.quickPanDeadlineMs ?? 12)
         ? this.regions.outlines(gray, k, predictionMs)
         : null;
-    const t1 = now();
+    const t1 = this.nowMs();
 
     const focalSource = state.focal.source;
     const shutter = this.shutterFor(shutterKey);
@@ -228,15 +224,15 @@ export class FrameProcessor {
         )
       : null;
     if (outlines && pose && !this.regions?.agrees(pose)) pose = null;
-    // A gated outline can extend visual tracking, but cannot renew gyro carry.
-    const gyroPose = outlines && pose ? undefined : this.motion?.finish(pose?.boardFromCamera);
-    // Keep the raw event for diagnostics, but a gated return is still a loss.
-    const measured = pose;
-    if (gyroPose !== undefined && this.motion?.ageMs) pose = null;
+    // Outlines can extend visual tracking but never renew gyro carry.
+    const gyroPose =
+      outlines && pose
+        ? undefined
+        : this.motion?.finish(pose?.boardFromCamera, detections.length > 0);
     this.previous = pose?.boardFromCamera ?? this.previous;
     this.regions?.remember(pose, predictionMs, !outlines);
     if (pose && !outlines && corrects) shutter.add(pose, this.board, k);
-    const t2 = now();
+    const t2 = this.nowMs();
 
     let intrinsicsMsg: IntrinsicsMessage | null = null;
     const skew = shutter.skewPx;
@@ -253,7 +249,7 @@ export class FrameProcessor {
         };
       }
     }
-    const t3 = now();
+    const t3 = this.nowMs();
 
     const result: ResultMessage = {
       type: 'result',
@@ -262,7 +258,7 @@ export class FrameProcessor {
       width,
       height,
       detections,
-      pose: measured,
+      pose,
       intrinsics: k,
       focalSource,
       readoutMs,

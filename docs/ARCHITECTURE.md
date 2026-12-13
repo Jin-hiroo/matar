@@ -313,9 +313,11 @@ the same prediction with or without the ROI shortcut. Only try it after
 a full search returns zero IDs, starting with two consecutive good poses
 and a turn of at least 1 rad/s (at most 0.25 rad in the previous step).
 Stop 235 ms after the last decoded fit, or immediately on failure.
-Skip this optional recovery if 12 ms have elapsed since gray input
-became available. The deadline controls when recovery may start.
-The full scan and the complete worker frame can take longer.
+Start recovery only when elapsed time since gray input is strictly below
+`detector.quickPanDeadlineMs` (default 12 ms). A larger value allows slower
+scans to recover. `Infinity` removes the deadline and zero skips recovery.
+The mandatory full scan always runs after a failed ROI search. The
+deadline limits when recovery starts. The whole frame can take longer.
 
 1. For sides at least 32 px long, sample 10 px inward and 22 px outward
    around their predicted middle halves. Estimate paper from the brightest
@@ -365,14 +367,15 @@ For every detected tag present in the board: four pairs
    Treat the solutions as ambiguous when the second RMS is below 1.5 times
    the first (Schweighofer & Pinz 2006). For one tag the ratio is noisy.
    With n = 4 corners, 2n − 6 = 2 residual degrees of freedom and coordinate
-   noise σ = 0.3 px, expected squared RMS is σ² (2n − 6) / n. With motion
-   samples or an up cue, give the threshold a floor of three times its
-   square root (0.64 px). Visual-only tracking keeps the ratio. An explicit
-   `ambiguityRatio` selects a fixed ratio without the floor.
+   noise σ = 0.3 px, expected squared RMS is σ² (2n − 6) / n. With gravity
+   tracking and samples, or with an up cue, give the threshold a floor of
+   three times its square root (0.64 px). Visual and gyro-only tracking
+   keep the ratio. An explicit `ambiguityRatio` selects a fixed ratio
+   without the floor.
    In a tie prefer the board normal nearest `PoseOptions.upCamera` (unit
    up in GL camera axes, horizontal mat only) if its dot product exceeds
    0.94 and beats the other by over 0.02. Otherwise prefer the rotation
-   nearest the previous pose if given. In the motion path this prior expires
+   nearest the previous pose if given. With gravity tracking this prior expires
    after 250 ms. If only the floor keeps the prior branch for three
    consecutive frames, take the better fit on the third. A missing fit
    breaks the streak. In 500 seeded views of a 20 mm tag
@@ -653,13 +656,13 @@ new readings, at most 32, in a reusable buffer sized to the batch. A row
 holds seven doubles (56 bytes). Once readings start, a frame with no new
 events still sends its timing and filter feedback. No sensor messages
 between frames. The worker keeps the latest 32 readings for delayed
-captures, integrates them and transfers each independent carry or blend
+captures, integrates them and transfers each independent carry
 matrix to the tracker. A pause, a new board, a camera restart,
 an orientation change or a non-forward clock breaks the chain.
 
 1. Use the frame callback's `captureTime` on the event clock when available,
    including late grabs. Consecutive capture times determine the rotation
-   span, carry age and blend interval. Otherwise anchor at display time less
+   span and carry age. Otherwise anchor at display time less
    `motion.captureLagMs` (default 0), advance by the §5.7 intervals and
    restart on a clock source change or disagreement over 40 ms. A source
    restart or loss of `captureTime` starts a fresh fallback estimate even
@@ -671,10 +674,16 @@ an orientation change or a non-forward clock breaks the chain.
    40 ms, magnitude 8.8–10.8 m/s² and |z| > 1 m/s². Assuming a level sheet
    and a downward view, orient up towards GL +Z and normalize it for §5.2.
    A rotation rate is unnecessary. Linear acceleration can bias this cue.
-3. With one frame in flight, the next frame can tell the worker if §5.6
-   rejected the previous measurement. Only accepted poses start a carry.
-   A rejected jump leaves the last accepted pose and its capture time
-   intact. With smoothing off, only the return gate below applies.
+3. Every decode ends the current carry, even if fitting fails. A new
+   anchor needs a successful fit from decoded tags that passes §5.6.
+   With one frame in flight, the next sensor batch can veto the saved
+   measurement before its first use. Without smoothing there is no filter
+   veto. A rejected or unresolved fit leaves no anchor for the next gap.
+   Multiple fitted tags suffice. With one tag, require a single viable
+   solution, a decisive gravity tie-break (§5.2), or a runner-up RMS at
+   least 1.5 times the best and at least the §5.2 noise floor (0.64 px)
+   above it. This extra margin only limits carry. Neither continuity nor
+   repeated observations can resolve a tie for carry.
    For `gyro`, integrate alpha, beta, gamma (x, y, z in °/s) over each
    capture interval. Split at sample midpoints and right-multiply each
    local Rodrigues rotation into the last GL camera rotation. Keep the
@@ -682,29 +691,20 @@ an orientation change or a non-forward clock breaks the chain.
    40 ms throughout. Missing rates before a carry leave §5.6 and §7.2
    unchanged. After a carry starts, lost coverage or expiry ends tracking.
    `maxCarryMs` defaults to 150 ms and cannot exceed 250 ms.
-4. The raw pose, shutter calibration and focal estimator never consume
-   predictions. Only the display pose (`smoothed`, even with smoothing
-   disabled) uses the gyro result. Reset the filter so the old hold does
-   not gate reacquisition. During carry or blend, compare a returning fit
-   with the gyro prediction. Beyond 20 mm or 5°, wait for two consecutive
-   fits within those tolerances of each other. Until then report the raw
-   fit but keep carrying on the original budget and exclude it from
-   calibration and visual prediction. Only an accepted raw fit renews the
-   anchor. On acceptance, keep turning and blend the display pose to the
-   measurement along the shortest arc and linearly in position over 80 ms
-   including the first return interval. Without coverage use the measurement
-   directly. `PoseEvent.gyro` is `'carried'` or `'blending'`, with
-   `carriedMs` the age since a measurement or 0 respectively. Both renderer
-   modes use the result directly. Live mode still adds its video lead.
+4. During carry the visual filter still times its loss hold. The tracker
+   supplies the predicted matrix as `smoothed` in both smoothing modes,
+   leaves `pose` null and reports `gyro: 'carried'` and the capture age in
+   `carriedMs`. The next decode goes directly through the ordinary visual
+   pipeline, including shutter and focal calibration, smoothing and spike
+   checks. There is no return blend or confirmation scan.
 
-With §4.3, a validated outline fit can continue the visual prediction
-during a pan. It cannot start or refresh a gyro carry. If the next
-image gives no usable fit, integrate from the last accepted decoded
-pose and count the entire interval against the carry limit. A carried
-pose clears the region lock. Reacquire with a full scan and feed only
-the raw visual fit to region prediction, even during blending.
-A rejected jump or motion clock reset also clears the region lock.
-Changing intrinsics invalidates both prediction histories.
+With §4.3, a validated outline fit can continue visual prediction during
+a pan. It cannot start or refresh a gyro carry. On a subsequent blank
+image, integrate from the last accepted decoded pose and count the whole
+interval against the carry limit. Region prediction uses only visual
+fits. A missing fit clears the lock and the first return uses a full
+scan. Filter feedback affects only the gyro anchor. Changing intrinsics
+invalidates both prediction histories.
 
 Demo flags `?gyro&carry=150` and `?gravity` enable the respective cues.
 `?gyro=200` sets a 200 ms prediction limit independently of the visibility
@@ -1100,10 +1100,13 @@ of 1158 poses were still taken for spikes, all in quick pans, on frames where
 blur had left 1–6 tags; replayed with the trusted poses above, 20 are (18 from
 1–3 tags).
 
-**Carried poses.** With a gyro result (§5.8) the camera already represents
-the capture instant, so the renderer uses its pose and age directly.
-This also applies to a queued draw after a pause. A rejected return can
-have a raw fit and a positive carry age at the same time.
+**Carried poses.** A null `smoothed` means loss, even if the event has a
+diagnostic raw fit. Clear velocity on receipt and ignore the fit even
+when its draw is skipped or queued. With a gyro result (§5.8) both pose
+modes draw the predicted camera at capture time. The raw spike gate
+keeps its visual samples. In smoothed mode the held sample advances
+in time without taking the gyro rotation. Live mode adds the video lead to the
+reported age and leaves the carried camera at its capture pose.
 Otherwise a frame without a pose of its own (and one whose pose was
 taken for a spike) is drawn with the last two poses carried on at constant
 velocity, for as long as the filter's loss hold keeps `tracking` true

@@ -146,6 +146,10 @@ export function estimatePose(
 /** One per motion-enabled tracker. Count consecutive single-tag fits held by the floor alone. */
 export interface AmbiguityHistory {
   disagreements: number;
+  /** Gravity tracking uses the single-tag noise floor. Gyro alone leaves the visual fit unchanged. */
+  useFloor: boolean;
+  /** Independent evidence for a carry anchor on this fit. */
+  resolved: boolean;
 }
 
 /** Worker variant with optional continuity across frames. Previous is GL boardFromCamera, column-major, mm. */
@@ -313,17 +317,21 @@ function fitTags(
   }
   if (!best) return null;
   let disagreements = 0;
-  if (other && (havePrev || options.upCamera)) {
+  if (history) history.resolved = fitted > 1 || !other;
+  if (other && (havePrev || options.upCamera || history)) {
     const ratioPx = (options.ambiguityRatio ?? 1.5) * best.rmsPx;
     let limitPx = ratioPx;
-    if (fitted === 1 && options.ambiguityRatio === undefined && (history || options.upCamera)) {
+    if (fitted === 1 && options.ambiguityRatio === undefined) {
       // RMS per corner after fitting six parameters to 2n coordinates.
-      // A lucky near-zero best residual makes a ratio alone unreliable.
-      const dof = 2 * n - 6;
-      limitPx = Math.max(limitPx, 3 * 0.3 * Math.sqrt(dof / n));
+      // For carry, require the win itself to clear the noise floor. A
+      // runner-up just above the floor can still be a plausible mirror.
+      const floorPx = 3 * 0.3 * Math.sqrt((2 * n - 6) / n);
+      if (history?.useFloor || options.upCamera) limitPx = Math.max(limitPx, floorPx);
+      if (history) history.resolved = other.rmsPx >= Math.max(ratioPx, best.rmsPx + floorPx);
     }
     if (other.rmsPx < limitPx) {
       const gravity = options.upCamera && gravityPreference(best, other, options.upCamera);
+      if (history && gravity !== undefined) history.resolved = true;
       if (gravity === true) best = other;
       else if (
         gravity === undefined &&

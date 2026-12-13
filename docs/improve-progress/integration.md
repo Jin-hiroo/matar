@@ -8,7 +8,10 @@ same shared Windows machine, Node 24.18.0 and pnpm 10.27.0 via Corepack.
 They measure elapsed time on this host. Phone latency, sensor alignment and
 real blurred video still need device tests.
 
-## Decisions
+## Original decisions
+
+See [Gyro gap handling](#gyro-gap-handling-after-c5ba76f) for the current
+return behavior and measurements.
 
 - All four switches default off. The tracker forwards `detector.roi` and
   `detector.quickPan` only to the module worker, whose message transport
@@ -364,3 +367,84 @@ three runs the median time for that frame rose from 0.700–0.798 ms to
 6.732–7.398 ms. It also accounted for the 36.773 ms maximum. The next
 frame used ROI. A phone test still needs to show how often this happens
 with real movements, exposure times and sensor lag.
+
+## Gyro gap handling after c5ba76f
+
+This revision supersedes the return gate and blend described above.
+Any decode ends gyro carry. Visual jumps pass through the usual filter
+and renderer gates. A filter veto invalidates the saved measurement before
+the worker can use it. It has no effect on ROI. Outlines still count
+against the age of the last decoded anchor.
+
+### Regressions
+
+- On the 35-frame A4 sequence (one blank, 32 ms intervals, zero turn,
+  alternating pairs at 600 and 623.1 mm), the original gyro path took
+  **19 full scans** against 5 without gyro. Both now take **5**, with
+  identical matrices on every frame with a fit, including the first
+  return. The test sends jump feedback to the worker.
+- A diagnostic raw pose at 240 mm with null `smoothed` ends tracking,
+  clears velocity immediately and never enters the samples, including
+  skipped draws and draws queued across a pause. After a correct 0 mm
+  pose, a held frame stays at 0 mm. The raw spike gate keeps its visual
+  velocity across gyro carry. Live smoothed playback also preserves the
+  interval of the filter's hold.
+- Seed 74, observation 7038 of the 20 mm tag, produced a raw mirror
+  608.68 mm from truth. With 0.01 px added to one corner the next
+  fit was 608.61 mm off. The two RMS errors on the first frame were
+  0.362 and 0.650 px. The runner-up just clears the 0.636 px floor,
+  but the difference does not. Neither one nor two such observations
+  can start a new carry. The visual fit remains available. Gravity
+  resolved the initial lock, and a separate 50 mm fixture started
+  carry without gravity.
+- Under a simulated 13 ms scan the old row-slip checks could skip
+  recovery. The tests now freeze the processor clock and require
+  blurred strip searches on the final image in all four cases. The
+  default deadline permits an 11 ms start and skips at 12 ms. A 13 ms
+  scan recovers with `quickPanDeadlineMs` set to 18 or `Infinity`.
+
+### Paired worker timings
+
+Two runs of a temporary `pnpm bench` case used archived `c5ba76f` sources
+and the revised worker in one process. Alternate first position per
+frame, reverse it every 16 repetitions and reverse the initial order
+in run 2. Default and steady use the clean 1280 × 720 15-tag ring with
+fixed intrinsics, 48 warmups and 320 measured frames each. Steady and
+pan enable ROI, quickPan, gyro and gravity. The seven-frame pan uses
+the combined synthetic fixture above, with 12 warmup sequences and 80
+measured sequences per run. Include all full scans and real deadlines.
+
+Worker total in ms, mean / median / p95 / max. The last column is the
+median of the per-frame differences, revised minus baseline.
+
+| Run | Scene   | c5ba76f                         | Revised                         | Paired ms |
+| --- | ------- | ------------------------------- | ------------------------------- | --------- |
+| 1   | Default | 7.781 / 7.423 / 11.016 / 15.279 | 7.672 / 7.358 / 9.920 / 14.505  | -0.016    |
+| 2   | Default | 8.785 / 8.381 / 12.310 / 42.881 | 8.622 / 8.353 / 11.545 / 19.308 | +0.016    |
+| 1   | Steady  | 1.163 / 0.644 / 8.212 / 10.454  | 1.178 / 0.647 / 8.115 / 13.961  | +0.003    |
+| 2   | Steady  | 1.059 / 0.585 / 7.267 / 11.599  | 1.079 / 0.595 / 7.296 / 13.361  | +0.011    |
+| 1   | Pan     | 5.327 / 5.417 / 9.054 / 16.984  | 4.616 / 4.865 / 9.145 / 17.691  | -0.008    |
+| 2   | Pan     | 5.399 / 5.447 / 9.112 / 14.056  | 4.657 / 4.938 / 9.164 / 17.571  | -0.002    |
+
+Steady used 20 full scans per run in both versions. Pan dropped from
+480 to 400 per run. All 160 blurs recovered and all 160 blanks carried
+in each version. The second returning frame's median fell from 5.944
+to 0.663 ms and from 6.030 to 0.667 ms. Pan means fell by 13 to 14%.
+The steady mean rose 0.015 to 0.020 ms, small compared with variation
+between runs. Steady and pan maxima rose in both runs. These host
+measurements do not establish a phone latency bound.
+
+### Verification
+
+- With all options off, Node deep equality against main `f354bf7` passed
+  for every replay frame of `matar-recording-20261113-080939.json` in
+  default, raw and smoothed modes. Default and raw retained the SHA-256
+  above, 1,158 poses in 1,599 frames and 20 spikes each.
+- Minified gzip sizes in kB at `c5ba76f` and after this change were
+  29.34 / 29.28 for the worker, 45.06 / 45.01 for core plus worker
+  and 3.27 / 3.27 for three.
+- Lint, typecheck, all 475 tests in 41 files, all 17 Playwright tests,
+  the four standard benchmark cases and the size checks passed. The
+  fake camera had a pose on 64/64 late frames. Worst errors were
+  0.40 mm and 0.063° with focal length 474.7 px. No physical phone
+  was tested.

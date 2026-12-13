@@ -2,7 +2,7 @@
  * Short rear-camera motion cues (§5.8). DeviceMotion rates in °/s turn a
  * column-major GL boardFromCamera (mm) in place by Rodrigues increments.
  * Gravity supplies camera up for a level mat. Only tag poses may start a
- * prediction. Capture times or shutter intervals drive both carry and blend.
+ * prediction. Capture times or shutter intervals drive the carry.
  * Mat3 scratch is row-major. Non-null assertions index fixed-size vectors
  * and seven-number rows within the sample ring.
  */
@@ -11,11 +11,10 @@ import { mat4GetRotation } from '../math/mat4.js';
 import { rotationFromAxisAngle } from '../math/rotation.js';
 import { PoseStep } from './prediction.js';
 import type { Mat4, MotionOptions, MotionSamples, Vec3 } from '../types.js';
-import type { PoseOptions } from './estimate.js';
+import type { AmbiguityHistory, PoseOptions } from './estimate.js';
 
 const DEG = Math.PI / 180;
 const FRESH_MS = 40;
-const BLEND_MS = 80;
 export const MOTION_ROWS = 32;
 export const MOTION_STRIDE = 7;
 
@@ -69,23 +68,15 @@ export class PoseMotion {
   #c = 1;
   #s = 0;
   #timeMs = NaN;
-  readonly history = { disagreements: 0 };
   #visualMs = -Infinity;
-  #last = new Float64Array(16);
+  readonly history: AmbiguityHistory;
+  readonly #last = new Float64Array(16);
   #lastMs = NaN;
-  #candidate = new Float64Array(16);
-  #pending = false;
-  readonly #display = new Float64Array(16);
-  #unconfirmed = false;
   ageMs = 0;
-  #remainingMs = 0;
 
   constructor(private readonly options: MotionOptions) {
+    this.history = { disagreements: 0, useFloor: !!options.gravity, resolved: false };
     this.#limitMs = options.gyro ? Math.min(250, options.maxCarryMs ?? 150) : 0;
-  }
-
-  get recentPose(): boolean {
-    return this.#timeMs - this.#visualMs <= 250;
   }
 
   reset(): void {
@@ -93,9 +84,12 @@ export class PoseMotion {
     this.history.disagreements = 0;
     this.#visualMs = -Infinity;
     this.#lastMs = NaN;
-    this.#pending = this.#unconfirmed = false;
-    this.ageMs = this.#remainingMs = 0;
+    this.ageMs = 0;
     this.#timeMs = NaN;
+  }
+
+  get stalePrior(): boolean {
+    return this.history.useFloor && this.#timeMs - this.#visualMs > 250;
   }
 
   /** Align sample lookup to a capture instant on the event clock, ms. */
@@ -118,15 +112,8 @@ export class PoseMotion {
       samples.next = (samples.next + 1) % MOTION_ROWS;
       if (samples.count < MOTION_ROWS) samples.count++;
     }
-    // The result for the previous frame has now passed the main-thread
-    // filter. A rejected jump advances neither the anchor nor its clock.
-    if (this.#pending && !batch.rejectedPrevious) {
-      const spare = this.#last;
-      this.#last = this.#candidate;
-      this.#candidate = spare;
-      this.#lastMs = this.#timeMs;
-    }
-    this.#pending = false;
+    // One frame in flight. Veto a rejected measurement before its first use.
+    if (batch.rejectedPrevious) this.#lastMs = NaN;
     this.#timeMs = timeMs;
     if (!this.options.gravity) return;
     let nearest = -1;
@@ -153,54 +140,29 @@ export class PoseMotion {
   }
 
   /** Column-major GL boardFromCamera in mm. Undefined uses the usual filter, null ends carry. */
-  finish(raw: Mat4 | undefined): Mat4 | null | undefined {
-    if (!raw) this.history.disagreements = 0;
-    if (!this.#samples.count || !(this.#limitMs > 0)) {
-      if (raw) this.#visualMs = this.#timeMs;
+  finish(raw: Mat4 | undefined, decoded = !!raw): Mat4 | null | undefined {
+    if (raw) this.#visualMs = this.#timeMs;
+    else this.history.disagreements = 0;
+    if (!this.#samples.count || !(this.#limitMs > 0)) return;
+    // A decode always ends the gap, even if the fit failed.
+    if (decoded) {
+      this.ageMs = 0;
+      this.#lastMs = NaN;
+      if (raw && this.history.resolved) {
+        this.#last.set(raw);
+        this.#lastMs = this.#timeMs;
+      }
       return;
     }
     const dtMs = this.#timeMs - this.#lastMs;
-    if (dtMs > 0 && (!raw || this.ageMs || this.#remainingMs)) {
-      if (this.#turn(this.#last, dtMs)) {
+    if (dtMs > 0 && this.#turn(this.#last, dtMs)) {
+      this.ageMs += dtMs;
+      if (this.ageMs <= this.#limitMs) {
         this.#lastMs = this.#timeMs;
-        // A lone jump on return must not buy another carry window. Compare
-        // with the turned anchor, never with the interpolated display.
-        const hold =
-          raw &&
-          !this.#step.near(raw, this.#last) &&
-          !(this.#unconfirmed && this.#step.near(raw, this.#candidate));
-        this.#unconfirmed = !!hold;
-        if (!raw || hold) {
-          if (raw) this.#candidate.set(raw);
-          this.#remainingMs = 0;
-          this.ageMs += dtMs;
-          if (this.ageMs <= this.#limitMs) return this.#last.slice();
-          this.#lastMs = NaN;
-          return null;
-        }
-        if (this.ageMs) {
-          this.#remainingMs = BLEND_MS;
-          this.#display.set(this.#last);
-        } else {
-          this.#turn(this.#display, dtMs);
-        }
-      } else this.#remainingMs = 0;
-    }
-    this.#unconfirmed = false;
-    if (raw) {
-      this.#visualMs = this.#timeMs;
-      this.ageMs = 0;
-      this.#pending = true;
-      this.#candidate.set(raw);
-      if (dtMs < this.#remainingMs) {
-        this.#step.move(this.#display, raw, dtMs / this.#remainingMs, this.#display);
-        this.#remainingMs -= dtMs;
-        return this.#display.slice();
+        return this.#last.slice();
       }
-    } else {
-      this.#lastMs = NaN;
     }
-    this.#remainingMs = 0;
+    this.#lastMs = NaN;
     return this.ageMs ? null : undefined;
   }
 

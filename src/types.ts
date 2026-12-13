@@ -262,6 +262,8 @@ export interface WorkerOptions {
   roi?: boolean;
   /** Recover undecodable tags from moving outlines (module worker only, default false). */
   quickPan?: boolean;
+  /** Start outline recovery before this many ms from gray input (default 12, Infinity disables the deadline). */
+  quickPanDeadlineMs?: number;
   motion?: MotionOptions;
   decimate?: 1 | 2 | 'auto';
   maxCorrectedBits?: number;
@@ -340,7 +342,7 @@ export type WorkerToMain =
       pose: BoardPose | null;
       /** GL boardFromCamera (column-major, mm), null when the gyro carry expired. */
       gyroPose?: Mat4 | null;
-      /** Capture time since the last measurement in ms, zero during blend. */
+      /** Capture time since the last measurement in ms. */
       carriedMs?: number;
       /** the intrinsics this frame was solved with */
       intrinsics: CameraIntrinsics;
@@ -505,7 +507,13 @@ export interface TrackerOptions {
   /** detector settings passed to the worker */
   detector?: Pick<
     WorkerOptions,
-    'decimate' | 'maxCorrectedBits' | 'minContrast' | 'edgeGamma' | 'roi' | 'quickPan'
+    | 'decimate'
+    | 'maxCorrectedBits'
+    | 'minContrast'
+    | 'edgeGamma'
+    | 'roi'
+    | 'quickPan'
+    | 'quickPanDeadlineMs'
   >;
   /** read test videos' frame-index strip (§9.2) */
   debug?: boolean;
@@ -549,9 +557,9 @@ export interface PoseEvent extends Event {
   readonly timestampMs: number;
   /** this frame's raw estimate; null if the frame gave none */
   readonly pose: BoardPose | null;
-  /** When present, smoothed uses gyro carry or the transition back to tags. */
-  readonly gyro?: 'carried' | 'blending';
-  /** Capture time since the last tag pose in ms during gyro carry, zero on blend. */
+  /** When present, smoothed uses gyro carry. */
+  readonly gyro?: 'carried';
+  /** Capture time since the last tag pose in ms during gyro carry. */
   readonly carriedMs?: number;
   /**
    * filtered `boardFromCamera` (GL, mm, column-major); holds the last value
