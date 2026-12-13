@@ -7,6 +7,7 @@ import { PerspectiveCamera, Scene } from 'three';
 import { MatarThree } from '../three/matar-three.js';
 import { describe, expect, it } from 'vitest';
 import { FakeMediaDevices, domError } from '../camera/__tests__/fake-media.js';
+import { mulberry32 } from '../synth/index.js';
 import { FrameProcessor } from '../worker/process.js';
 import { defaultStages } from '../worker/stages.js';
 import type {
@@ -260,14 +261,14 @@ async function motionTracker(gyro = true, smoothing?: TrackerOptions['smoothing'
   const poses: PoseEvent[] = [];
   tracker.addEventListener('pose', (e) => poses.push(e as PoseEvent));
   await tracker.start();
-  let raw: BoardPose | null = null;
+  let raw: BoardPose | 'failed' | null = null;
   const processor = new FrameProcessor(
     {
       ...defaultStages,
       createDetector: () => ({
         detect: () =>
           raw
-            ? raw.usedTagIds.map((id) => ({
+            ? (raw === 'failed' ? [0] : raw.usedTagIds).map((id) => ({
                 id,
                 corners: [
                   [0, 0],
@@ -283,7 +284,7 @@ async function motionTracker(gyro = true, smoothing?: TrackerOptions['smoothing'
       }),
       estimatePose(_tags, _board, _intrinsics, _previous, _options, history) {
         if (history) history.resolved = true;
-        return raw;
+        return raw === 'failed' ? null : raw;
       },
     },
     BOARD,
@@ -291,7 +292,7 @@ async function motionTracker(gyro = true, smoothing?: TrackerOptions['smoothing'
     { motion, fovPriorDeg: 65, autoFocal: false, debug: false, rollingShutter: false },
   );
   const gray = { width: 640, height: 480, data: new Uint8Array(0) };
-  function frame(t: number, measurement: BoardPose | null, shownMs = t) {
+  function frame(t: number, measurement: BoardPose | 'failed' | null, shownMs = t) {
     raw = measurement;
     emit({ timeStamp: t, rotationRate: { alpha: 0, beta: 0, gamma: 125 } } as DeviceMotionEvent);
     h.video.tick(shownMs, t / 1000, t);
@@ -308,12 +309,18 @@ async function motionTracker(gyro = true, smoothing?: TrackerOptions['smoothing'
 
 async function drawSequence(
   gyro: boolean,
-  xs: (number | null)[],
+  xs: (number | 'failed' | null)[],
   {
     smoothing,
     live,
     skip,
-  }: { smoothing?: TrackerOptions['smoothing']; live?: boolean; skip?: number },
+    mutateFirst,
+  }: {
+    smoothing?: TrackerOptions['smoothing'];
+    live?: boolean;
+    skip?: number;
+    mutateFirst?: boolean;
+  },
 ) {
   const { tracker, frame, video } = await motionTracker(gyro, smoothing);
   const camera = new PerspectiveCamera();
@@ -333,7 +340,7 @@ async function drawSequence(
   const draws = [];
   for (const [i, x] of xs.entries()) {
     const t = 100 + i * 32;
-    const e = frame(t, x === null ? null : { ...pose(x), usedTagIds: [0, 1] });
+    const e = frame(t, typeof x === 'number' ? { ...pose(x), usedTagIds: [0, 1] } : x);
     if (i === skip) continue;
     if (live && i === xs.length - 1) video.tick(t + 32);
     const update = ar.update();
@@ -344,6 +351,7 @@ async function drawSequence(
       smoothed: e?.smoothed,
       gyro: e?.gyro,
     });
+    if (mutateFirst && i === 0 && e?.smoothed) e.smoothed[12] = 99;
   }
   ar.dispose();
   tracker.stop();
@@ -351,6 +359,48 @@ async function drawSequence(
 }
 
 describe('tracker', () => {
+  it('returns to the visual hold when a decode ends active carry without a fit', async () => {
+    const draws = await drawSequence(true, [0, null, 'failed', null, 1], {});
+    expect(draws.map((d) => d.tracking)).toEqual([true, true, true, true, true]);
+    expect(draws.filter((d) => d.gyro).map((d) => d.frameId)).toEqual([2]);
+    expect(draws[2]?.smoothed).toEqual(draws[0]?.smoothed);
+  });
+
+  it('matches visual tracking across random decodes, failed fits and blanks (seed 305)', async () => {
+    const random = mulberry32(305);
+    const xs = Array.from({ length: 512 }, () => {
+      const r = random();
+      return r < 0.4 ? r * 10 : r < 0.6 ? ('failed' as const) : null;
+    });
+    // Match the hold to the carry limit so expiry also agrees on long gaps.
+    const options = { smoothing: { lostAfterMs: 150 } };
+    const visual = await drawSequence(false, xs, options);
+    const gyro = await drawSequence(true, xs, options);
+    for (const [i, draw] of gyro.entries()) {
+      expect(draw.tracking, `frame ${i}`).toBe(visual[i]?.tracking);
+    }
+  });
+
+  it('keeps a failed fit lost after carry already expired', async () => {
+    const draws = await drawSequence(
+      true,
+      [0, null, null, null, null, null, 'failed', null, 1],
+      {},
+    );
+    expect(draws.slice(-4).map((d) => d.tracking)).toEqual([false, false, false, true]);
+  });
+
+  it('isolates the live hold from edits to a drawn smoothed matrix', async () => {
+    const xs = [1, null, 1];
+    const options = { live: true, mutateFirst: true };
+    const visual = await drawSequence(false, xs, options);
+    const gyro = await drawSequence(true, xs, options);
+    expect(gyro[0]?.smoothed?.[12]).toBe(99);
+    expect(gyro[1]?.gyro).toBe('carried');
+    expect(visual.at(-1)?.x).toBeCloseTo(1);
+    expect(gyro.at(-1)?.x).toBeCloseTo(1);
+  });
+
   it.each([
     { blanks: 5, smoothing: undefined },
     { blanks: 1, smoothing: false as const },

@@ -188,7 +188,8 @@ class TrackerImpl extends EventTarget implements Tracker {
   private readonly filter: OneEuroPoseFilter | null;
   private readonly motion?: MotionRing;
   #resetPrediction = false;
-  #gyroGap = false;
+  #carrying = false;
+  #gyroLost = false;
   #removeMotion?: () => void;
   private frameId = 0;
   private inFlight: number | null = null;
@@ -578,10 +579,16 @@ class TrackerImpl extends EventTarget implements Tracker {
       this.filter?.reset(); // new orientation: the old pose isn't comparable
     }
     const raw = msg.pose?.boardFromCamera ?? null;
-    // Once gyro takes over a gap, even a source reset must not reveal the old hold.
-    this.#gyroGap = msg.gyroPose !== undefined || (this.#gyroGap && !raw);
+    // A decode ends carry even if fitting fails. Only a fit clears display
+    // loss, including a blank after a reset that dropped the worker's anchor.
+    const gyro = msg.gyroPose;
+    this.#gyroLost =
+      gyro === null ||
+      (!gyro && !raw && (this.#gyroLost || (this.#carrying && !msg.detections.length)));
+    this.#carrying = !!gyro;
+    const gap = this.#carrying || this.#gyroLost;
     const filter = this.filter;
-    const visual = filter ? filter.update(raw, t, this.#gyroGap) : raw;
+    const visual = filter ? filter.update(raw, t, gap) : raw;
     if (this.motion && raw && msg.detections.length && filter?.accepted === false)
       this.motion.rejectPrevious();
     const cam = this.camera;
@@ -611,10 +618,10 @@ class TrackerImpl extends EventTarget implements Tracker {
       frameId: msg.frameId,
       timestampMs: t,
       pose: msg.pose,
-      gyro: msg.gyroPose ? 'carried' : undefined,
+      gyro: gyro ? 'carried' : undefined,
       carriedMs: msg.carriedMs,
-      smoothed: this.#gyroGap ? (msg.gyroPose ?? null) : visual,
-      visualHold: this.#gyroGap ? visual : undefined,
+      smoothed: gap ? (gyro ?? null) : visual,
+      visualHold: gap ? visual : undefined,
       detections: msg.detections,
       intrinsics: msg.intrinsics,
       stats,

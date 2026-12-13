@@ -35,25 +35,6 @@ import {
 } from '../math/rotation.js';
 import type { Mat4, OneEuroParams, PoseFilter, PoseFilterOptions } from '../types.js';
 
-/** Defaults of `createPoseFilter` (ARCHITECTURE.md §5.6; to be tuned on device). */
-const POSE_FILTER_DEFAULTS: {
-  position: OneEuroParams;
-  rotation: OneEuroParams;
-  dCutoffHz: number;
-  jumpMm: number;
-  jumpDeg: number;
-  jumpFrames: number;
-  lostAfterMs: number;
-} = {
-  position: { minCutoffHz: 1.5, beta: 0.1 }, // beta: Hz per mm/s
-  rotation: { minCutoffHz: 1.5, beta: 20 }, // beta: Hz per rad/s
-  dCutoffHz: 1,
-  jumpMm: 20,
-  jumpDeg: 5,
-  jumpFrames: 3,
-  lostAfterMs: 300,
-};
-
 /** One Euro smoothing factor for a cutoff (Hz) and a time step (s). */
 function oneEuroAlpha(cutoffHz: number, dtS: number): number {
   return 1 / (1 + 1 / (2 * Math.PI * cutoffHz * dtS));
@@ -73,7 +54,8 @@ export class OneEuroPoseFilter implements PoseFilter {
   readonly #jumpFrames: number;
   readonly #lostAfterMs: number;
 
-  #last: Mat4 | null = null;
+  #has = false;
+  readonly #hold = new Float64Array(16);
   /** filtered position (mm) and rotation (quaternion [x, y, z, w]) */
   private readonly x = new Float64Array(3);
   private readonly q = new Float64Array(4);
@@ -98,18 +80,18 @@ export class OneEuroPoseFilter implements PoseFilter {
   private readonly r = new Float64Array(9);
 
   constructor(o: PoseFilterOptions) {
-    const d = POSE_FILTER_DEFAULTS;
-    this.pos = { ...d.position, ...o.position };
-    this.rot = { ...d.rotation, ...o.rotation };
-    this.#dCutoffHz = o.dCutoffHz ?? d.dCutoffHz;
-    this.#jumpMm = o.jumpMm ?? d.jumpMm;
-    this.#jumpRad = ((o.jumpDeg ?? d.jumpDeg) * Math.PI) / 180;
-    this.#jumpFrames = Math.max(1, o.jumpFrames ?? d.jumpFrames);
-    this.#lostAfterMs = o.lostAfterMs ?? d.lostAfterMs;
+    // Defaults from ARCHITECTURE.md §5.6.
+    this.pos = { minCutoffHz: 1.5, beta: 0.1, ...o.position }; // beta: Hz per mm/s
+    this.rot = { minCutoffHz: 1.5, beta: 20, ...o.rotation }; // beta: Hz per rad/s
+    this.#dCutoffHz = o.dCutoffHz ?? 1;
+    this.#jumpMm = o.jumpMm ?? 20;
+    this.#jumpRad = ((o.jumpDeg ?? 5) * Math.PI) / 180;
+    this.#jumpFrames = Math.max(1, o.jumpFrames ?? 3);
+    this.#lostAfterMs = o.lostAfterMs ?? 300;
   }
 
   reset(): void {
-    this.#last = null;
+    this.#has = false;
     this.accepted = false;
     this.#jumps = 0;
   }
@@ -118,12 +100,10 @@ export class OneEuroPoseFilter implements PoseFilter {
     if (!boardFromCamera) {
       this.accepted = false;
       if (timestampMs - this.#lastPoseMs > this.#lostAfterMs) this.reset();
-      // Gyro display needs the last visual sample even if its draw was skipped.
-      // Standalone callers still get an independent matrix on every update.
-      return this.#last && !reuseHold ? this.#output() : this.#last;
+      return this.#has ? (reuseHold ? this.#hold : this.#output()) : null;
     }
     this.#readRaw(boardFromCamera);
-    if (!this.#last) return this.#resetTo(timestampMs);
+    if (!this.#has) return this.#resetTo(timestampMs);
     this.#lastPoseMs = timestampMs;
 
     // jump gating
@@ -180,6 +160,7 @@ export class OneEuroPoseFilter implements PoseFilter {
   }
 
   #resetTo(timestampMs: number): Mat4 {
+    this.#has = true;
     this.x.set(this.rawX);
     this.q.set(this.rawQ);
     this.v.fill(0);
@@ -190,17 +171,19 @@ export class OneEuroPoseFilter implements PoseFilter {
     return this.#output(true);
   }
 
-  /** A new `boardFromCamera` (GL, mm, column-major) from the filter state. */
+  /** Write `boardFromCamera` (GL, mm, column-major) from the filter state. */
   #output(accepted = false): Mat4 {
     this.accepted = accepted;
+    const out = new Float64Array(16);
     const r = rotationFromQuat(this.q, this.r);
-    const out = new Float64Array(16); // returned to the caller, who may keep it
     for (let row = 0; row < 3; row++) {
       for (let col = 0; col < 3; col++) out[4 * col + row] = r[3 * row + col]!;
       out[12 + row] = this.x[row]!;
     }
     out[15] = 1;
-    this.#last = out;
+    // A caller may edit the published matrix after drawing. Keep a separate
+    // copy for gyro gaps so a blank needs no allocation or reconstruction.
+    if (accepted) this.#hold.set(out);
     return out;
   }
 }

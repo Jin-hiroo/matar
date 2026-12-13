@@ -695,15 +695,17 @@ an orientation change or a non-forward clock breaks the chain.
    unchanged. After carry starts, lost coverage or expiry ends tracking.
    The tracker keeps `smoothed` null until a visual fit arrives, even if
    the worker resets its predictions on a clock or frame source change.
-   A decode without a fit cannot restore an expired display.
+   A decode without a fit ends active carry with the ordinary visual
+   hold. It cannot restore an expired display.
    `maxCarryMs` defaults to 150 ms and cannot exceed 250 ms.
 4. During carry the visual filter still times its loss hold. The tracker
    supplies the predicted matrix as `smoothed` in both smoothing modes,
    leaves `pose` null and reports `gyro: 'carried'` and the capture age in
    `carriedMs`. During carry and the ensuing loss, `visualHold` gives the
    visual output that would have been displayed without gyro, including
-   null when the hold expires or smoothing is disabled. It reuses the
-   last filtered matrix. Outside this gap `visualHold` is undefined.
+   null when the hold expires or smoothing is disabled. The filter copies
+   each accepted output into a reusable buffer separate from published
+   `smoothed` matrices. Outside this gap `visualHold` is undefined.
    The next decode goes directly through the ordinary visual
    pipeline, including shutter and focal calibration, smoothing and spike
    checks. There is no return blend or confirmation scan.

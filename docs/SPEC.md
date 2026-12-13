@@ -70,6 +70,14 @@ The core never imports three.js. Everything returned is plain data (typed
 arrays / numbers). Importing `matar` has no side effects and touches no
 browser globals, so it is safe in server-side rendering.
 
+All listeners receive the same `pose` event. You can keep a filtered or
+gyro-carried `e.smoothed` matrix and edit it once all listeners and
+renderers have finished with the frame. With smoothing off, a visual
+fit uses the raw `e.pose.boardFromCamera` matrix. Copy raw matrices
+before editing them because inline tracking can use the previous fit.
+Treat `e.visualHold` as read-only and copy it before the next event if
+you need to keep it. The tracker reuses that buffer.
+
 ### Optional guided detection
 
 For module workers, `createTracker({ board, detector: { roi: true } })`
@@ -99,6 +107,8 @@ Missing or denied sensors leave the visual path available.
 - `gyro` turns the last accepted camera from decoded tags in place
   through short tag losses. Any decode ends prediction immediately. The
   usual visual filter, jump checks and scan schedule apply on return.
+  If a decode ends active prediction but yields no fit, the ordinary
+  visual hold applies. A failed fit cannot restore tracking after expiry.
   A rejected or ambiguous fit leaves the next gap without gyro carry.
   This includes a measurement held because its timestamp did not advance.
   A single tag needs a clear error advantage or a gravity tie-break. Set
