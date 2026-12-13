@@ -10,8 +10,9 @@ real blurred video still need device tests.
 
 ## Original decisions
 
-See [Gyro gap handling](#gyro-gap-handling-after-c5ba76f) for the current
-return behavior and measurements.
+See [Gyro gap handling](#gyro-gap-handling-after-c5ba76f) and
+[Visual holds and gyro expiry](#visual-holds-and-gyro-expiry-after-8f0da6c)
+for the current return behavior and measurements.
 
 - All four switches default off. The tracker forwards `detector.roi` and
   `detector.quickPan` only to the module worker, whose message transport
@@ -448,3 +449,84 @@ measurements do not establish a phone latency bound.
   fake camera had a pose on 64/64 late frames. Worst errors were
   0.40 mm and 0.063° with focal length 474.7 px. No physical phone
   was tested.
+
+## Visual holds and gyro expiry after 8f0da6c
+
+The tracker now reports the visual hold separately while gyro controls
+the display. It keeps display loss latched across worker resets until a
+visual fit arrives. The filter explicitly reports when it took a
+measurement. The renderer samples the visual hold on draws and clears
+velocity on visual loss, independently of carry. A queued event loses
+its motion timestamp on reset, replacing the separate stale-event set.
+
+### Regressions
+
+All seven new tracker cases failed against the archived `8f0da6c` build
+and passed after the changes. The tests run scripted fits through the
+frame processor, tracker and, for draw comparisons, three.js.
+
+- At 32 ms intervals, after 0, 1, 2 mm, five blanks and 0 mm, the
+  240 mm spike and following blank draw at -0.33 and -0.67 mm with
+  gyro on and off. With smoothing disabled or a 40 ms visual hold,
+  both paths clear the old velocity even during active carry.
+- Carry expires at 160 ms. A VideoFrame to canvas switch leaves the
+  192 ms blank lost. A fit at 224 ms resumes tracking and the next
+  blank carries again.
+- With 32 ms video lead, skipping the first 19 mm draw in the sequence
+  0, 1, 19, blank, 19 mm used to give 35.70 mm. Both paths now give
+  22.56 mm. With five blanks and no skipped draw they agree at 23.49 mm.
+- A repeated display timestamp leaves the filter holding 0.91 mm.
+  The unintegrated 19 mm fit no longer starts a carry on the next blank.
+- The earlier diagnostic loss, A4 scan counts (5 each), seed 74 mirror
+  and frozen-clock row-slip cases still pass.
+
+### Recording with all options off
+
+Node deep equality matched all 1,599 frames of
+`matar-recording-20261113-080939.json` on main `f354bf7`, `8f0da6c` and
+this revision, in default, raw and smoothed modes. Default and raw
+retained the SHA-256 above, 1,158 poses and 20 spikes. Rotate the three
+versions, warm up three times, then measure two sets of six replays
+each. In ms per frame, worker mean / median / p95 and mean wall time
+including simulated draws were as follows.
+
+| Set | Version | Worker                | Wall  |
+| --- | ------- | --------------------- | ----- |
+| 1   | Main    | 0.305 / 0.352 / 0.585 | 0.318 |
+| 1   | 8f0da6c | 0.162 / 0.179 / 0.393 | 0.175 |
+| 1   | Fixed   | 0.156 / 0.172 / 0.382 | 0.170 |
+| 2   | Main    | 0.319 / 0.356 / 0.614 | 0.331 |
+| 2   | 8f0da6c | 0.159 / 0.175 / 0.392 | 0.171 |
+| 2   | Fixed   | 0.165 / 0.180 / 0.407 | 0.178 |
+
+### Paired worker timings and verification
+
+A temporary `pnpm bench` case used both TypeScript builds and the same
+three scenes, warmups, frame counts and alternating order as the previous
+paired worker test. Mean / median / p95 / maximum worker time in ms.
+The last column is the median of paired differences, fixed minus baseline.
+
+| Set | Scene   | 8f0da6c                         | Fixed                           | Paired ms |
+| --- | ------- | ------------------------------- | ------------------------------- | --------- |
+| 1   | Default | 9.551 / 8.559 / 14.520 / 33.504 | 9.518 / 8.606 / 15.549 / 21.770 | -0.010    |
+| 2   | Default | 7.987 / 7.648 / 10.260 / 15.923 | 7.974 / 7.649 / 9.872 / 18.047  | -0.006    |
+| 1   | Steady  | 1.103 / 0.574 / 7.855 / 12.614  | 1.087 / 0.580 / 7.861 / 10.194  | -0.003    |
+| 2   | Steady  | 1.206 / 0.588 / 8.050 / 16.851  | 1.213 / 0.588 / 8.003 / 15.387  | -0.003    |
+| 1   | Pan     | 4.704 / 5.065 / 9.504 / 18.449  | 4.650 / 5.067 / 9.271 / 15.319  | +0.003    |
+| 2   | Pan     | 4.387 / 4.772 / 8.747 / 16.717  | 4.529 / 4.767 / 8.922 / 36.315  | +0.022    |
+
+Both builds ran 320, 20 and 400 full scans per set respectively and
+recovered all 160 blurs and carried all 160 blanks. The second pan
+set had a higher peak and mean. The first set showed the opposite.
+The standalone minified workers matched byte for byte (SHA-256
+`bfaf1dd96d666eb0b81ee127723031016552ef74c9e9b67d0a2854ee36c83506`).
+These host timings show no consistent slowdown. Phone latency remains
+unmeasured.
+
+- `pnpm size` passed. Minified gzip bytes before / after were
+  45,005 / 44,994 for core plus worker, 3,271 / 3,238 for three.js
+  support and 29,276 / 29,276 for the worker alone.
+- Lint, typecheck, 482 tests in 41 files, all 17 Playwright tests and
+  the four standard benchmark cases passed. The fake camera produced a
+  pose on 62/62 late frames, with worst errors of 0.28 mm and 0.027°
+  and focal length 474.7 px.

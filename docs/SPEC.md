@@ -100,6 +100,7 @@ Missing or denied sensors leave the visual path available.
   through short tag losses. Any decode ends prediction immediately. The
   usual visual filter, jump checks and scan schedule apply on return.
   A rejected or ambiguous fit leaves the next gap without gyro carry.
+  This includes a measurement held because its timestamp did not advance.
   A single tag needs a clear error advantage or a gravity tie-break. Set
   `motion.maxCarryMs` to limit prediction (default 150 ms, maximum 250 ms).
   `motion.captureLagMs` estimates the display delay if capture time is
@@ -108,7 +109,11 @@ Missing or denied sensors leave the visual path available.
 - `e.pose` stays the raw tag fit or null. During prediction `e.smoothed`
   carries the camera, `e.gyro` is `'carried'` and `e.carriedMs` gives its age
   on the capture clock. Both three.js modes draw the carried pose.
-  Outside carry the optional event fields are absent or undefined.
+  When prediction expires or loses sensor coverage, tracking stays lost
+  until the next visual fit, even if the camera switches to canvas.
+  During prediction and the resulting loss, `e.visualHold` gives the
+  ordinary filter hold or null if it has ended or smoothing is off.
+  The renderer keeps the same visual history as with gyro disabled.
   A null `e.smoothed` ends tracking even if a diagnostic raw fit is present.
   `MatarThree.update().carriedMs` also covers ordinary holds and spikes.
 - `gravity` breaks ties between planar pose solutions. Pure-stage callers

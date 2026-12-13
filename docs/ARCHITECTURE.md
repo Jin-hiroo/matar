@@ -534,7 +534,8 @@ last pose; then the output is null and the filter resets. The tracker emits a
 `pose` event for every analysed frame: `pose` is that frame's raw estimate
 (null if none), `smoothed` the filter output. Apps (and `MatarThree`) treat
 `smoothed !== null` as tracking. `smoothing: false` → `smoothed` is the raw
-pose, no hold.
+pose, no hold. During a gyro gap (§5.8) the display can override this
+output while the visual filter continues on its usual clock.
 
 ### 5.7 Rolling shutter (`src/pose/shutter.ts`, worker)
 
@@ -676,9 +677,11 @@ an orientation change or a non-forward clock breaks the chain.
    A rotation rate is unnecessary. Linear acceleration can bias this cue.
 3. Every decode ends the current carry, even if fitting fails. A new
    anchor needs a successful fit from decoded tags that passes §5.6.
-   With one frame in flight, the next sensor batch can veto the saved
-   measurement before its first use. Without smoothing there is no filter
-   veto. A rejected or unresolved fit leaves no anchor for the next gap.
+   The filter reports acceptance only when it integrates a measurement
+   or resets to it. A jump held by the gate or a non-advancing timestamp
+   that leaves the pose unchanged cannot seed carry. With one frame in
+   flight, the next sensor batch vetoes any unaccepted measurement before
+   its first use. With smoothing off, the tracker accepts the raw fit.
    Multiple fitted tags suffice. With one tag, require a single viable
    solution, a decisive gravity tie-break (§5.2), or a runner-up RMS at
    least 1.5 times the best and at least the §5.2 noise floor (0.64 px)
@@ -689,12 +692,19 @@ an orientation change or a non-forward clock breaks the chain.
    local Rodrigues rotation into the last GL camera rotation. Keep the
    camera centre fixed in mm. Require two samples and coverage within
    40 ms throughout. Missing rates before a carry leave §5.6 and §7.2
-   unchanged. After a carry starts, lost coverage or expiry ends tracking.
+   unchanged. After carry starts, lost coverage or expiry ends tracking.
+   The tracker keeps `smoothed` null until a visual fit arrives, even if
+   the worker resets its predictions on a clock or frame source change.
+   A decode without a fit cannot restore an expired display.
    `maxCarryMs` defaults to 150 ms and cannot exceed 250 ms.
 4. During carry the visual filter still times its loss hold. The tracker
    supplies the predicted matrix as `smoothed` in both smoothing modes,
    leaves `pose` null and reports `gyro: 'carried'` and the capture age in
-   `carriedMs`. The next decode goes directly through the ordinary visual
+   `carriedMs`. During carry and the ensuing loss, `visualHold` gives the
+   visual output that would have been displayed without gyro, including
+   null when the hold expires or smoothing is disabled. It reuses the
+   last filtered matrix. Outside this gap `visualHold` is undefined.
+   The next decode goes directly through the ordinary visual
    pipeline, including shutter and focal calibration, smoothing and spike
    checks. There is no return blend or confirmation scan.
 
@@ -1067,7 +1077,7 @@ tag side off the row, in 1 of 400. A trusted pose can be that far off too, so
 one that is off the prediction leaves the velocity unconfirmed: the poses
 after it are held against the last poses as well as the prediction (as after
 a first or second pose), and a pose near the one before it drops it from the
-velocity. Poses more than 250 ms apart, a loss, a new
+velocity. Poses more than 250 ms apart, a visual loss, a new
 orientation (other intrinsics size) and a tracker state change (stop, pause,
 restart) start a new motion; pose events queued before then are shown with
 their own pose but add nothing to the velocity. `setBoard()`
@@ -1100,13 +1110,17 @@ of 1158 poses were still taken for spikes, all in quick pans, on frames where
 blur had left 1–6 tags; replayed with the trusted poses above, 20 are (18 from
 1–3 tags).
 
-**Carried poses.** A null `smoothed` means loss, even if the event has a
-diagnostic raw fit. Clear velocity on receipt and ignore the fit even
-when its draw is skipped or queued. With a gyro result (§5.8) both pose
-modes draw the predicted camera at capture time. The raw spike gate
-keeps its visual samples. In smoothed mode the held sample advances
-in time without taking the gyro rotation. Live mode adds the video lead to the
-reported age and leaves the carried camera at its capture pose.
+**Carried poses.** A null `smoothed` means display loss, even if the event
+has a diagnostic raw fit. Ignore that fit, including in queued draws.
+The visual output (`visualHold` when defined, otherwise `smoothed`) alone
+determines visual loss. Clear velocity on receipt of a visual loss even
+if the draw is skipped. A gyro carry can outlast the visual hold, or
+expire while it is still active. In either case the raw spike gate keeps
+exactly the visual history it would have without gyro. In smoothed mode
+a drawn hold samples the actual filtered matrix at that frame's time,
+even if the preceding fit was never drawn. Both pose modes display a
+gyro prediction directly at capture time. Live mode adds the video lead
+to its age and leaves the camera at its capture pose.
 Otherwise a frame without a pose of its own (and one whose pose was
 taken for a spike) is drawn with the last two poses carried on at constant
 velocity, for as long as the filter's loss hold keeps `tracking` true

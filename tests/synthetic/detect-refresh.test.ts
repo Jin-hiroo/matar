@@ -242,7 +242,7 @@ it('uses the same full scans after a gap with alternating pairs of depths', () =
       const { result } = p.process(image, i, t, frame, 0, 0, t, ring.read(t));
       const raw = result.pose?.boardFromCamera ?? null;
       filter.update(raw, t);
-      if (raw && filter.rejectedJump) ring.rejectPrevious();
+      if (raw && !filter.accepted) ring.rejectPrevious();
       if (image === blank) expect(!!result.gyroPose).toBe(gyro);
       else {
         expect(raw).toBeTruthy();

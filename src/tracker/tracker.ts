@@ -187,8 +187,9 @@ class TrackerImpl extends EventTarget implements Tracker {
   private source: FrameSource;
   private readonly filter: OneEuroPoseFilter | null;
   private readonly motion?: MotionRing;
-  private resetPrediction = false;
-  private removeMotion?: () => void;
+  #resetPrediction = false;
+  #gyroGap = false;
+  #removeMotion?: () => void;
   private frameId = 0;
   private inFlight: number | null = null;
   /** results of frames up to this ID were computed for the board before `setBoard` */
@@ -295,7 +296,7 @@ class TrackerImpl extends EventTarget implements Tracker {
     this._state = 'stopped';
     this.startGen++;
     this.stopLoop();
-    this.stopMotion();
+    this.#stopMotion();
     this.releaseCamera();
     for (const c of this.cleanups.splice(0)) c();
     if (this.port) {
@@ -394,7 +395,7 @@ class TrackerImpl extends EventTarget implements Tracker {
         if (!this.live(gen)) return;
         void this.applyExposure(camera, gen);
         this.filter?.reset();
-        this.resetSource();
+        this.#resetSource();
         this.updatePause();
       } catch (e) {
         if (!this.live(gen)) return;
@@ -548,12 +549,12 @@ class TrackerImpl extends EventTarget implements Tracker {
         );
         return;
       case 'fallback':
-        this.resetSource();
+        this.#resetSource();
         if (msg.frameId === this.inFlight) this.inFlight = null;
         this.source = this.env.canvasSource();
         return;
       case 'error':
-        if (msg.frameId !== undefined) this.resetSource();
+        if (msg.frameId !== undefined) this.#resetSource();
         if (msg.frameId !== undefined && msg.frameId === this.inFlight) this.inFlight = null;
         this.emitError(msg.code, msg.message);
         return;
@@ -577,11 +578,11 @@ class TrackerImpl extends EventTarget implements Tracker {
       this.filter?.reset(); // new orientation: the old pose isn't comparable
     }
     const raw = msg.pose?.boardFromCamera ?? null;
-    // Keep the visual filter on its ordinary clock even during carry.
-    let smoothed = msg.gyroPose;
-    if (smoothed === undefined) smoothed = this.filter ? this.filter.update(raw, t) : raw;
-    else this.filter?.expire(t);
-    if (this.motion && raw && msg.detections.length && this.filter?.rejectedJump)
+    // Once gyro takes over a gap, even a source reset must not reveal the old hold.
+    this.#gyroGap = msg.gyroPose !== undefined || (this.#gyroGap && !raw);
+    const filter = this.filter;
+    const visual = filter ? filter.update(raw, t, this.#gyroGap) : raw;
+    if (this.motion && raw && msg.detections.length && filter?.accepted === false)
       this.motion.rejectPrevious();
     const cam = this.camera;
     this.keeper?.frame(msg.brightness ?? null, t);
@@ -612,7 +613,8 @@ class TrackerImpl extends EventTarget implements Tracker {
       pose: msg.pose,
       gyro: msg.gyroPose ? 'carried' : undefined,
       carriedMs: msg.carriedMs,
-      smoothed,
+      smoothed: this.#gyroGap ? (msg.gyroPose ?? null) : visual,
+      visualHold: this.#gyroGap ? visual : undefined,
       detections: msg.detections,
       intrinsics: msg.intrinsics,
       stats,
@@ -748,9 +750,9 @@ class TrackerImpl extends EventTarget implements Tracker {
     } else {
       return;
     }
-    if (this.resetPrediction) {
+    if (this.#resetPrediction) {
       msg.resetPrediction = true;
-      this.resetPrediction = false;
+      this.#resetPrediction = false;
     }
     if (this.motion) msg.motion = this.motion.read(captureTimeMs);
     if (!msg.motion && (this.opts.detector?.roi || this.opts.detector?.quickPan))
@@ -766,15 +768,15 @@ class TrackerImpl extends EventTarget implements Tracker {
     return this._state === 'stopped';
   }
 
-  private resetSource(): void {
+  #resetSource(): void {
     this.motion?.reset();
-    this.resetPrediction = true;
+    this.#resetPrediction = true;
   }
 
-  private stopMotion(): void {
-    this.removeMotion?.();
-    this.removeMotion = undefined;
-    this.resetSource();
+  #stopMotion(): void {
+    this.#removeMotion?.();
+    this.#removeMotion = undefined;
+    this.#resetSource();
   }
 
   private setState(state: TrackerState): void {
@@ -783,8 +785,8 @@ class TrackerImpl extends EventTarget implements Tracker {
     this._state = state;
     const ring = this.motion;
     if (ring && state === 'running') {
-      this.removeMotion = this.env.onMotion?.((e) => ring.push(e, e.timeStamp));
-    } else if (ring || state === 'paused') this.stopMotion();
+      this.#removeMotion = this.env.onMotion?.((e) => ring.push(e, e.timeStamp));
+    } else if (ring || state === 'paused') this.#stopMotion();
     this.emitState(state, previous);
   }
 
