@@ -1,4 +1,4 @@
-# matar — Spec (the "what")
+# matar: Spec (the "what")
 
 ## 1. Purpose
 
