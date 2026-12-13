@@ -559,6 +559,9 @@ export interface PoseEvent extends Event {
   readonly pose: BoardPose | null;
   /** When present, smoothed uses gyro carry. */
   readonly gyro?: 'carried';
+  /** During gyro display or loss, the independent visual hold (GL boardFromCamera, mm,
+   * column-major), null when visually lost. Undefined when smoothed is already visual. */
+  readonly visualHold?: Mat4 | null;
   /** Capture time since the last tag pose in ms during gyro carry. */
   readonly carriedMs?: number;
   /**

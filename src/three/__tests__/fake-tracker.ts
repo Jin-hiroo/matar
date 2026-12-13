@@ -87,6 +87,7 @@ export class FakeTracker extends EventTarget implements Tracker {
     usedTagIds: readonly number[] = [],
     detections: readonly TagDetection[] = [],
     gyroMs?: number,
+    visualHold?: Mat4 | null,
   ): void {
     this.intrinsics = intrinsics;
     const e: PoseEvent = Object.assign(new Event('pose'), {
@@ -96,6 +97,7 @@ export class FakeTracker extends EventTarget implements Tracker {
         ? { boardFromCamera: raw, rmsErrPx: 0.1, usedTagIds: [...usedTagIds], rejectedTagIds: [] }
         : null,
       smoothed,
+      visualHold,
       gyro: gyroMs === undefined ? undefined : ('carried' as const),
       carriedMs: gyroMs,
       detections: [...detections],

@@ -124,7 +124,7 @@ describe('pose source', () => {
     const { tracker, camera, video, ar } = setup({ background: 'live', pose: 'smoothed' });
     tracker.pose(1, pose(0), K, pose(0), 32);
     ar.update();
-    tracker.pose(2, pose(0, 4), K, null, 64, 32, [], [], 32);
+    tracker.pose(2, pose(0, 4), K, null, 64, 32, [], [], 32, pose(0));
     video.present(80);
     expect(ar.update().carriedMs).toBe(48);
     tracker.pose(3, pose(2), K, pose(3), 96, 32);
