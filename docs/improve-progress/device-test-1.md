@@ -265,7 +265,7 @@ Findings 1 to 7 of `device-test-1-review.md`, on top of `aa41aaf`.
   3 warmups, median of 12 alternating runs: `aa41aaf` 0.2407, this
   change 0.2413 ms per frame.
 - Size (minified gzip): worker **29.88 / 30 kB** (was 29.76), core plus
-  worker 45.53 / 50 kB (45.46 before the binary search), three
+  worker 45.58 / 50 kB (a fresh build at 585af99, re-review finding 4), three
   3.24 / 8 kB. The worker has 0.12 kB left. Budget unchanged.
 - `npx vitest run`: 496 tests in 41 files passed. `npx tsc --noEmit -p .`
   is clean, and `npx eslint .` passes (excluding an untracked scratch

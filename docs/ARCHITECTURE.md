@@ -714,8 +714,9 @@ an orientation change or a non-forward clock breaks the chain.
    with the gyro off: such a carry would hardly turn and would end at
    `maxCarryMs`, before the hold would. The offset and gain restart at
    0 ms and 1 when the prediction clock switches between `captureTime` and
-   the display estimate, on a frame path change or camera restart, and on
-   a new board. Other clock breaks and orientation changes keep them: the
+   the display estimate, on every prediction reset the tracker requests
+   (a pause or resume, `stop`, a worker error on a frame, a frame path
+   change or a reopened camera), and on a new board. Other clock breaks and orientation changes keep them: the
    device timing stays the same. On the 2026-12 Android test the sensor matched the fits about
    90 ms before the display time (docs/improve-progress/device-test-1.md).
    Missing rates before a carry leave §5.6 and §7.2
