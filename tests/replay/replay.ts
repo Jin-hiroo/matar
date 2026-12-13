@@ -160,17 +160,19 @@ export function replay(rec: Recording, o: ReplayOptions = {}): ReplayedFrame[] {
     clockMs += f.dt ?? 0;
     // Approximate the grab by subtracting worker time from arrival. Only
     // feed samples available then, even when sweeping the lag offline.
+    // Time them by the event's own timeStamp, as the tracker does, when the
+    // recording has it (column 7, from 2026-12).
     if (ring) {
       while (nextSample < rec.motion.length) {
         const row = rec.motion[nextSample]!; // bounded by length
-        const [t, alpha, beta, gamma, x, y, z] = row;
+        const [t, alpha, beta, gamma, x, y, z, eventMs] = row;
         if (t === undefined || t > f.at - f.ms) break;
         ring.push(
           {
             rotationRate: { alpha, beta, gamma },
             accelerationIncludingGravity: { x, y, z },
           } as DeviceMotionEvent,
-          t,
+          eventMs ?? t,
         );
         nextSample++;
       }
@@ -191,7 +193,7 @@ export function replay(rec: Recording, o: ReplayOptions = {}): ReplayedFrame[] {
     lost = gyro === null || (!gyro && !raw && (lost || (carrying && !result.detections.length)));
     carrying = !!gyro;
     const gap = carrying || lost;
-    const visual = filter ? filter.update(raw, f.t) : raw;
+    const visual = filter ? filter.update(raw, f.t, gap) : raw;
     if (raw && result.detections.length && filter?.accepted === false) ring?.rejectPrevious();
     const smoothed = gap ? (gyro ?? null) : visual;
     out.push({
