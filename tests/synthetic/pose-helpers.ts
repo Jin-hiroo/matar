@@ -86,7 +86,7 @@ export function observe(
   return out;
 }
 
-export interface PoseError {
+interface PoseError {
   /** camera position error, mm */
   posMm: number;
   /** rotation error, degrees */
@@ -101,7 +101,7 @@ export function poseError(est: Mat4, truth: Mat4): PoseError {
 }
 
 /** Depth of a board point in the CV camera of `boardFromCamera` (GL), mm. */
-export function depthMm(boardFromCamera: Mat4, p: Vec3): number {
+function depthMm(boardFromCamera: Mat4, p: Vec3): number {
   const m = boardFromCamera;
   const dx = p[0] - m[12]!;
   const dy = p[1] - m[13]!;
