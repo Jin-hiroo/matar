@@ -41,9 +41,14 @@ export class PredictionClock {
     const direct = captureMs !== undefined && Number.isFinite(captureMs);
     const next = direct ? captureMs : previous + (dtMs ?? 0);
     const estimate = shownMs - lagMs;
-    const drifted = !direct && !(Math.abs(next - estimate) <= FRESH_MS);
-    this.timeMs = drifted ? estimate : next;
-    const continuous = !!dtMs && direct === this.#hasCapture && !drifted && next > previous;
+    const continuous =
+      !!dtMs &&
+      direct === this.#hasCapture &&
+      next > previous &&
+      (direct || Math.abs(next - estimate) <= FRESH_MS);
+    // A fallback clock starts at the new display estimate, even when the
+    // previous source's last timestamp happens to be within the drift limit.
+    this.timeMs = direct || continuous ? next : estimate;
     this.#hasCapture = direct;
     return continuous;
   }
