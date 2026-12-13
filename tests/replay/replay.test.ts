@@ -115,6 +115,36 @@ describe('session recording and replay', () => {
     expect(predicted[8]?.drawn.kind).toBe('measured');
   });
 
+  it('times motion samples by the event timeStamp column when the recording has one', () => {
+    const pose = panPath(520, 30, 12, 0.8);
+    const session = simulateSession({
+      pose,
+      seconds: 0.5,
+      latencyMs: 70,
+      latencyJitterMs: 0,
+      intrinsics: K_TRUE,
+      rollingShutter: false,
+      readout: { axis: 'y', readoutMs: 0 },
+      noisePx: 0,
+    });
+    const rec = saved(session);
+    for (const f of rec.frames.slice(5, 8)) f.tags = [];
+    const motion = {
+      gyro: true,
+      captureLagMs: rec.frames[0]!.t - (SESSION_T0 + session.capturedAt(0)),
+      maxCarryMs: 50,
+    };
+    const exact = replay(rec, { motion })[5]?.drawn.boardFromCamera;
+    // the same events handed to the page 1 ms after their timeStamp
+    for (const row of rec.motion) {
+      row.push(row[0]!); // `!`: seven numbers
+      row[0]! += 1;
+    }
+    const stamped = replay(rec, { motion })[5]?.drawn.boardFromCamera;
+    if (!exact || !stamped) throw new Error('missing carry');
+    expect(poseDifference(stamped, exact).rad).toBeLessThan(1e-12);
+  });
+
   it('shows what a setting changes: without the rolling-shutter correction the cube’s top is further off', () => {
     const pose = handHeld(QUICK, 5);
     const s = simulateSession({ pose, seconds: 10 });
