@@ -119,6 +119,14 @@ export interface Recording {
     /** `?edgeGamma=`; null: the detector's default */
     edgeGamma: number | null;
     inline: boolean;
+    /** Tracking switches after expanding `?fast`. Absent in older recordings. */
+    roi?: boolean;
+    quickPan?: boolean;
+    quickPanDeadlineMs?: number;
+    gyro?: boolean;
+    gravity?: boolean;
+    /** `?gyro=<ms>` prediction limit, independent of the visibility limit below. */
+    maxCarryMs?: number;
     /**
      * `?carry=`: content was hidden once the drawn camera had been carried on
      * longer than this without a pose of its own, ms; absent (recordings

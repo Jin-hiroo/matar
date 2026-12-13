@@ -132,6 +132,13 @@ pose of its own (ms). `?inline` runs without a worker,
 `?debug` adds a thumbnail of the analysed frame, `?bg=video` uploads the `<video>`
 instead of the `VideoFrame`.
 
+For phone tests, `?roi` searches near predicted tag edges and `?quickpan` tries to recover
+a pose from blurred tag outlines. Both require the module worker. Use `?quickpan=20` to
+raise the deadline for starting recovery from 12 to 20 ms (values above 1 set it in ms).
+`?gyro` follows short turns when tags disappear. `?gravity` helps choose between poses
+on a horizontal, face-up mat. `?fast` enables all four. See the
+[phone checks](docs/DEVICE-TESTS.md#platform-checks) for how to compare runs.
+
 ## Status
 
 All maths and vision stages are covered by synthetic tests with explicit tolerances

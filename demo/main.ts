@@ -29,6 +29,10 @@
  * (with `?exposure=`: show the flash of the first short exposure instead of
  * drawing those frames as bright as the automatic ones, demo/flash.ts; not
  * with `bg=live`),
+ * `?roi` (search predicted tag edges), `?quickpan` (recover from blurred
+ * outlines, `?quickpan=20` sets a 20 ms deadline), both module worker only,
+ * `?gyro` (carry through brief losses), `?gravity` (resolve ties on a flat,
+ * face-up mat), `?fast` (all four),
  * `?fresh` (forget the saved calibration). The focal length the tracker
  * measures is saved in `localStorage` with the camera's label; the next
  * Start opens that camera and begins from it (`TrackerOptions.intrinsics`),
@@ -93,9 +97,33 @@ const exposureReqMs = Number(params.get('exposure'));
 const edgeGamma = Number(params.get('edgeGamma'));
 /** `?rs=0`: no rolling-shutter correction (`rollingShutter: false`) */
 const rollingShutter = params.get('rs') !== '0';
+/** `?fast` enables all four switches. An explicit `=0` still turns one off. */
+const fast = params.has('fast') && params.get('fast') !== '0';
+function enabled(name: string): boolean {
+  return params.has(name) ? params.get(name) !== '0' : fast;
+}
+const roi = enabled('roi');
+const quickPan = enabled('quickpan');
+const deadline = Number(params.get('quickpan'));
+const quickPanDeadlineMs = deadline > 1 && Number.isFinite(deadline) ? deadline : undefined;
 /** Opt-in rear-camera motion cues. The recorder requests permission in Start. */
-const gyro = params.has('gyro') && params.get('gyro') !== '0';
-const gravity = params.has('gravity') && params.get('gravity') !== '0';
+const gyro = enabled('gyro');
+const gravity = enabled('gravity');
+const gyroMs = Number(params.get('gyro'));
+const maxCarryMs = gyroMs > 1 ? gyroMs : undefined;
+
+// Expand the shorthand once. Inline fallback skips both detector switches.
+const motionFlags = [gyro && (maxCarryMs ? `gyro=${maxCarryMs}` : 'gyro'), gravity && 'gravity'];
+const trackingFlags = {
+  module: [
+    roi && 'roi',
+    quickPan && (quickPanDeadlineMs ? `quickpan=${quickPanDeadlineMs}` : 'quickpan'),
+    ...motionFlags,
+  ]
+    .filter(Boolean)
+    .join(' '),
+  inline: motionFlags.filter(Boolean).join(' '),
+};
 /**
  * `?centre=dx,dy`: the lens centre to start from, px from the image centre
  * (+ = right, down), set on the saved calibration (the frame size comes from
@@ -255,11 +283,7 @@ async function start(): Promise<void> {
   calibrationNote = startNote;
   const tracker = createTracker({
     board,
-    motion: {
-      gyro,
-      gravity,
-      maxCarryMs: Number(params.get('gyro')) > 1 ? Number(params.get('gyro')) : undefined,
-    },
+    motion: { gyro, gravity, maxCarryMs },
     worker: inline ? false : undefined,
     debug,
     ...(fovDeg > 10 && fovDeg < 170 ? { fovPriorDeg: fovDeg } : {}),
@@ -268,7 +292,12 @@ async function start(): Promise<void> {
       ...restore?.camera,
       ...(exposureReqMs > 0 ? { maxExposureMs: exposureReqMs } : {}),
     },
-    ...(edgeGamma > 0 ? { detector: { edgeGamma } } : {}),
+    detector: {
+      ...(edgeGamma > 0 ? { edgeGamma } : {}),
+      roi,
+      quickPan,
+      quickPanDeadlineMs,
+    },
     rollingShutter,
   });
   tracker.addEventListener('intrinsics', (e) => {
@@ -368,7 +397,7 @@ async function start(): Promise<void> {
     history.replaceState(null, '', `?${params.toString()}`);
   });
   copyButton.addEventListener('click', () => {
-    const text = report.text(reportContext(video), performance.now());
+    const text = report.text(reportContext(video, last), performance.now());
     reportBox.value = text;
     const copied =
       navigator.clipboard?.writeText(text) ?? Promise.reject(new Error('no clipboard'));
@@ -659,12 +688,13 @@ function jitterMm(p: [number, number, number][]): number | null {
   return Math.sqrt(ss / p.length);
 }
 
-function reportContext(video: HTMLVideoElement): ReportContext {
+function reportContext(video: HTMLVideoElement, last: PoseEvent | null): ReportContext {
   const s = window.screen;
   return {
     bg,
     pose: poseKind,
     query: location.search,
+    flags: trackingFlags[last?.stats.worker ?? (inline ? 'inline' : 'module')],
     edgeGamma: edgeGamma > 0 ? edgeGamma : null,
     rollingShutter,
     calibration: calibrationNote + firstEstimateNote,
@@ -677,7 +707,8 @@ function reportContext(video: HTMLVideoElement): ReportContext {
 
 /** What a saved recording says about the session (demo/recording.ts). */
 function recordingContext(video: HTMLVideoElement, last: PoseEvent | null): RecordingContext {
-  const ctx = reportContext(video);
+  const ctx = reportContext(video, last);
+  const moduleWorker = last ? last.stats.worker === 'module' : !inline;
   return {
     page: location.pathname + location.search,
     device: ctx.device,
@@ -690,6 +721,12 @@ function recordingContext(video: HTMLVideoElement, last: PoseEvent | null): Reco
       exposureMs: exposureReqMs > 0 ? exposureReqMs : null,
       edgeGamma: edgeGamma > 0 ? edgeGamma : null,
       inline,
+      roi: moduleWorker && roi,
+      quickPan: moduleWorker && quickPan,
+      quickPanDeadlineMs: moduleWorker ? quickPanDeadlineMs : undefined,
+      gyro,
+      gravity,
+      maxCarryMs,
       carryMs,
     },
     camera: {
@@ -827,6 +864,7 @@ function hudText(
   return [
     `camera  ${s.camera.label || '?'} (${s.camera.lens})`,
     `inputs  ${s.camera.devices.join(' | ') || '-'}`,
+    ...(trackingFlags[s.worker] ? [`flags   ${trackingFlags[s.worker]}`] : []),
     `fps ${s.fps.toFixed(1)}  worker ${s.workerMs.toFixed(1)} ms (${s.worker})  render ${renderMs.toFixed(1)} ms`,
     `stages  gray ${t.gray.toFixed(1)}  detect ${t.detect.toFixed(1)}  pose ${t.pose.toFixed(1)}  focal ${t.focal.toFixed(1)} ms`,
     `delay   bg ${ms(bgAgeMs)} ms, pose ${ms(poseAgeMs)} ms old at render (bg ${bg}, pose ${poseKind})`,

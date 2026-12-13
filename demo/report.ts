@@ -190,6 +190,8 @@ export interface ReportContext {
   pose: string;
   /** the page's URL options (`location.search`), '' if none */
   query: string;
+  /** Tracking switches after expanding `?fast` and accounting for the worker in use. */
+  flags?: string;
   /** where the demo's focal length came from (a saved calibration or none) */
   calibration: string;
   device: string;
@@ -713,6 +715,7 @@ export class Report {
     const lines = [
       `matar demo report (last ${(WINDOW_MS / 1000).toFixed(0)} s)`,
       `mode     bg ${ctx.bg}, pose ${ctx.pose}, worker ${e ? e.stats.worker : '-'}, url ${ctx.query || '-'}`,
+      ...(ctx.flags ? [`flags    ${ctx.flags}`] : []),
       `device   ${ctx.device}`,
       `screen   ${ctx.screen}`,
     ];

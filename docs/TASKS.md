@@ -378,6 +378,16 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       any flicker or colour change after Start, and the ISO it settles at;
       a recording.
       Done 2026-12-08: "looks good" (no recording; DEVICE-TESTS.md).
+- [ ] **DV10** ROI / quick pan on both phones with `?roi&quickpan&debug`:
+      compare HUD `worker` ms/frame with no flags at the same spot, then
+      repeat Pan (DEVICE-TESTS.md). Does the cube stay visible through fast
+      pans? Does it ever jump to the wrong place?
+- [ ] **DV11** Gyro carry on both phones with `?gyro&gravity`: allow motion
+      access, turn slowly and cover all tags with a hand for a moment. Does
+      the cube follow briefly and then disappear without drifting? On iOS,
+      does the permission prompt appear only after tapping Start?
+- [ ] **DV12** All on with `?fast` on both phones: compare smoothness with
+      no flags and note any visible stutter.
 
 ## Later (not v0.1)
 
