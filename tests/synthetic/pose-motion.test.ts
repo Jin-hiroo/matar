@@ -37,6 +37,7 @@ function timedMotion(options: MotionOptions) {
       return motion.begin(batch, angle, clock.timeMs);
     },
     finish: motion.finish.bind(motion),
+    motion,
   };
 }
 
@@ -442,5 +443,68 @@ describe('DeviceMotion cues', () => {
     }
     expect(motion.begin(ring.read(160), 90, 230, 40)).toBeUndefined();
     expect(motion.begin(ring.read(280), 90, 350, 120)).toBeUndefined();
+  });
+
+  /**
+   * Frames captured every 33.33 ms but stamped 120 ms later (display time,
+   * no captureTime); the sensor's readings arrive 30 ms after the turn they
+   * measure, so they line up 90 ms before the frame clock. `rollDeg(t)` is the
+   * camera's roll about its axis at true time t (ms); `fits(i)` whether frame
+   * i decodes and which roll its fit shows.
+   */
+  function lateSensor(
+    rollDeg: (t: number) => number,
+    fits: (i: number, t: number) => number | null,
+  ) {
+    const motion = timedMotion({ gyro: true });
+    const ring = new MotionRing({ gyro: true });
+    let pushed = 0;
+    const out: { carried: Mat4 | null | undefined; truth: Mat4 }[] = [];
+    for (let i = 0; i < 40; i++) {
+      const t = 1000 + (100 * i) / 3;
+      const shown = t + 120;
+      // readings every 10 ms, arriving 30 ms late, up to the grab 10 ms before display
+      for (; 1000 - 200 + pushed * 10 + 30 <= shown - 10; pushed++) {
+        const tau = 1000 - 200 + pushed * 10;
+        const rate = (rollDeg(tau + 0.5) - rollDeg(tau - 0.5)) * 1000;
+        ring.push(sample(0, 0, rate), tau + 30);
+      }
+      motion.begin(ring.read(), 0, shown, i ? 100 / 3 : null);
+      const fit = fits(i, t);
+      const carried = motion.finish(fit === null ? undefined : rollPose(start, fit), fit !== null);
+      out.push({ carried, truth: rollPose(start, rollDeg(t)) });
+    }
+    return { out, motion: motion.motion };
+  }
+
+  it('times a late sensor against consecutive fits and carries at that offset', () => {
+    // a shake: ±10° at 2.5 Hz, so a 90 ms timing error turns the wrong way
+    const roll = (t: number) => 10 * Math.sin((2 * Math.PI * (t - 1000)) / 400);
+    const { out, motion } = lateSensor(roll, (i, t) => (i === 30 ? null : roll(t)));
+    expect(motion.offsetMs).toBe(90);
+    expect(motion.gain).toBeCloseTo(1, 2);
+    const gap = out[30]!;
+    if (!gap.carried) throw new Error('no carry');
+    expect(poseError(gap.carried, gap.truth).rotDeg).toBeLessThan(0.2);
+    // the hold it replaces
+    expect(poseError(rollPose(start, roll(1000 + 2900 / 3)), gap.truth).rotDeg).toBeGreaterThan(2);
+  });
+
+  it('scales a carry by how much of the sensed turn the fits show', () => {
+    const roll = (t: number) => (60 * (t - 1000)) / 1000; // the phone, 60°/s
+    // until frame 20 the sheet turns with the phone; then at half its rate
+    const split = 1000 + 2000 / 3;
+    const sheet = (t: number) => (t < split ? 0 : (roll(t) - roll(split)) / 2);
+    const { out, motion } = lateSensor(roll, (i, t) => (i === 15 || i === 35 ? null : sheet(t)));
+    const held = out[15]!.carried;
+    if (!held) throw new Error('no carry');
+    expect(poseError(held, rollPose(start, 0)).rotDeg).toBeLessThan(1e-6);
+    expect(motion.gain).toBeGreaterThan(0.35);
+    expect(motion.gain).toBeLessThan(0.55);
+    const back = out[35]!.carried;
+    if (!back) throw new Error('no carry');
+    const truth = rollPose(start, sheet(1000 + 3500 / 3));
+    const hold = poseError(rollPose(start, sheet(1000 + 3400 / 3)), truth).rotDeg;
+    expect(poseError(back, truth).rotDeg).toBeLessThan(0.3 * hold);
   });
 });

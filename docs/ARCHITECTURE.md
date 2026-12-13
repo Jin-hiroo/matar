@@ -691,7 +691,22 @@ an orientation change or a non-forward clock breaks the chain.
    capture interval. Split at sample midpoints and right-multiply each
    local Rodrigues rotation into the last GL camera rotation. Keep the
    camera centre fixed in mm. Require two samples and coverage within
-   40 ms throughout. Missing rates before a carry leave §5.6 and §7.2
+   40 ms throughout. The integration window sits `offsetMs` before the
+   prediction clock and the turn is scaled by `gain` (0 to 1), both fitted
+   to the anchors: whenever an anchor follows another anchor (not a carry)
+   within 100 ms, integrate the samples over their interval at each offset
+   from −30 to 150 ms in 15 ms steps and compare the small-angle turn
+   vectors (rad) with the turn between the two fits. Pairs where every
+   turn stays under 0.3° are skipped, and pairs whose fits differ by over
+   10° (a bad fit) too. Sums decay by 0.9 per pair. The offset with the
+   least squared difference at full gain wins (0 on ties, the start). The
+   gain is √(Σ fitted² / Σ sensed²) at that offset, capped at 1, and 0
+   unless the turns point the same way. Below 1 it means the sheet turned
+   with the phone, so part of the sensed turn is not relative to the sheet.
+   A ratio of sizes, unlike a regression slope, isn't shrunk by timing
+   noise. On the 2026-12 Android test the sensor matched the fits about
+   90 ms before the display time (docs/improve-progress/device-test-1.md).
+   Missing rates before a carry leave §5.6 and §7.2
    unchanged. After carry starts, lost coverage or expiry ends tracking.
    The tracker keeps `smoothed` null until a visual fit arrives, even if
    the worker resets its predictions on a clock or frame source change.

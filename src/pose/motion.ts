@@ -3,6 +3,11 @@
  * column-major GL boardFromCamera (mm) in place by Rodrigues increments.
  * Gravity supplies camera up for a level mat. Only tag poses may start a
  * prediction. Capture times or shutter intervals drive the carry.
+ * Consecutive tag fits time the sensor against the frames: a carry reads
+ * the samples at the offset whose turns matched recent fits best, scaled by
+ * how large the fitted turns were against the sensed ones (0 to 1: below 1
+ * while the sheet moves with the phone, so not all the turn the sensor sees
+ * is relative to the sheet).
  * Mat3 scratch is row-major. Non-null assertions index fixed-size vectors
  * and seven-number rows within the sample ring.
  */
@@ -17,6 +22,14 @@ const DEG = Math.PI / 180;
 const FRESH_MS = 40;
 export const MOTION_ROWS = 32;
 export const MOTION_STRIDE = 7;
+/** Sample offsets tried against tag fits, ms before the prediction clock. 0 first: it wins ties. */
+const OFFSETS_MS = [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, -15, -30];
+const OFFSETS = OFFSETS_MS.length;
+/** Squared turns, rad²: pairs that all stay under 0.3° say nothing about timing; over 10° is a bad fit. */
+const QUIET = (0.3 * DEG) ** 2;
+const SPIKE = (10 * DEG) ** 2;
+/** Weight of the previous pairs at each new one. */
+const DECAY = 0.9;
 
 /** Internal frame feedback. Only one measurement can await the tracker gate. */
 export interface MotionBatch extends MotionSamples {
@@ -73,6 +86,22 @@ export class PoseMotion {
   readonly #last = new Float64Array(16);
   #lastMs = NaN;
   ageMs = 0;
+  /**
+   * Per offset: this pair's sensed turn · fitted turn, sensed turn² and
+   * squared difference at full gain, then their decayed sums (rad²).
+   */
+  readonly #pair = new Float64Array(3 * OFFSETS);
+  readonly #sums = new Float64Array(3 * OFFSETS);
+  /** Decayed sum of fitted turn², rad². */
+  #fittedSum = 0;
+  readonly #trial = new Float64Array(16);
+  /** Small-angle turn vectors (rad): fitted, sensed. */
+  readonly #fitted: Vec3 = [0, 0, 0];
+  readonly #sensed: Vec3 = [0, 0, 0];
+  /** Sample offset a carry uses, ms. */
+  offsetMs = 0;
+  /** Fraction of the sensed turn a carry applies, 0 to 1. */
+  gain = 1;
 
   constructor(private readonly options: MotionOptions) {
     this.history = { disagreements: 0, useFloor: !!options.gravity, resolved: false };
@@ -146,6 +175,8 @@ export class PoseMotion {
     if (!this.#samples.count || !(this.#limitMs > 0)) return;
     // A decode always ends the gap, even if the fit failed.
     if (decoded) {
+      // Only an anchor that was not carried compares two fits.
+      if (raw && this.history.resolved && !this.ageMs) this.#compare(raw);
       this.ageMs = 0;
       this.#lastMs = NaN;
       if (raw && this.history.resolved) {
@@ -155,7 +186,7 @@ export class PoseMotion {
       return;
     }
     const dtMs = this.#timeMs - this.#lastMs;
-    if (dtMs > 0 && this.#turn(this.#last, dtMs)) {
+    if (dtMs > 0 && this.#turn(this.#last, dtMs, this.offsetMs, this.gain)) {
       this.ageMs += dtMs;
       if (this.ageMs <= this.#limitMs) {
         this.#lastMs = this.#timeMs;
@@ -166,13 +197,51 @@ export class PoseMotion {
     return this.ageMs ? null : undefined;
   }
 
-  /** Turn a column-major GL pose using nearest samples split at time midpoints. */
-  #turn(out: Mat4, dtMs: number): boolean {
+  /** Fit the offset and gain to the turn from the previous fit to this one. */
+  #compare(raw: Mat4): void {
+    const dtMs = this.#timeMs - this.#lastMs;
+    if (!(dtMs > 0 && dtMs <= 100)) return;
+    const last = this.#last;
+    const v = turnVector(last, raw, this.#fitted);
+    const vv = dot(v, v);
+    if (vv > SPIKE) return;
+    const pair = this.#pair;
+    let loudest = vv;
+    for (let i = 0; i < OFFSETS; i++) {
+      this.#trial.set(last);
+      const j = 3 * i;
+      if (this.#turn(this.#trial, dtMs, OFFSETS_MS[i]!, 1)) {
+        const g = turnVector(last, this.#trial, this.#sensed);
+        const gv = (pair[j] = dot(g, v));
+        const gg = (pair[j + 1] = dot(g, g));
+        pair[j + 2] = Math.min(SPIKE, vv - 2 * gv + gg);
+        loudest = Math.max(loudest, gg);
+      } else {
+        pair[j] = pair[j + 1] = 0;
+        pair[j + 2] = SPIKE;
+      }
+    }
+    if (loudest < QUIET) return;
+    const sums = this.#sums;
+    let best = 0;
+    for (let i = 0; i < 3 * OFFSETS; i++) sums[i] = sums[i]! * DECAY + pair[i]!;
+    this.#fittedSum = this.#fittedSum * DECAY + vv;
+    // The offset by its error at full gain. The gain there is the ratio of
+    // turn sizes (noise in either signal doesn't shrink it, as it would a
+    // regression slope), 0 unless they turn the same way.
+    for (let i = 1; i < OFFSETS; i++) if (sums[3 * i + 2]! < sums[3 * best + 2]!) best = i;
+    const j = 3 * best;
+    this.offsetMs = OFFSETS_MS[best]!;
+    this.gain = sums[j]! > 0 ? Math.min(1, Math.sqrt(this.#fittedSum / sums[j + 1]!)) : 0;
+  }
+
+  /** Turn a column-major GL pose by gain times the samples offsetMs earlier, nearest ones split at time midpoints. */
+  #turn(out: Mat4, dtMs: number, offsetMs: number, gain: number): boolean {
     const samples = this.#samples;
     const { rotation, delta, w } = this.#step;
     mat4GetRotation(out, rotation);
     const a = samples.data;
-    const end = this.#timeMs;
+    const end = this.#timeMs - offsetMs;
     let start = end - dtMs;
     if (
       samples.count < 2 ||
@@ -189,7 +258,7 @@ export class PoseMotion {
       if (start < t - FRESH_MS || until > t + FRESH_MS) return false;
       const x = a[j + 1]!, y = a[j + 2]!, z = a[j + 3]!; // prettier-ignore
       if (!(Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) <= 2000)) return false;
-      const k = ((until - start) * DEG) / 1000;
+      const k = ((until - start) * DEG * gain) / 1000;
       w[0] = (this.#c * x - this.#s * y) * k;
       w[1] = (this.#s * x + this.#c * y) * k;
       w[2] = z * k;
@@ -205,4 +274,19 @@ export class PoseMotion {
     }
     return false;
   }
+}
+
+/** The small-angle turn from pose a to b in a's camera axes, rad (column-major poses). */
+function turnVector(a: Mat4, b: Mat4, out: Vec3): Vec3 {
+  // (aᵀb)[r][c] is column r of a dotted with column c of b
+  const c0 = a[0]!, c1 = a[1]!, c2 = a[2]!, c4 = a[4]!, c5 = a[5]!, c6 = a[6]!; // prettier-ignore
+  const c8 = a[8]!, c9 = a[9]!, c10 = a[10]!; // prettier-ignore
+  out[0] = (c8 * b[4]! + c9 * b[5]! + c10 * b[6]! - (c4 * b[8]! + c5 * b[9]! + c6 * b[10]!)) / 2;
+  out[1] = (c0 * b[8]! + c1 * b[9]! + c2 * b[10]! - (c8 * b[0]! + c9 * b[1]! + c10 * b[2]!)) / 2;
+  out[2] = (c4 * b[0]! + c5 * b[1]! + c6 * b[2]! - (c0 * b[4]! + c1 * b[5]! + c2 * b[6]!)) / 2;
+  return out;
+}
+
+function dot(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
