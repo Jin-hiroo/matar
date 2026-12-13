@@ -32,10 +32,10 @@ import { SessionRun } from './session.js';
 
 const DEG = Math.PI / 180;
 /** the session's clock at the first capture, ms */
-export const SESSION_T0 = 1000;
+const SESSION_T0 = 1000;
 const REFRESH_MS = 1000 / 60;
 
-export interface SessionOptions {
+interface SessionOptions {
   /** the true camera pose at a time on the motion's clock, ms */
   pose: (tMs: number) => Mat4;
   seconds: number;

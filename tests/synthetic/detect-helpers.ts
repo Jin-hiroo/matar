@@ -73,7 +73,7 @@ export function gridBoard(
   return { family: 'tag36h11', tags };
 }
 
-export interface TagTruth {
+interface TagTruth {
   id: number;
   /** TL, TR, BR, BL as printed, px */
   corners: [Vec2, Vec2, Vec2, Vec2];
@@ -184,7 +184,7 @@ export interface FrameRunOptions {
   sizeMm?: [number, number];
 }
 
-export interface FrameRunResult {
+interface FrameRunResult {
   frames: number;
   /** eligible tag instances */
   instances: number;

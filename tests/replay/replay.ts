@@ -185,7 +185,7 @@ export function replay(rec: Recording, o: ReplayOptions = {}): ReplayedFrame[] {
 }
 
 /** The IDs of the frames the recording's session had on screen; null: it has no renders (every frame counts as shown). */
-export function shownFrames(rec: Recording): Set<number> | null {
+function shownFrames(rec: Recording): Set<number> | null {
   if (!rec.renders.length) return null;
   const ids = new Set<number>();
   for (const r of rec.renders) ids.add(r[1]!); // `!`: a render row has 10 numbers

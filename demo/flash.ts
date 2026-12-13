@@ -49,7 +49,7 @@ export const QUIET_MS = 500;
  * slow camera's 5 can take longer than QUIET_MS), and its request may show a
  * frame late
  */
-export const QUIET_FRAMES = 7;
+const QUIET_FRAMES = 7;
 /** the correction ends after this long however far off the picture still is, ms */
 export const GUARD_MS = 5000;
 /** the factor goes back to 1 over this long, ms */

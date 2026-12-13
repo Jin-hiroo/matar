@@ -25,7 +25,7 @@ import {
 } from './recording.js';
 
 /** how far back a saved recording reaches, ms */
-export const RECORD_WINDOW_MS = 60_000;
+const RECORD_WINDOW_MS = 60_000;
 /** motion-sensor samples closer together than this are skipped (≤ about 100 a second), ms */
 const MOTION_MIN_GAP_MS = 9;
 
