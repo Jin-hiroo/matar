@@ -1,4 +1,4 @@
-# matar — Architecture (the "how")
+# matar: Architecture (the "how")
 
 Normative for v0.1. SPEC.md says what; this says how. RESEARCH.md holds the
 sources behind the platform and algorithm choices.
