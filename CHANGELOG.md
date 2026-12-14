@@ -24,9 +24,10 @@ All notable changes to matar. The format follows
 ### Fixed
 
 - Licensing: `THIRD_PARTY_NOTICES` now carries the notices for the `apriltag-imgs`
-  test fixtures (BSD-2-Clause) and for three.js (MIT), whose copy in the hosted demo
-  build lost its notice when bundled; `pnpm demo:build` now emits
-  `THIRD_PARTY_NOTICES.txt` next to the demo page.
+  test fixtures (BSD-2-Clause), and for three.js and Vite's runtime helpers (MIT),
+  whose copies in the hosted demo build lost their notices when bundled;
+  `pnpm demo:build` now emits `THIRD_PARTY_NOTICES.txt`, `LICENSE.txt` and
+  `NOTICE.txt` next to the demo page, and `.vercelignore` uploads those files.
 
 ## [0.3.0] - 2026-12-08
 

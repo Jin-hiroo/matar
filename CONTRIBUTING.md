@@ -6,10 +6,12 @@ Start with [CLAUDE.md](CLAUDE.md) and the docs it links (`docs/SPEC.md`,
 
 ## Licence of contributions
 
-matar is licensed under the [Apache License 2.0](LICENSE). Under section 5 of that
-licence, any contribution you intentionally submit for inclusion in matar is licensed
-under the same terms, with no additional terms or conditions. Only submit work you
-have the right to contribute.
+matar is licensed under the [Apache License 2.0](LICENSE). By default, under
+[section 5](https://www.apache.org/licenses/LICENSE-2.0#contributions) of that licence,
+any contribution you intentionally submit for inclusion in matar is licensed under the
+same terms, with no additional terms or conditions, unless you explicitly state
+otherwise. Section 5 does not replace a separate agreement you may have signed with the
+project. Only submit work you have the right to contribute.
 
 ## Third-party code
 
