@@ -50,6 +50,41 @@ function pair(
   return { session, clip };
 }
 
+/**
+ * A camera at `clipFps` over 6 s; the session analyses every (clipFps / sessionFps)-th
+ * frame (each kept with probability `keep`, as a session that skips frames) and the clip
+ * holds 5 s of every frame, its clock `trueShiftMs` off. Session and clip detect each
+ * frame's corners with independent `noise` px.
+ */
+function rates(
+  pos: (t: number) => [number, number],
+  trueShiftMs: number,
+  sessionFps: number,
+  clipFps: number,
+  noise: number,
+  seed: number,
+  keep = 1,
+) {
+  let r = seed * 7919;
+  const rnd = () => {
+    r = (r * 16807) % 2147483647;
+    return r / 2147483647;
+  };
+  const every = Math.round(clipFps / sessionFps);
+  const session = [];
+  const clip = [];
+  for (let i = 0; i < 6 * clipFps; i++) {
+    const t = 1000 + (i * 1000) / clipFps; // on the session's clock
+    if (i % every === 0 && (keep >= 1 || rnd() <= keep)) {
+      session.push(frameAt(t, pos, noise, seed * 1000 + i + 1));
+    }
+    if (t >= 1400 && t < 6400) {
+      clip.push({ ...frameAt(t, pos, noise, seed * 1000 + 500 + i), t: t - trueShiftMs });
+    }
+  }
+  return { session, clip };
+}
+
 const swing = (t: number): [number, number] => [
   200 + 150 * Math.sin(t / 300),
   300 + 80 * Math.cos(t / 450),
@@ -87,6 +122,45 @@ describe('clockShift', () => {
     const r = clockShift(clip, session);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toMatch(/too little motion/);
+  });
+
+  it('rejects a still board whatever rate the session analysed at (review finding 3)', () => {
+    // independent 0.05 px detection noise in session and clip; at 15 fps, shifts of 50 and
+    // 100 ms fall between session frames, which used to count the cap and pass the gate
+    for (const [sessionFps, clipFps] of [
+      [30, 30],
+      [24, 24],
+      [15, 30],
+    ] as const) {
+      for (let seed = 1; seed <= 20; seed++) {
+        const { session, clip } = rates(() => [200, 300], -323, sessionFps, clipFps, 0.05, seed);
+        const r = clockShift(clip, session);
+        expect(r.ok, `${sessionFps}/${clipFps} fps, seed ${seed}: ${JSON.stringify(r)}`).toBe(
+          false,
+        );
+        if (!r.ok) expect(r.reason).toMatch(/too little motion/);
+      }
+    }
+  });
+
+  it('still finds a moving board at those rates, and with frames the session skipped', () => {
+    for (const [sessionFps, clipFps, keep] of [
+      [30, 30, 1],
+      [24, 24, 1],
+      [15, 30, 1],
+      [30, 30, 0.5],
+      [30, 30, 0.75],
+    ] as const) {
+      for (const speed of [100, 300, 600]) {
+        // a pan at `speed` px/s along x, back and forth so the corners stay in the frame
+        const pan = (t: number): [number, number] => [200 + (speed * 0.6 * Math.sin(t / 600)), 300]; // prettier-ignore
+        const { session, clip } = rates(pan, -323, sessionFps, clipFps, 0.05, 7, keep);
+        const r = clockShift(clip, session);
+        const what = `${sessionFps}/${clipFps} fps, keep ${keep}, ${speed} px/s: ${JSON.stringify(r)}`;
+        expect(r.ok, what).toBe(true);
+        if (r.ok) expect(Math.abs(r.shiftMs + 323), what).toBeLessThanOrEqual(17);
+      }
+    }
   });
 
   it('rejects another session (the same board, other motion)', () => {

@@ -31,13 +31,20 @@ export const MAX_MATCH_PX = 1;
 const MATCH_TOL_PX = 0.01;
 const MATCH_TOL_FRAC = 0.05;
 /**
- * The best must stand out: at these distances from it, ms, the mean must be
- * at least CONTRAST_FACTOR times the best and CONTRAST_PX above it. A camera
- * held still gives about the same corners at every shift.
+ * The best must stand out: at about these distances from it, ms, the mean
+ * must be at least CONTRAST_FACTOR times the best and CONTRAST_PX above it.
+ * A camera held still gives about the same corners at every shift. Each
+ * distance is rounded up to a whole number of the session's median frame
+ * interval, so the shifted frames pair with session frames whatever rate the
+ * session analysed at (at 15 fps, 50 and 100 ms fall between its frames),
+ * and only frames paired both at the best and at the shift count, at least
+ * CONTRAST_MIN_FRAMES of them.
  */
 const CONTRAST_AT_MS = [50, 100];
 const CONTRAST_FACTOR = 2;
 const CONTRAST_PX = 0.5;
+/** frames that must pair both at the best and at a contrast shift (fewer: rejected) */
+const CONTRAST_MIN_FRAMES = 20;
 
 export type ClockShift =
   | {
@@ -74,7 +81,8 @@ type Frame = Pick<RecordedFrame, 't' | 'tags'>;
  * small tolerance of the best form a run, and its middle is the answer.
  * Rejected: no shift with 30 frames, a best mean over 1 px (another
  * session, or another frame size), or a best that doesn't stand out from
- * the shifts 50 and 100 ms away (too little motion to tell).
+ * the shifts about 50 and 100 ms away (too little motion to tell; see
+ * CONTRAST_AT_MS).
  */
 export function clockShift(clip: readonly Frame[], session: readonly Frame[]): ClockShift {
   const frames = clip.filter((f) => f.tags.length >= MIN_SHARED_TAGS);
@@ -162,18 +170,65 @@ export function clockShift(clip: readonly Frame[], session: readonly Frame[]): C
       ...found,
     };
   }
-  const floor = Math.max(CONTRAST_FACTOR * best, best + CONTRAST_PX);
-  for (const d of CONTRAST_AT_MS) {
-    const near = Math.min(costOn(shiftMs - d), costOn(shiftMs + d));
-    if (near < floor) {
+  // the contrast: on the frames paired both at the shift and d away, at whole session intervals
+  pairAt(shiftMs);
+  const atBest = errs.slice();
+  const dtMs = medianInterval(session);
+  let prevD = 0;
+  for (const want of CONTRAST_AT_MS) {
+    let d = dtMs * Math.max(1, Math.ceil(want / dtMs - 1e-6));
+    if (d <= prevD) d = prevD + dtMs;
+    prevD = d;
+    // the side that stands out least: its mean d away, at the best, and by how much it clears the floor
+    let worst: { near: number; at: number; margin: number } | null = null;
+    for (const side of [-d, d]) {
+      pairAt(shiftMs + side);
+      let n = 0;
+      let sumAt = 0;
+      let sumNear = 0;
+      for (let i = 0; i < errs.length; i++) {
+        const a = atBest[i]!; // `!`: same length
+        const e = errs[i]!; // `!`: i < length
+        if (Number.isNaN(a) || Number.isNaN(e)) continue;
+        n++;
+        sumAt += a;
+        sumNear += e;
+      }
+      if (n < CONTRAST_MIN_FRAMES) continue;
+      const near = sumNear / n;
+      const at = sumAt / n;
+      const margin = near - Math.max(CONTRAST_FACTOR * at, at + CONTRAST_PX);
+      if (!worst || margin < worst.margin) worst = { near, at, margin };
+    }
+    const shown = `${Math.round(d)} ms`;
+    if (!worst) {
       return {
         ok: false,
-        reason: `too little motion to align: ${near.toFixed(2)} px ${d} ms from the best against ${best.toFixed(2)} px at it`,
+        reason: `too few frames to tell the shifts apart: under ${CONTRAST_MIN_FRAMES} pair both at the best and ${shown} from it`,
+        ...found,
+      };
+    }
+    if (worst.margin < 0) {
+      return {
+        ok: false,
+        reason: `too little motion to align: ${worst.near.toFixed(2)} px ${shown} from the best against ${worst.at.toFixed(2)} px at it`,
         ...found,
       };
     }
   }
   return { ok: true, ...found, run: [shifts[lo]!, shifts[hi]!] }; // `!`: as above
+}
+
+/** The median time between consecutive session frames, ms (1/30 s with fewer than two). */
+function medianInterval(session: readonly Frame[]): number {
+  const dts: number[] = [];
+  for (let i = 1; i < session.length; i++) {
+    const dt = session[i]!.t - session[i - 1]!.t; // `!`: i < length
+    if (dt > 0) dts.push(dt);
+  }
+  if (!dts.length) return 1000 / 30;
+  dts.sort((a, b) => a - b);
+  return dts[dts.length >> 1]!; // `!`: non-empty
 }
 
 /**
