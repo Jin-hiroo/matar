@@ -14,9 +14,16 @@
  *   pnpm clip clip.webm --recording matar-recording-20261112-134520.json
  *                       # that session's flags, focal length and motion sensor
  *   pnpm clip clip.mp4 --fx 1105 --edge-gamma 2.6 --rs off --out out.json
+ *   pnpm clip clip.mp4 --recording rec.json --roi off --quickpan off --decimate 2
+ *                       # that session with other detector switches
  *
  * Without `--recording` the board is the demo's and the focal length starts
- * from the prior (or `--fx`, px at the clip's size).
+ * from the prior (or `--fx`, px at the clip's size). The detector switches
+ * (`roi`, `quickPan` and its deadline) come from the session, or are off
+ * without one; `--roi`, `--quickpan` and `--decimate` override them. The
+ * session places the clip on its clock by file name, or by its only clip if
+ * the file was renamed. The motion sensor is copied into the recording but
+ * not given to the pipeline, so the poses have no gyro carry or gravity hint.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -38,10 +45,13 @@ const { values: args, positionals } = parseArgs({
     fov: { type: 'string' },
     'edge-gamma': { type: 'string' },
     rs: { type: 'string' },
+    roi: { type: 'string' },
+    quickpan: { type: 'string' },
+    decimate: { type: 'string' },
   },
 });
 const clip = positionals[0];
-if (!clip) throw new Error('usage: pnpm clip <clip.mp4|webm> [--recording <recording.json>] [--out <file.json>] [--fx <px>] [--fov <deg>] [--edge-gamma <g>] [--rs on|off]'); // prettier-ignore
+if (!clip) throw new Error('usage: pnpm clip <clip.mp4|webm> [--recording <recording.json>] [--out <file.json>] [--fx <px>] [--fov <deg>] [--edge-gamma <g>] [--rs on|off] [--roi on|off] [--quickpan on|off] [--decimate 1|2|auto]'); // prettier-ignore
 
 let session: Recording | null = null;
 if (args.recording) {
@@ -60,9 +70,22 @@ const fovDeg = positive(args.fov, 'fov') ?? session?.options.fovDeg ?? null;
 const edgeGamma = positive(args['edge-gamma'], 'edge-gamma') ?? session?.options.edgeGamma ?? null;
 if (args.rs !== undefined && args.rs !== 'on' && args.rs !== 'off') throw new Error('--rs on|off');
 const rollingShutter = args.rs ? args.rs === 'on' : (session?.options.rollingShutter ?? true);
+const onOff = (v: string | undefined, name: string, fallback: boolean): boolean => {
+  if (v === undefined) return fallback;
+  if (v !== 'on' && v !== 'off') throw new Error(`--${name} on|off`);
+  return v === 'on';
+};
+const roi = onOff(args.roi, 'roi', session?.options.roi ?? false);
+const quickPan = onOff(args.quickpan, 'quickpan', session?.options.quickPan ?? false);
+const quickPanDeadlineMs = quickPan ? session?.options.quickPanDeadlineMs : undefined;
+if (args.decimate !== undefined && !['1', '2', 'auto'].includes(args.decimate))
+  throw new Error('--decimate 1|2|auto');
+const decimate = args.decimate === undefined || args.decimate === 'auto' ? 'auto' : (Number(args.decimate) as 1 | 2); // prettier-ignore
 const board = session?.board ?? demoBoard();
-// the clip's place on the session's clock, if that session recorded it
-const taken = session?.clips.find((c) => c.file === basename(clip));
+// the clip's place on the session's clock, if that session recorded it (a renamed file: its only clip)
+const taken =
+  session?.clips.find((c) => c.file === basename(clip)) ??
+  (session?.clips.length === 1 ? session.clips[0] : undefined);
 const t0 = taken?.startAt ?? 0;
 
 const ptsMs = framePtsMs(clip);
@@ -80,6 +103,10 @@ await decode(clip, (gray) => {
       rollingShutter,
       debug: false,
       ...(edgeGamma === null ? {} : { edgeGamma }),
+      roi,
+      quickPan,
+      ...(quickPanDeadlineMs === undefined ? {} : { quickPanDeadlineMs }),
+      decimate,
     });
     run = new SessionRun(processor, board, session?.options.pose ?? 'raw');
   }
@@ -105,6 +132,9 @@ const rec = (run as SessionRun).recorder.build(
       exposureMs: session?.options.exposureMs ?? null,
       edgeGamma,
       inline: true,
+      roi,
+      quickPan,
+      ...(quickPanDeadlineMs === undefined ? {} : { quickPanDeadlineMs }),
     },
     camera: session?.camera ?? { label: '', lens: 'unknown', exposure: '-', exposureMs: null },
     calibration: session ? `started from ${basename(args.recording!)}` : 'from the prior', // `!`: session came from it
@@ -112,16 +142,94 @@ const rec = (run as SessionRun).recorder.build(
   },
   t0 + (ptsMs[frames - 1] ?? (frames * 1000) / 30),
 );
+let shiftNote = '';
 if (session && taken) {
+  const shift = clockShiftMs(rec, session);
+  if (shift !== null) {
+    shiftTimes(rec, shift);
+    shiftNote = `; frames moved ${shift} ms from the recorder's start to match the session's tag corners`;
+  } else {
+    shiftNote = `; too few frames to match with the session: times from the recorder's start`;
+  }
   // the phone's motion sensor over the clip
-  rec.motion = session.motion.filter((m) => m[0]! >= taken.startAt - 500 && m[0]! <= taken.stopAt + 500); // prettier-ignore
+  const first = rec.frames[0]?.t ?? taken.startAt;
+  const last = rec.frames.at(-1)?.t ?? taken.stopAt;
+  rec.motion = session.motion.filter((m) => m[0]! >= first - 500 && m[0]! <= last + 500); // `!`: rows have 7 or 8 columns
   rec.motionSensor = session.motionSensor;
 }
 const out = args.out ?? clip.replace(/\.[^.]+$/, '') + '.json';
 writeFileSync(out, JSON.stringify(rec));
 console.log(
-  `\r${frames} frames of ${size}, ${withPose} with a pose → ${out}${session && !taken ? ` (${basename(args.recording!)} does not list this clip: times start at 0, no motion sensor)` : ''}`, // `!`: as above
+  `\r${frames} frames of ${size}, ${withPose} with a pose (roi ${roi ? 'on' : 'off'}, quickPan ${quickPan ? 'on' : 'off'}, decimate ${decimate}) → ${out}${shiftNote}${session && !taken ? ` (${basename(args.recording!)} does not list this clip: times start at 0, no motion sensor)` : ''}`, // `!`: as above
 );
+
+/**
+ * The shift, ms, that puts the clip's frames on the session's display clock.
+ * The recorder's start (`startAt`) is not when the clip's first frame was
+ * shown: that was 320 ms earlier on the Android test phone, in two sessions. Each clip
+ * frame with 4 or more tags is compared with the session frame nearest in
+ * time (within 16 ms) by the mean distance of their shared corners, over
+ * shifts of ±1 s in 2 ms steps; the result is the middle of the best run of
+ * shifts. Null: fewer than 30 frames could be compared at every shift.
+ */
+function clockShiftMs(made: Recording, from: Recording): number | null {
+  const ref = from.frames;
+  const cost = (shift: number): number => {
+    let sum = 0;
+    let n = 0;
+    let j = 0;
+    for (const f of made.frames) {
+      if (f.tags.length < 4) continue;
+      const t = f.t + shift;
+      while (j + 1 < ref.length && ref[j + 1]!.t <= t) j++; // `!`: j + 1 < length
+      const a = ref[j];
+      const b = ref[j + 1];
+      const p = a && b && Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a;
+      if (!p || Math.abs(p.t - t) > 16) continue;
+      let d = 0;
+      let m = 0;
+      for (const tag of f.tags) {
+        const o = p.tags.find((q) => q[0] === tag[0]);
+        if (!o) continue;
+        for (let i = 1; i <= 8; i++) d += Math.abs(tag[i]! - o[i]!); // `!`: id, 8 corner values, bits, margin
+        m += 8;
+      }
+      if (m < 32) continue;
+      sum += Math.min(d / m, 30);
+      n++;
+    }
+    return n >= 30 ? sum / n : Infinity;
+  };
+  let best = Infinity;
+  let lo = 0;
+  let hi = 0;
+  let run = false;
+  for (let s = -1000; s <= 1000; s += 2) {
+    const c = cost(s);
+    if (c < best) {
+      best = c;
+      lo = hi = s;
+      run = true;
+    } else if (run && c === best) {
+      hi = s;
+    } else {
+      run = false;
+    }
+  }
+  return Number.isFinite(best) ? Math.round((lo + hi) / 2) : null;
+}
+
+/** Moves every time of a recording made here by `ms`. */
+function shiftTimes(r: Recording, ms: number): void {
+  for (const f of r.frames) {
+    f.t += ms;
+    f.at += ms;
+  }
+  for (const row of r.renders) row[0] = row[0]! + ms; // `!`: time first
+  r.cameraFrames = r.cameraFrames.map((t) => t + ms);
+  r.cameraClocks = r.cameraClocks?.map((c) => c.map((t) => (t === null ? null : t + ms)) as typeof c); // prettier-ignore
+  r.savedAt += ms;
+}
 
 /** The intrinsics to start from at the clip's size: `--fx`, the session's last ones (scaled to this size), or null for the prior. */
 function startIntrinsics(width: number, height: number): CameraIntrinsics | null {
