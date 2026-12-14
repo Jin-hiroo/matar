@@ -93,16 +93,17 @@ export type RecordedExposure = [number, number | null, number | null];
 /**
  * The demo's tracking settings from a frame on (demo/settings.ts): one entry
  * at Start and one for each change made in the settings panel. A change to a
- * tracker option stops the tracker and makes a new one on the same camera
- * (`restart`); frame IDs go on increasing across it, and the new tracker
- * starts from the focal length the old one had measured (`src` of its first
- * frame), with no readout and no previous frame. A change to the hold alone
- * (`carryMs`) needs no restart, and its entry has the running tracker's
- * switches (a switch changed with it waits for its restart entry). A hold
- * entry's `fromId` is the next frame to be grabbed, but frames already in
- * flight are drawn with the new hold too, and the values passed while the
- * slider moves are drawn but not recorded: a replay can differ from what
- * was shown on a frame or two around a hold change.
+ * tracker option stops the tracker and makes a new one, reopening the
+ * camera the way Start did (`restart`); frame IDs go on increasing across
+ * it, and the new tracker starts from the focal length the old one had
+ * measured (`src` of its first frame), with no readout and no previous
+ * frame. A change to the hold alone (`carryMs`) needs no restart, and its
+ * entry has the running tracker's switches (a switch changed with it waits
+ * for its restart entry). A hold entry's `fromId` is the next frame to be
+ * grabbed, but frames already in flight are drawn with the new hold too,
+ * and the values passed while the slider moves are drawn but not recorded:
+ * a replay can differ from what was shown on a frame or two around a hold
+ * change.
  */
 export interface RecordedSettings extends DemoSettings {
   /** when they took effect, ms */

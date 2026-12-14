@@ -28,9 +28,10 @@ its defaults are unchanged.
 Precedence: the preset (the later of `?plain` and `?fast` in the query;
 neither: recommended), then each explicit flag on top: `?roi`, `?quickpan`
 (`=20` sets the deadline), `?gyro` (`=120` sets `motion.maxCarryMs`),
-`?gravity`, each off with `=0`/`off`/`false`; `?exposure=4`
-(`auto`/`off`/`0`: automatic); `?carry=150`. A value that doesn't parse
-leaves the preset's. Before, `?fast` also turned quick pan on; it is now the
+`?gravity`, each on with no value or `=1`/`on`/`true`/`yes` (and a positive
+number for `quickpan` and `gyro`), off with `=0`/`off`/`false`/`no`;
+`?exposure=4` (`auto`/`off`/`0`: automatic); `?carry=150`. A value that
+doesn't parse (also a switch's, review finding 9) leaves the preset's. Before, `?fast` also turned quick pan on; it is now the
 recommended set, which has quick pan off (device test 2: it never recovered
 a real frame).
 
@@ -38,7 +39,9 @@ a real frame).
 
 - A **Settings** button in the bottom bar (there before Start too) opens a
   sheet just above the bar, kept in the lower half of the screen so the
-  board in the middle stays in view; it scrolls if the phone is short.
+  board in the middle stays in view; it scrolls if the phone is short, and
+  in landscape with little height the switches and the sliders sit side by
+  side (review fixes 4 and 5 below).
 - Toggles: ROI search, Gyro, Gravity, Quick pan, Tag outlines, Debug. ROI
   and Quick pan are greyed out on the inline worker path (they need the
   module worker).
@@ -52,20 +55,24 @@ a real frame).
   - The hold applies at once, also while its slider moves; no restart.
   - Tag outlines are shown or hidden at once.
   - Anything the tracker takes as an option (the switches, the exposure cap,
-    the deadline, debug) stops the tracker and makes a new one on the same
-    camera (the running track's `deviceId`), starting from the focal length
+    the deadline, debug) stops the tracker and makes a new one, reopening
+    the camera the way Start did (the saved camera's `deviceId`, else the
+    library's lens rule; review finding 6), starting from the focal length
     the old one had measured or restored (a prior starts from the prior
-    again). The renderer, scene, report and recorder stay; the report's
+    again; a tracker stopped before its first pose passes on what it was
+    started from, review finding 1). The renderer, scene, report and recorder stay; the report's
     5 s window is reset. A slider other than the hold applies on release,
     and changes within 300 ms make one restart. A restart asked for while a
     clip records waits until the clip is saved (it would stop the camera
-    the clip records).
+    the clip records). While a restart waits the panel says what is
+    pending; a switch turned back before it cancels it.
   - The URL follows with `history.replaceState`: the shortest query that
     reads back to the same settings (the preset, then each value that
     differs from it), with the other keys (`bg`, `debug`, …) kept.
-  - The HUD's `flags` line shows the switches, the hold and the preset
-    (`roi gyro gravity · hold 150 ms (recommended)`), and so does the
-    report. The report's `history` line gets a `settings …` entry for each
+  - The HUD's `flags` line shows the running tracker's switches, the
+    hold and the preset (`roi gyro gravity · hold 150 ms (recommended)`),
+    and so does the report; a change still waiting for its restart is not
+    in it (review finding 2). The report's `history` line gets a `settings …` entry for each
     change (`settings roi off`, `settings hold 300 ms`).
 - Per frame: the render loop reads one number (the hold) instead of a
   constant; the panel is touched only when it is used or the worker kind is
@@ -126,9 +133,10 @@ The pure parts moved to `scripts/clip-align.ts` so they are unit-tested
    quick-pan deadline is measured on the computer's clock.
 
 Also: the detector switches come from the session's settings entry in
-effect at the clip's start (where the session changed them in the panel),
-with a warning if they changed during the clip; the inline path still
-forces ROI and quick pan off.
+effect at the clip's first frame (session frames from 500 ms before the
+recorder's start), with a warning if ROI search, quick pan or its deadline
+changed during the aligned clip (not for a hold change; review finding 7);
+the inline path still forces ROI and quick pan off.
 
 ## Decisions
 
@@ -145,9 +153,10 @@ forces ROI and quick pan off.
 - **Restart, not live options.** The library takes the switches and the
   exposure cap only at `createTracker`, and `src/` was not to change, so
   the demo makes a new tracker. It reopens the camera through
-  `getUserMedia` with the same `deviceId`; a browser that has granted the
-  camera to the page does not ask again (checked in Chromium by the e2e
-  test; not checked on a phone).
+  `getUserMedia` the way Start did. The camera opens again in Chromium
+  (the e2e test accepts prompts automatically, so whether a second prompt
+  would show is not observed there; review finding 8); not checked on a
+  phone (open question 1).
 - **Debug is a restart too** (it is a tracker option: the worker makes the
   gray thumbnail). Tag outlines are not.
 - **A number kept for a switch that is off** (the deadline with quick pan
@@ -226,8 +235,8 @@ pose (the review had 25 frames at −320 ms).
 ## Open questions
 
 1. **Camera reopen on iOS Safari.** The restart reopens the camera. Chrome
-   does not ask again; Safari usually doesn't within the same page, but
-   this is not checked on a phone. If it asks, keeping the stream across a
+   and Safari usually keep a grant within the same page, but neither is
+   checked on a phone, and the e2e test cannot see a prompt. If it asks, keeping the stream across a
    restart needs a library change (the tracker always opens its own
    camera): worth a `TrackerOptions` field?
 2. **Exposure back to auto.** Turning the cap off reopens the camera without
@@ -242,17 +251,93 @@ pose (the review had 25 frames at −320 ms).
 
 ## Review fixes
 
-Fixes for `device-test-3-review.md` (findings 1 to 10). Status is kept up
-to date here so the work can be resumed.
+Fixes for `device-test-3-review.md` (findings 1 to 10). `src/` is still
+untouched.
 
-- [x] 1. Second restart before a pose: done (`demo/restart.ts`).
-- [x] 2. Pending settings recorded and shown as running: done.
-- [ ] 3. Still-clip gate at 15 fps.
-- [ ] 4. Panel placed again when the bar grows.
-- [ ] 5. Small phones and iOS layout.
-- [x] 6. Restart reopens the way Start did: done.
-- [ ] 7. Clip script settings window and warning.
-- [ ] 8. Doc claim about the second prompt.
-- [x] 9. Unparsable switch values: done.
-- [x] 10. Nits: done (copies in `settingsInWindow`, duplicate comment,
-  `RecordedSettings` comment; the toggle nit falls out of 2).
+1. **Second restart before the new tracker's first pose (medium).** The
+   restart bookkeeping moved to `demo/restart.ts` (no DOM, unit-tested in
+   `tests/demo/restart.test.ts`). Each session keeps the intrinsics it was
+   started with, and its `focalSource` is null until its first pose event.
+   `nextIntrinsics`: no pose yet: what it was started with; a prior: the
+   calibration restored at Start, else the prior (as before); measured or
+   provided: the tracker's own. New e2e test: `?fov=60` (prior 554 px
+   against the fake camera's 474.4 px), `getUserMedia` delayed 800 ms after
+   the estimate, ROI off, 600 ms later Gyro off. The second tracker has no
+   pose before it is stopped (checked), and every frame of the third has
+   `src` other than `prior` and fx within 3 % of 474.4 px. With the old
+   rule put back, the test fails (30 frames on the prior).
+2. **Pending settings recorded and shown as running (medium).** The session
+   keeps the settings, preset and debug flag its tracker was made with
+   (`runningSettings()` adds the hold, which applies at once). A hold
+   change records the running switches with the new hold
+   (`holdEntry`); the HUD `flags` line, the exposure HUD line, the
+   report's flags and exposure note, and the exposure history read the
+   running settings. Whether a restart is needed is decided against the
+   running tracker (`needsRestartFrom`), so a switch turned off and on
+   again within 300 ms (or during a clip) cancels the waiting restart; the
+   panel status says `pending: gravity off (restarting the tracker in a
+moment)` or `pending until the clip is saved: gravity off`, then
+   `restarting the tracker…`, then clears. New e2e test: during a clip,
+   Gravity off and the hold at 200 ms show as pending while the HUD keeps
+   `roi gyro gravity · hold 200 ms`; Gravity on again clears it and no
+   restart follows the clip; then Gravity off and the hold at 300 ms in one
+   task record `[gravity on, 300, no restart]` before
+   `[gravity off, 300, restart]`.
+3. **Still-clip gate at 15 fps (low).** The contrast shifts are about 50 and
+   100 ms rounded up to whole median session frame intervals (67 and 100 ms
+   at 30 fps, 67 and 133 ms at 15 fps), and only frames paired both at the
+   best and at the shift count, at least 20 of them (fewer: rejected as too
+   few to tell). New tests with independent 0.05 px noise: a still board at
+   30/30, 24/24 and 15/30 fps (session/clip) is rejected for 20 of 20 seeds
+   each (the old gate fails the 15/30 case); a moving board at those rates
+   and with a session keeping 50 % or 75 % of the frames, at 100, 300 and
+   600 px/s, matches within 17 ms of the truth.
+4. **Panel placed again when the bar grows (low).** A `ResizeObserver` on
+   the bar calls `place()` while the panel is open (Start adds buttons
+   without a resize).
+5. **Small phones and iOS (low).** The height limit is
+   `calc(50dvh - bar - 12px)` with a `50vh` fallback (the `dvh` value is
+   set after the `vh` one; a browser without `dvh` ignores it), so the
+   top stays 8 px below the middle of the visible view; no floor. `right`
+   and the width respect the safe-area insets. Toggle rows, sliders and the
+   preset buttons are 44 px high; a slider is one row (name and value, then
+   the track). In landscape with at most 540 px of height the panel goes
+   two columns (switches and presets left, sliders right). The panel
+   scrolls (with `overscroll-behavior: contain`) when it is still taller.
+   New e2e test at 375×667, 320×568 and 667×375 with `?clip`, opened
+   before Start: after Start it ends above the bar and starts below the
+   middle; the Hold slider and the toggle rows are 44 px high.
+6. **Restart reopens by the running track's deviceId (low).** Decision:
+   reopen the way Start did (`restore?.camera.deviceId`, else none), so
+   the library's lens rule and its iOS zoom run again. Cost: on a phone
+   without a saved calibration the lens rule may reopen once more on each
+   restart, as it does at Start. The focal length carried over belongs to
+   the camera the rule picks, which is the same camera unless the device
+   list changed.
+7. **Clip script settings window (low).** `clipSettings` in
+   `scripts/clip-align.ts`: the settings at the clip's start come from the
+   first session frame from 500 ms before the recorder's start
+   (`CLIP_LEAD_MS`; the clip's first frame is about 320 ms before it). The
+   warning is checked again on the aligned clip's span (else that window)
+   and lists only entries whose ROI search, quick pan or (with quick pan
+   on) its deadline differ from those used. Tests in
+   `tests/scripts/clip-align.test.ts`.
+8. **Second prompt claim (low).** The Decisions entry and open question 1
+   now say the camera opens again in Chromium, where the e2e test accepts
+   prompts automatically, so a second prompt is not observed.
+9. **Unparsable switch values (low).** A switch is on only with no value or
+   `1`, `on`, `true`, `yes` (a positive number too for `quickpan` and
+   `gyro`), off with `0`, `off`, `false`, `no` (any case); anything else
+   leaves the preset's value, also for `?plain` and `?fast`. Docs and the
+   header comment match; one more test in `tests/demo/settings.test.ts`.
+10. **Nits.** `settingsInWindow` returns copies, so the inline path's
+    ROI and quick pan edit on Save no longer changes the recorder's entries;
+    the duplicate doc comment on `recordingContext` is gone; the
+    `RecordedSettings` comment says hold entries carry the running switches
+    and that frames in flight and slider values in between can make a
+    replay differ on a frame or two around a hold change. The toggle nit is
+    fixed by 2.
+
+### Checks after the fixes
+
+(to be filled in)
