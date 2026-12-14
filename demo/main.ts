@@ -81,7 +81,6 @@ import { createTracker } from '../src/tracker/index.js';
 import type {
   CameraExposure,
   CameraIntrinsics,
-  FocalSource,
   IntrinsicsEvent,
   PoseEvent,
   Tracker,
@@ -100,9 +99,15 @@ import { FlashGuard } from './flash.js';
 import { SettingsPanel, type PanelState } from './panel.js';
 import { Report, type ReportContext } from './report.js';
 import {
+  holdEntry,
+  needsRestartFrom,
+  nextIntrinsics,
+  pendingText,
+  type RunningTracker,
+} from './restart.js';
+import {
   changeText,
   flagsText,
-  needsRestart,
   parseSettings,
   presetMatching,
   writeSettings,
@@ -125,8 +130,10 @@ const rollingShutter = params.get('rs') !== '0';
 /**
  * The tracking switches, the exposure cap and the hold (demo/settings.ts):
  * the recommended preset unless `?plain`, explicit flags on top. The panel
- * changes them; these are the ones in effect (in the URL, the history and
- * the recording).
+ * changes them; these are the ones asked for (in the URL and the history).
+ * A change that needs a new tracker waits a moment (or for a clip), so the
+ * running tracker's own are on its `Session` (`runningSettings()`): the
+ * recording, the HUD and the report describe those.
  */
 const parsed = parseSettings(params);
 let settings: DemoSettings = parsed.settings;
@@ -234,15 +241,17 @@ if (debug) (window as unknown as { __matar: DebugState }).__matar = dbg;
  * as an option stops it and makes a new one on the same camera (`restart`):
  * the renderer, the scene, the report and the recorder stay.
  */
-interface Session {
+interface Session extends RunningTracker {
   tracker: Tracker;
   ar: MatarThree;
+  /** the preset its settings were chosen from (for "custom from …") */
+  preset: PresetName;
+  /** made again for a settings change (not the one Start made) */
+  restarted: boolean;
   /** added to this tracker's frame IDs (they start at 1 again) in the recording and the debug events */
   idBase: number;
   /** the newest frame ID this tracker grabbed */
   lastId: number;
-  /** the focal-length source of its newest pose event */
-  focalSource: FocalSource;
   /** frame times of the last poses, to age the one on screen */
   frameT: Map<number, number>;
   /** the first short exposure's flash, kept off the screen: a factor on each frame's picture */
@@ -254,8 +263,17 @@ interface Session {
 }
 /** the running tracker; null before Start and while one is made again */
 let session: Session | null = null;
-/** the hook `start` leaves for a settings change that needs a new tracker */
-let restartTracker: (() => void) | null = null;
+/**
+ * The hook `start` leaves for a settings change: `true` makes the tracker
+ * again after RESTART_DEBOUNCE_MS (or once a clip is saved), `false` drops a
+ * restart still waiting (the settings are back to the running tracker's).
+ */
+let scheduleRestart: ((restart: boolean) => void) | null = null;
+
+/** The settings the running tracker was made with, and the hold now (it applies at once). */
+function runningSettings(): DemoSettings {
+  return session ? holdEntry(session.settings, settings.carryMs) : settings;
+}
 
 const panel = new SettingsPanel(
   document.getElementById('settings') as HTMLElement,
@@ -295,7 +313,7 @@ function printBoard(): void {
 function onPanelChange(next: PanelState, live: boolean): void {
   holdMs = next.settings.carryMs;
   if (live) return;
-  const restart = needsRestart(settings, next.settings) || next.debug !== debug;
+  // the history notes each change from what was asked for before
   const changed = [
     changeText(settings, next.settings),
     next.debug !== debug && `debug ${next.debug ? 'on' : 'off'}`,
@@ -325,18 +343,21 @@ function onPanelChange(next: PanelState, live: boolean): void {
   }
   const query = params.toString();
   history.replaceState(null, '', `${location.pathname}${query ? `?${query}` : ''}`);
-  if (!restartTracker) return; // before Start: it starts with these
+  const running = session;
+  if (!scheduleRestart || !running) return; // before Start: it starts with these
   if (changed) logEvent(`settings ${changed}`);
-  if (restart) restartTracker();
-  else if (holdChanged) {
+  if (holdChanged) {
+    // the hold applies now; a switch changed with it applies only with the next tracker
     recorder.addSettings({
-      ...settings,
+      ...holdEntry(running.settings, settings.carryMs),
       at: performance.now(),
-      fromId: session ? session.idBase + session.lastId + 1 : 1,
+      fromId: running.idBase + running.lastId + 1,
       restart: false,
-      debug,
+      debug: running.debug,
     });
   }
+  // compared with the running tracker: a switch turned off and on again needs no restart
+  scheduleRestart(needsRestartFrom(running, { settings, debug }));
 }
 
 /** set by `start`: shows or hides the tag outlines */
@@ -423,19 +444,20 @@ async function start(): Promise<void> {
   let restartAfterClip = false;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** A tracker with the settings in effect, its listeners and its MatarThree; started. */
+  /** A tracker with the settings asked for now, its listeners and its MatarThree; started. */
   const openSession = (o: {
-    intrinsics?: CameraIntrinsics;
+    intrinsics: CameraIntrinsics | null;
     deviceId?: string;
     idBase: number;
     first: boolean;
   }): Session => {
+    const made = { ...settings };
     const tracker = createTracker({
       board,
       motion: {
-        gyro: settings.gyro,
-        gravity: settings.gravity,
-        maxCarryMs: settings.maxCarryMs ?? undefined,
+        gyro: made.gyro,
+        gravity: made.gravity,
+        maxCarryMs: made.maxCarryMs ?? undefined,
       },
       worker: inline ? false : undefined,
       debug,
@@ -443,20 +465,20 @@ async function start(): Promise<void> {
       ...(o.intrinsics ? { intrinsics: o.intrinsics } : {}),
       camera: {
         ...(o.deviceId ? { deviceId: o.deviceId } : {}),
-        ...(settings.exposureMs !== null ? { maxExposureMs: settings.exposureMs } : {}),
+        ...(made.exposureMs !== null ? { maxExposureMs: made.exposureMs } : {}),
       },
       detector: {
         ...(edgeGamma > 0 ? { edgeGamma } : {}),
-        roi: settings.roi,
-        quickPan: settings.quickPan,
-        quickPanDeadlineMs: settings.quickPanDeadlineMs ?? undefined,
+        roi: made.roi,
+        quickPan: made.quickPan,
+        quickPanDeadlineMs: made.quickPanDeadlineMs ?? undefined,
       },
       rollingShutter,
     });
     // the screen angle each frame was grabbed at, as the tracker solved it (a pose arrives a frame or
     // two later, maybe after a turn: a 180° turn keeps the size and reverses the readout in the image)
     const grabAngles = new Map<number, number>();
-    const flashGuard = settings.exposureMs !== null && flashGuardOn ? new FlashGuard() : null;
+    const flashGuard = made.exposureMs !== null && flashGuardOn ? new FlashGuard() : null;
     // time in the grab event (the synced texture upload): listeners run in order, so
     // MatarThree's goes between these two
     let grabT0 = 0;
@@ -485,9 +507,14 @@ async function start(): Promise<void> {
     const s: Session = {
       tracker,
       ar: makeAr(),
+      settings: made,
+      preset,
+      debug,
+      startIntrinsics: o.intrinsics,
+      focalSource: null,
+      restarted: !o.first,
       idBase: o.idBase,
       lastId: 0,
-      focalSource: 'prior',
       frameT: new Map(),
       flashFactor: new Map(),
       started: Promise.resolve(),
@@ -538,7 +565,7 @@ async function start(): Promise<void> {
         logEvent(`camera ${track.label || '(no label)'}`);
       }
       const exposure = e.stats.camera.exposure;
-      if (settings.exposureMs !== null && exposure.state !== exposureStats?.state) {
+      if (made.exposureMs !== null && exposure.state !== exposureStats?.state) {
         logEvent(
           `exposure ${exposure.state}${exposure.timeMs === null ? '' : ` ${exposure.timeMs.toFixed(1)} ms`}${exposure.iso === null ? '' : ` ISO ${exposure.iso}`}${exposure.attempts > 1 ? ` (asked ${exposure.attempts} times)` : ''}`,
         );
@@ -624,20 +651,34 @@ async function start(): Promise<void> {
     return s;
   };
 
-  /** Makes the tracker again with the settings now in effect, on the same camera. */
+  /** The panel's status line: a restart waiting, one under way, or one that failed. */
+  const showRestartStatus = (): void => {
+    const cur = session;
+    if (!cur) return;
+    const asked = { settings, debug };
+    if ((restartTimer !== null || restartAfterClip) && needsRestartFrom(cur, asked)) {
+      panel.status(pendingText(cur, asked, clipping || restartAfterClip));
+    } else if (cur.restarted && cur.tracker.state === 'starting') {
+      panel.status('restarting the tracker…');
+    } else if (cur.restarted && cur.tracker.state === 'error') {
+      panel.status('restart failed: see the HUD');
+    } else panel.status('');
+  };
+
+  /** Makes the tracker again with the settings asked for now. */
   const restartNow = (): void => {
     restartTimer = null;
     const old = session;
     if (!old) return;
+    if (!needsRestartFrom(old, { settings, debug })) return showRestartStatus();
     if (clipping) {
       restartAfterClip = true;
-      panel.status('applies when the clip is saved');
-      return;
+      return showRestartStatus();
     }
-    const track = (old.tracker.video.srcObject as MediaStream | null)?.getVideoTracks()[0];
-    const deviceId = track?.getSettings().deviceId || restore?.camera.deviceId;
-    // the focal length it measured (or restored) goes on; a prior starts from the prior again
-    const k = old.focalSource !== 'prior' ? old.tracker.intrinsics : null;
+    // reopened the way Start opened it (the saved camera, else the library's lens rule): a
+    // running track's deviceId would skip the rule and the zoom it sets on iOS
+    const deviceId = restore?.camera.deviceId;
+    const k = nextIntrinsics(old, old.tracker.intrinsics, restore?.intrinsics ?? null);
     const idBase = old.idBase + old.lastId;
     session = null;
     old.dispose();
@@ -645,29 +686,25 @@ async function start(): Promise<void> {
     last = null;
     exposureStats = null;
     hud.textContent = 'restarting the tracker with the new settings…';
-    panel.status('restarting the tracker…');
-    const next = openSession({
-      intrinsics: k ?? restore?.intrinsics,
-      deviceId,
-      idBase,
-      first: false,
-    });
+    const next = openSession({ intrinsics: k, deviceId, idBase, first: false });
     session = next;
     recorder.addSettings({
-      ...settings,
+      ...next.settings,
       at: performance.now(),
       fromId: idBase + 1,
       restart: true,
-      debug,
+      debug: next.debug,
     });
+    showRestartStatus();
     void next.started.then(() => {
-      if (session === next) panel.status(next.tracker.state === 'error' ? 'restart failed: see the HUD' : ''); // prettier-ignore
+      if (session === next) showRestartStatus();
     });
   };
-  restartTracker = () => {
+  scheduleRestart = (restart) => {
     if (restartTimer !== null) clearTimeout(restartTimer);
-    panel.status('restarting the tracker…');
-    restartTimer = setTimeout(restartNow, RESTART_DEBOUNCE_MS);
+    restartTimer = restart ? setTimeout(restartNow, RESTART_DEBOUNCE_MS) : null;
+    if (!restart) restartAfterClip = false;
+    showRestartStatus();
   };
 
   document.getElementById('print')!.style.display = 'none'; // `!`: in index.html
@@ -735,7 +772,7 @@ async function start(): Promise<void> {
         flash(clipButton, label, 'Clip');
         if (restartAfterClip) {
           restartAfterClip = false;
-          restartTracker?.();
+          if (session) scheduleRestart?.(needsRestartFrom(session, { settings, debug }));
         }
       });
   });
@@ -766,13 +803,14 @@ async function start(): Promise<void> {
   });
 
   recorder.addSettings({ ...settings, at: performance.now(), fromId: 1, restart: false, debug });
-  session = openSession({
-    intrinsics: restore?.intrinsics,
+  const firstSession = openSession({
+    intrinsics: restore?.intrinsics ?? null,
     deviceId: restore?.camera.deviceId,
     idBase: 0,
     first: true,
   });
-  await session.started;
+  session = firstSession;
+  await firstSession.started;
 }
 
 /** The running tracker's video (null while one is made again). */
@@ -890,10 +928,15 @@ function jitterMm(p: [number, number, number][]): number | null {
   return Math.sqrt(ss / p.length);
 }
 
-/** The flags line: the tracking switches (as the worker kind runs them) and the hold. */
+/**
+ * The flags line: the running tracker's switches (as the worker kind runs
+ * them) and the hold; a change still waiting for its restart is not in it.
+ */
 function flagsLine(worker: 'module' | 'inline'): string {
-  const flags = flagsText(settings, worker);
-  return `${flags ? `${flags} · ` : ''}hold ${holdMs} ms${presetMatching(settings) === null ? ` (custom from ${preset})` : ` (${presetMatching(settings)})`}`;
+  const running = runningSettings();
+  const flags = flagsText(running, worker);
+  const match = presetMatching(running);
+  return `${flags ? `${flags} · ` : ''}hold ${holdMs} ms${match === null ? ` (custom from ${session?.preset ?? preset})` : ` (${match})`}`;
 }
 
 function reportContext(video: HTMLVideoElement | null, last: PoseEvent | null): ReportContext {
@@ -913,7 +956,6 @@ function reportContext(video: HTMLVideoElement | null, last: PoseEvent | null): 
   };
 }
 
-/** What a saved recording says about the session (demo/recording.ts). */
 /**
  * What a saved recording says about the session (demo/recording.ts). Its
  * `options` are those of the oldest frame in it; `settings` (from the
@@ -925,7 +967,7 @@ function recordingContext(
 ): RecordingContext {
   const ctx = reportContext(video, last);
   const moduleWorker = last ? last.stats.worker === 'module' : !inline;
-  const first = recorder.firstSettings() ?? settings;
+  const first = recorder.firstSettings() ?? runningSettings();
   return {
     page: location.pathname + location.search,
     device: ctx.device,
@@ -986,8 +1028,9 @@ const EXPOSURE_STATES: Record<CameraExposure['state'], string> = {
 
 /** What became of `?exposure=` (`camera.maxExposureMs`), for the report. */
 function exposureNote(): string {
-  if (settings.exposureMs === null) return '';
-  return `; ?exposure=${settings.exposureMs} (camera.maxExposureMs): ${exposureStats ? EXPOSURE_STATES[exposureStats.state] || exposureStats.state : 'no pose event yet'}`;
+  const capMs = runningSettings().exposureMs;
+  if (capMs === null) return '';
+  return `; ?exposure=${capMs} (camera.maxExposureMs): ${exposureStats ? EXPOSURE_STATES[exposureStats.state] || exposureStats.state : 'no pose event yet'}`;
 }
 
 /** What the browser says about the exposure: the current values and what could be set. */
@@ -1080,6 +1123,8 @@ function hudText(
   const s = e.stats;
   const f = s.frame;
   const t = s.timingsMs;
+  // the running tracker's cap (a change waiting for its restart is not asked for yet)
+  const capMs = runningSettings().exposureMs;
   return [
     `camera  ${s.camera.label || '?'} (${s.camera.lens})`,
     `inputs  ${s.camera.devices.join(' | ') || '-'}`,
@@ -1090,7 +1135,7 @@ function hudText(
     `frame   ${f.path} ${f.format ?? '-'} ${f.codedWidth}×${f.codedHeight} rot ${f.rotationDeg}°  analysed ${e.intrinsics.width}×${e.intrinsics.height}`,
     `tags ${e.detections.length}  err ${e.pose ? e.pose.rmsErrPx.toFixed(2) : '-'} px  jitter ${jitter === null ? '-' : jitter.toFixed(2)} mm (hold still)`,
     `f ${s.focal.fx.toFixed(1)} px (${s.focal.source}${s.focal.stdDevPct === null ? '' : ` ±${s.focal.stdDevPct.toFixed(2)} %`})`,
-    ...(settings.exposureMs !== null ? [exposureHud(s.camera.exposure, s.camera.brightness)] : []),
+    ...(capMs !== null ? [exposureHud(s.camera.exposure, s.camera.brightness, capMs)] : []),
     e.gyro
       ? `gyro ${e.gyro} ${e.carriedMs?.toFixed(0)} ms`
       : e.smoothed
@@ -1100,14 +1145,13 @@ function hudText(
 }
 
 /** The HUD's line on `?exposure=`: whether the short exposure is on, so a blur test isn't run without it. */
-function exposureHud(x: CameraExposure, brightness: number | null): string {
+function exposureHud(x: CameraExposure, brightness: number | null, capMs: number): string {
   const gray = brightness === null ? '' : `, gray ${brightness.toFixed(0)}`;
   const now = `${x.timeMs === null ? '?' : x.timeMs.toFixed(1)} ms${x.iso === null ? '' : ` ISO ${x.iso}`}`;
   const asked = x.attempts > 1 ? `, asked ${x.attempts} times` : '';
   if (x.state === 'short' || x.state === 'auto') return `exposure ${now} (short${asked})${gray}`;
-  if (x.state === 'pending') return `exposure: asking for ${settings.exposureMs} ms…${gray}`;
-  if (x.state === 'long')
-    return `exposure ${now}: LONGER than ${settings.exposureMs} ms (too dark)${gray}`;
+  if (x.state === 'pending') return `exposure: asking for ${capMs} ms…${gray}`;
+  if (x.state === 'long') return `exposure ${now}: LONGER than ${capMs} ms (too dark)${gray}`;
   return `exposure ${now}: NOT SHORT (${x.state}${asked})${x.state === 'refused' ? '; reload to ask again' : ''}${gray}`;
 }
 
