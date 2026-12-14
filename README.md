@@ -136,8 +136,9 @@ instead of the `VideoFrame`.
 camera picture on your device. It does not upload camera images or tracking data, and the
 page loads no analytics, cookies, third-party scripts or fonts. **Copy report** puts text
 on your clipboard, and **Save recording** and **Clip** write files to your device for you
-to pass on or not; the report and recordings include your browser's user agent, screen
-size, the camera's name and the page's URL options. The demo keeps one thing in your
+to pass on or not. The report and the saved recordings (not the video clips) include your
+browser's user agent, screen size, the page's URL options and the names of the cameras
+the browser lists, not only the one in use. The demo keeps one thing in your
 browser's `localStorage` (`matar-demo-calibration`): the camera's name and the
 calibration measured on it (frame size, focal lengths and principal point). Clear the
 site data to remove it. A host may still log ordinary page requests, as any web server
