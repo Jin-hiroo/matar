@@ -1,0 +1,130 @@
+/**
+ * The clip-to-session clock match and the frame-time parsing of
+ * scripts/clip-to-recording.ts (scripts/clip-align.ts), on synthetic tag
+ * tracks: a moving board matches at the true shift (the middle of the run of
+ * equally good shifts), a still board and a different session are rejected,
+ * and a frame time that doesn't parse keeps its place.
+ */
+import { describe, expect, it } from 'vitest';
+import { clockShift, framePtsMs, parseFramePts } from '../../scripts/clip-align.js';
+
+/** 8 tags whose corners move with `pos(t)` px (x, y), plus `noise` px of jitter per frame */
+function frameAt(t: number, pos: (t: number) => [number, number], noise = 0, seed = 1) {
+  const [x, y] = pos(t);
+  let s = seed;
+  const rnd = () => {
+    s = (s * 16807) % 2147483647;
+    return (s / 2147483647 - 0.5) * 2 * noise;
+  };
+  const tags: number[][] = [];
+  for (let id = 0; id < 8; id++) {
+    const ox = x + (id % 4) * 100;
+    const oy = y + Math.floor(id / 4) * 100;
+    tags.push([
+      id,
+      ...[ox, oy, ox + 60, oy, ox + 60, oy + 60, ox, oy + 60].map((v) => v + rnd()),
+      0,
+      50,
+    ]);
+  }
+  return { t, tags };
+}
+
+/** session frames every 33.3 ms over 0..4 s; clip frames every 33.3 ms shown `trueShiftMs` after their own clock says */
+function pair(
+  pos: (t: number) => [number, number],
+  trueShiftMs: number,
+  noise = 0,
+  clipOffsetMs = 5,
+) {
+  const session = [];
+  for (let i = 0; i < 120; i++) session.push(frameAt(1000 + i * 33.33, pos, noise, i + 1));
+  const clip = [];
+  for (let i = 0; i < 100; i++) {
+    const shown = 1200 + clipOffsetMs + i * 33.33; // on the session's clock
+    const own = shown - trueShiftMs;
+    // the same picture as the session frame nearest in time
+    const near = session.reduce((a, b) => (Math.abs(b.t - shown) < Math.abs(a.t - shown) ? b : a));
+    clip.push({ t: own, tags: near.tags.map((r) => r.slice()) });
+  }
+  return { session, clip };
+}
+
+const swing = (t: number): [number, number] => [
+  200 + 150 * Math.sin(t / 300),
+  300 + 80 * Math.cos(t / 450),
+];
+
+describe('clockShift', () => {
+  it('finds the true shift of a moving board, in the middle of the equally good run', () => {
+    for (const truth of [-323, -100, 0, 250]) {
+      const { session, clip } = pair(swing, truth);
+      const r = clockShift(clip, session);
+      expect(r.ok, JSON.stringify(r)).toBe(true);
+      if (!r.ok) continue;
+      expect(r.costPx).toBeLessThan(0.01);
+      expect(Math.abs(r.shiftMs - truth)).toBeLessThanOrEqual(17);
+      // the run is the window where every frame keeps its pair; the answer is its middle
+      expect(r.shiftMs).toBe(Math.round((r.run[0] + r.run[1]) / 2));
+      expect(r.run[0]).toBeLessThanOrEqual(truth + 17);
+      expect(r.run[1]).toBeGreaterThanOrEqual(truth - 17);
+    }
+  });
+
+  it('does not move with which frames happen to pair at the run’s edge', () => {
+    // one clip frame with a poor match (a blurred frame's corners) drops out near the
+    // run's edge: the arg-min of the per-shift mean sat there; the fixed set doesn't
+    const { session, clip } = pair(swing, -323);
+    const bad = clip[50]!;
+    bad.tags = bad.tags.map((r) => r.map((v, k) => (k >= 1 && k <= 8 ? v + 3 : v)));
+    const r = clockShift(clip, session);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(Math.abs(r.shiftMs - (r.run[0] + r.run[1]) / 2)).toBeLessThanOrEqual(1);
+  });
+
+  it('rejects a still board: too little motion to tell the shifts apart', () => {
+    const { session, clip } = pair(() => [200, 300], -323, 0.05);
+    const r = clockShift(clip, session);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toMatch(/too little motion/);
+  });
+
+  it('rejects another session (the same board, other motion)', () => {
+    const { clip } = pair(swing, -323);
+    const other = pair((t) => [220 + 120 * Math.cos(t / 280), 310 + 70 * Math.sin(t / 380)], 0);
+    const r = clockShift(clip, other.session);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toMatch(/corners differ by [\d.]+ px at best/);
+      expect(r.costPx).toBeGreaterThan(1);
+    }
+  });
+
+  it('rejects too few comparable frames', () => {
+    const { session, clip } = pair(swing, 0);
+    const r = clockShift(clip.slice(0, 20), session);
+    expect(r).toEqual({ ok: false, reason: expect.stringMatching(/fewer than 30 frames/) });
+  });
+});
+
+describe('frame times', () => {
+  it('keeps a placeholder for a line that does not parse', () => {
+    expect(parseFramePts('0.000000\n0.033\nN/A\n0.100,\n\n0.166\n\n')).toEqual([
+      0,
+      0.033,
+      null,
+      0.1,
+      null,
+      0.166,
+    ]);
+    expect(parseFramePts('1.5\r\n1.6\r\n')).toEqual([1.5, 1.6]);
+  });
+
+  it('places frames without a time between their neighbours, ms from the first', () => {
+    const { ms, missing } = framePtsMs([null, 1, 1.04, null, null, 1.1, null]);
+    expect(missing).toBe(4);
+    expect(ms.map((v) => Math.round(v * 10) / 10)).toEqual([-33.3, 0, 40, 60, 80, 100, 133.3]);
+    expect(framePtsMs([0.5, 0.6]).ms.map((v) => Math.round(v))).toEqual([0, 100]);
+    expect(framePtsMs([null, null]).ms).toEqual([0, 1000 / 30]);
+  });
+});
