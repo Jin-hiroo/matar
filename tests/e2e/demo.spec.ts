@@ -387,7 +387,7 @@ test('a change waiting for its restart is shown as pending, not as running', asy
   expect(errors).toEqual([]);
 });
 
-test('the settings panel stays below the middle and above the bar on small screens', async ({
+test('the settings panel stays above the bar and shows three rows on small screens', async ({
   page,
 }) => {
   for (const size of [
@@ -408,7 +408,12 @@ test('the settings panel stays below the middle and above the bar on small scree
       .poll(async () => {
         const p = (await panel.boundingBox())!; // `!`: visible
         const b = (await bar.boundingBox())!; // `!`: visible
-        return p.y + p.height <= b.y + 0.5 && p.y >= size.height / 2;
+        // below the middle unless that leaves under 150 px; then about three rows (150 px)
+        return (
+          p.y + p.height <= b.y + 0.5 &&
+          p.y >= Math.min(size.height / 2, b.y - 154) - 0.5 &&
+          p.height >= 149.5
+        );
       }, `${size.width}×${size.height}`)
       .toBe(true);
     // touch targets of about 44 px
