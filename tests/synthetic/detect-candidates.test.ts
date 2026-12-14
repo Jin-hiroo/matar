@@ -2,7 +2,8 @@
  * D1 (TASKS.md): threshold + candidates. Every tag's quad is found for
  * ≥ 3 px/cell and tilt ≤ 60°; no crash on degenerate frames; buffers reused.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { EdgeRefiner } from '../../src/detect/refine.js';
 import { TagDetector } from '../../src/detect/detector.js';
 import {
   intrinsicsFromFov,
@@ -10,7 +11,7 @@ import {
   randomViewPose,
   renderBoard,
 } from '../../src/synth/index.js';
-import type { GrayImage } from '../../src/types.js';
+import type { GrayImage, Vec2 } from '../../src/types.js';
 import { bestCyclicMaxErrPx, gridBoard, pickIds, tagTruths } from './detect-helpers.js';
 
 const K = intrinsicsFromFov(640, 480, 65);
@@ -34,6 +35,19 @@ function candidateRecall(o: {
     family: 'tag36h11',
     ids: 'all',
     decimate: o.decimate,
+  });
+  // Capture the quads just before refinement overwrites them. Only D1
+  // needs these snapshots, so the worker keeps no debug copy.
+  const cands: Vec2[][] = [];
+  const refine = EdgeRefiner.prototype.refine;
+  using capture = vi.spyOn(EdgeRefiner.prototype, 'refine').mockImplementation(function (
+    this: EdgeRefiner,
+    ...args
+  ) {
+    const q = args[3];
+    // Refiner input always has four (u, v) pairs.
+    cands.push(Array.from({ length: 4 }, (_, i) => [q[2 * i]!, q[2 * i + 1]!]));
+    return refine.apply(this, args);
   });
   let instances = 0;
   const misses: string[] = [];
@@ -59,8 +73,9 @@ function candidateRecall(o: {
       seed: o.seed * 1000 + frame,
       supersample: 2, // candidates are checked to 2–3 px only
     });
+    cands.length = 0;
     det.detect(img);
-    const cands = det.lastCandidates();
+    capture.mockClear();
     for (const t of tagTruths(board, K, pose)) {
       if (!t.inView || t.minCellPx < o.minCellPx || t.tiltDeg > 60) continue;
       instances++;
@@ -178,13 +193,22 @@ describe('detector candidates (D1)', { timeout: 120_000 }, () => {
         ids: 'all',
         decimate,
       });
-      expect(det.allocations).toBe(1);
-      for (let i = 0; i < 6; i++) det.detect(frames[i % 3]!);
-      expect(det.allocations).toBe(1);
+      // Inspect the buffers directly so production needs no allocation counter.
+      const labels = det['labels'];
+      const scratch = det['scratch'];
+      expect(labels.length).toBeGreaterThan(0);
+      for (let i = 0; i < 6; i++) {
+        det.detect(frames[i % 3]!);
+        expect(det['labels']).toBe(labels);
+        expect(det['scratch']).toBe(scratch);
+      }
       det.detect({ width: 160, height: 120, data: new Uint8Array(160 * 120) });
-      expect(det.allocations).toBe(2);
+      const smaller = det['labels'];
+      expect(smaller).not.toBe(labels);
+      expect(det['scratch']).not.toBe(scratch);
       det.detect(frames[0]!);
-      expect(det.allocations).toBe(3);
+      expect(det['labels']).not.toBe(smaller);
+      expect(det['labels'].length).toBe(labels.length);
     }
   });
 });

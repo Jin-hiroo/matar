@@ -114,6 +114,37 @@ describe('LM pose refinement', () => {
     return { r, t, n, xz, px };
   }
 
+  it('assembles the full weighted normal matrix from the two image derivatives', () => {
+    const rng = mulberry32(158);
+    const p = new PoseProblem();
+    const jtj = new Float64Array(36);
+    const du = new Float64Array(6);
+    const dv = new Float64Array(6);
+    const scratch = new Float64Array(6);
+    for (let i = 0; i < 200; i++) {
+      const { r, t, xz, px } = boardCase(rng);
+      // A unit residual on a single axis makes Jᵀr that row of J.
+      const u = px[0]!,
+        v = px[1]!; // first projected corner
+      p.set(xz, [u - 1, v], 1, K, r, t);
+      p.linearize(jtj, du);
+      p.set(xz, [u, v - 1], 1, K, r, t);
+      p.linearize(jtj, dv);
+      const shift = i % 2 ? 3 : 0.5;
+      p.set(xz, [u - shift, v], 1, K, r, t);
+      p.linearize(jtj, scratch);
+      const weight = Math.min(1, 1.5 / shift);
+      let error = 0;
+      for (let a = 0; a < 6; a++) {
+        for (let b = 0; b < 6; b++) {
+          const expected = weight * (du[a]! * du[b]! + dv[a]! * dv[b]!);
+          error = Math.max(error, Math.abs(jtj[6 * a + b]! - expected));
+        }
+      }
+      expect(error, `seed 158 case ${i}`).toBeLessThan(1e-6);
+    }
+  });
+
   it('analytic gradient matches finite differences (quadratic and Huber regions)', () => {
     const rng = mulberry32(88);
     const p = new PoseProblem();

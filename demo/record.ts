@@ -14,6 +14,7 @@
 import type { Board, PoseEvent } from '../src/types.js';
 import {
   frameRow,
+  settingsFor,
   RECORDING_FORMAT,
   round,
   type RecordedClip,
@@ -21,11 +22,12 @@ import {
   type RecordedFrame,
   type RecordedMotion,
   type RecordedRender,
+  type RecordedSettings,
   type Recording,
 } from './recording.js';
 
 /** how far back a saved recording reaches, ms */
-export const RECORD_WINDOW_MS = 60_000;
+const RECORD_WINDOW_MS = 60_000;
 /** motion-sensor samples closer together than this are skipped (≤ about 100 a second), ms */
 const MOTION_MIN_GAP_MS = 9;
 
@@ -50,9 +52,11 @@ export class Recorder {
   private readonly frames: RecordedFrame[] = [];
   private readonly renders: RecordedRender[] = [];
   private readonly cameraFrames: number[] = [];
+  private readonly cameraClocks: [number, number | null, number | null][] = [];
   private readonly motion: RecordedMotion[] = [];
   private readonly clips: RecordedClip[] = [];
   private readonly exposures: RecordedExposure[] = [];
+  private readonly settings: RecordedSettings[] = [];
   /** a frame fell out of the window */
   private dropped = false;
   private motionSensor = 'not asked';
@@ -109,14 +113,21 @@ export class Recorder {
       round(g?.x ?? 0, 2),
       round(g?.y ?? 0, 2),
       round(g?.z ?? 0, 2),
+      round(e.timeStamp, 1),
     ]);
     // `!`: length > 0
     while (this.motion.length && at - this.motion[0]![0]! > RECORD_WINDOW_MS) this.motion.shift();
   };
 
-  /** A pose event that arrived at `at` with the screen at `angleDeg`. */
-  addPose(e: PoseEvent, at: number, angleDeg: number): void {
-    this.frames.push(frameRow(e, at, angleDeg));
+  /**
+   * A pose event that arrived at `at` with the screen at `angleDeg`.
+   * `idBase` is added to its frame ID: the demo's tracker after a restart
+   * counts from 1 again, and a recording's IDs must stay unique.
+   */
+  addPose(e: PoseEvent, at: number, angleDeg: number, idBase = 0): void {
+    const row = frameRow(e, at, angleDeg);
+    row.id += idBase;
+    this.frames.push(row);
     // `!`: length > 0
     while (this.frames.length && at - this.frames[0]!.at > RECORD_WINDOW_MS) {
       this.frames.shift();
@@ -148,9 +159,18 @@ export class Recorder {
       this.renders.shift();
   }
 
-  /** A camera frame shown at `t` (every one, analysed or not). */
-  addCameraFrame(t: number): void {
+  /**
+   * A camera frame shown at `t` (every one, analysed or not), with the
+   * callback's `captureTime` and `receiveTime` where the browser gives them.
+   */
+  addCameraFrame(t: number, captureMs?: number, receiveMs?: number): void {
     this.cameraFrames.push(round(t, 1));
+    const clock = (v?: number) => (v === undefined || !Number.isFinite(v) ? null : round(v, 1));
+    this.cameraClocks.push([round(t, 1), clock(captureMs), clock(receiveMs)]);
+    // `!`: length > 0
+    while (this.cameraClocks.length && t - this.cameraClocks[0]![0] > RECORD_WINDOW_MS) {
+      this.cameraClocks.shift();
+    }
     // `!`: length > 0
     while (this.cameraFrames.length && t - this.cameraFrames[0]! > RECORD_WINDOW_MS) {
       this.cameraFrames.shift();
@@ -166,6 +186,16 @@ export class Recorder {
     while (this.exposures.length > 1 && at - this.exposures[1]![0] > RECORD_WINDOW_MS) {
       this.exposures.shift();
     }
+  }
+
+  /** The settings from frame `entry.fromId` on (demo/settings.ts), at Start and at each change. */
+  addSettings(entry: RecordedSettings): void {
+    this.settings.push({ ...entry, at: round(entry.at, 1) });
+  }
+
+  /** The settings the oldest frame in the window ran under (null before Start). */
+  firstSettings(): RecordedSettings | null {
+    return settingsFor({ settings: this.settings }, this.frames[0]?.id ?? 0);
   }
 
   addClip(clip: RecordedClip): void {
@@ -185,10 +215,26 @@ export class Recorder {
       frames: this.frames.slice(),
       renders: this.renders.slice(),
       cameraFrames: this.cameraFrames.slice(),
+      cameraClocks: this.cameraClocks.slice(),
       motion: this.motion.slice(),
       clips: this.clips.slice(),
       exposures: this.exposures.slice(),
+      settings: this.settingsInWindow(),
     };
+  }
+
+  /**
+   * The settings entries from the one the oldest frame ran under on, as
+   * copies (a caller may change them, e.g. the inline path's ROI and quick
+   * pan, without changing what later saves get).
+   */
+  private settingsInWindow(): RecordedSettings[] {
+    const first = this.frames[0]?.id;
+    let i = 0;
+    if (first !== undefined) {
+      for (let k = 0; k < this.settings.length; k++) if (this.settings[k]!.fromId <= first) i = k; // `!`: k < length
+    }
+    return this.settings.slice(i).map((x) => ({ ...x }));
   }
 }
 

@@ -36,7 +36,8 @@ for (const c of codes)
 
 const hex = codes.map((c) => c.slice(7)); // 9 hex digits = 36 bits
 const rows: string[] = [];
-for (let i = 0; i < hex.length; i += 8) rows.push(`  '${hex.slice(i, i + 8).join(' ')}', // ${i}`);
+for (let i = 0; i < hex.length; i += 8)
+  rows.push(`  '${hex.slice(i, i + 8).join('')}'${i + 8 < hex.length ? ' +' : ';'} // ${i}`);
 
 const header = `/*! @license BSD-2-Clause
  * AprilTag tag36h11 code table and bit positions, from AprilTag 3 tag36h11.c:
@@ -80,9 +81,8 @@ const out = `${header}
  * column TAG36H11_BIT_X[i], row TAG36H11_BIT_Y[i] of the 8 × 8 black-square
  * grid; 1 = white.
  */
-export const TAG36H11_CODES_HEX: readonly string[] = [
+export const TAG36H11_CODES_HEX =
 ${rows.join('\n')}
-];
 
 export const TAG36H11_BIT_X: readonly number[] = [${bitX.join(', ')}];
 export const TAG36H11_BIT_Y: readonly number[] = [${bitY.join(', ')}];

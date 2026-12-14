@@ -17,9 +17,9 @@ export {
   focalConstraints,
   type FocalEstimatorOptions,
 } from './focal.js';
-export { createPoseFilter, oneEuroAlpha, POSE_FILTER_DEFAULTS } from './filter.js';
+export { createPoseFilter } from './filter.js';
 export { DEFAULT_FOV_PRIOR_DEG, focalPrior } from './intrinsics.js';
 export { ippeRotations, ippeTranslation } from './ippe.js';
-export { PoseProblem, refinePose, type RefineOptions } from './refine.js';
+export { PoseProblem, refinePose } from './refine.js';
 export { tagPairConsensus } from './consensus.js';
-export { createShutterEstimator, SHUTTER_DEFAULTS, type ShutterOptions } from './shutter.js';
+export { createShutterEstimator } from './shutter.js';

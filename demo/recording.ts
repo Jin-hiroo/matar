@@ -12,6 +12,7 @@
  * integers) in the analysed frame; poses `boardFromCamera` (GL camera
  * convention, mm).
  */
+import type { DemoSettings } from './settings.js';
 import type {
   Board,
   CameraIntrinsics,
@@ -77,7 +78,8 @@ export type RecordedRender = number[];
 /**
  * One motion-sensor sample: time (ms), `rotationRate` alpha, beta, gamma
  * (about the device's z, x, y axes, °/s), `accelerationIncludingGravity`
- * x, y, z (m/s²; 0 where the sensor gave none).
+ * x, y, z (m/s²; 0 where the sensor gave none), and in recordings since
+ * 2026-12-13 the event's `timeStamp` (ms), which the tracker times samples by.
  */
 export type RecordedMotion = number[];
 
@@ -87,6 +89,32 @@ export type RecordedMotion = number[];
  * event and one whenever a later reading (once a second) differed.
  */
 export type RecordedExposure = [number, number | null, number | null];
+
+/**
+ * The demo's tracking settings from a frame on (demo/settings.ts): one entry
+ * at Start and one for each change made in the settings panel. A change to a
+ * tracker option stops the tracker and makes a new one, reopening the
+ * camera the way Start did (`restart`); frame IDs go on increasing across
+ * it, and the new tracker starts from the focal length the old one had
+ * measured (`src` of its first frame), with no readout and no previous
+ * frame. A change to the hold alone (`carryMs`) needs no restart, and its
+ * entry has the running tracker's switches (a switch changed with it waits
+ * for its restart entry). A hold entry's `fromId` is the next frame to be
+ * grabbed, but frames already in flight are drawn with the new hold too,
+ * and the values passed while the slider moves are drawn but not recorded:
+ * a replay can differ from what was shown on a frame or two around a hold
+ * change.
+ */
+export interface RecordedSettings extends DemoSettings {
+  /** when they took effect, ms */
+  at: number;
+  /** the first frame ID analysed under them */
+  fromId: number;
+  /** the tracker was made again here */
+  restart: boolean;
+  /** the `?debug` thumbnail was on (it only adds work in the worker) */
+  debug?: boolean;
+}
 
 /** A camera clip recorded during the session (demo `?clip`). */
 export interface RecordedClip {
@@ -119,13 +147,30 @@ export interface Recording {
     /** `?edgeGamma=`; null: the detector's default */
     edgeGamma: number | null;
     inline: boolean;
+    /** Tracking switches after expanding `?fast`. Absent in older recordings. */
+    roi?: boolean;
+    quickPan?: boolean;
+    quickPanDeadlineMs?: number;
+    gyro?: boolean;
+    gravity?: boolean;
+    /** `?gyro=<ms>` prediction limit, independent of the visibility limit below. */
+    maxCarryMs?: number;
     /**
      * `?carry=`: content was hidden once the drawn camera had been carried on
      * longer than this without a pose of its own, ms; absent (recordings
      * before 2026-11-13): it stayed visible for as long as the tracker held on
      */
     carryMs?: number;
+    /** scripts/clip-to-recording.ts `--decimate`; absent: the detector's 'auto' */
+    decimate?: 1 | 2 | 'auto';
   };
+  /**
+   * the settings in effect for each part of the session (the first entry may
+   * be older than the frames: what was in use when they start); absent:
+   * recordings before 2026-12-14, whose `options` hold for every frame.
+   * `options` are those of the first frame.
+   */
+  settings?: RecordedSettings[];
   /** `exposure`: what the browser says about it (the report's line); `exposureMs`: the time in use when saved, if reported */
   camera: { label: string; lens: string; exposure: string; exposureMs: number | null };
   /** where the focal length came from (the report's `focal` note) */
@@ -140,6 +185,12 @@ export interface Recording {
   renders: RecordedRender[];
   /** the display time of every camera frame, analysed or not, ms */
   cameraFrames: number[];
+  /**
+   * per camera frame, as its video frame callback reported it: expected
+   * display time, `captureTime` and `receiveTime` (ms; null where the browser
+   * gave none); absent: recordings before 2026-12-13
+   */
+  cameraClocks?: [number, number | null, number | null][];
   motion: RecordedMotion[];
   clips: RecordedClip[];
   /**
@@ -241,6 +292,7 @@ export function isRecording(v: unknown): v is Recording {
     Array.isArray(r.frames) &&
     Array.isArray(r.renders) &&
     Array.isArray(r.cameraFrames) &&
+    (r.cameraClocks === undefined || Array.isArray(r.cameraClocks)) &&
     Array.isArray(r.motion) &&
     Array.isArray(r.clips) &&
     (r.exposures === undefined ||
@@ -256,6 +308,12 @@ export function isRecording(v: unknown): v is Recording {
     isObject(r.options) &&
     (r.options?.carryMs === undefined ||
       (typeof r.options.carryMs === 'number' && r.options.carryMs >= 0)) &&
+    (r.settings === undefined ||
+      (Array.isArray(r.settings) &&
+        r.settings.every(
+          (x: Partial<RecordedSettings> | null) =>
+            isObject(x) && Number.isFinite(x?.at) && Number.isFinite(x?.fromId),
+        ))) &&
     isObject(r.camera) &&
     isObject(r.board) &&
     Array.isArray(r.board?.tags) &&
@@ -269,4 +327,26 @@ export function isRecording(v: unknown): v is Recording {
         (f.pose === null || (isObject(f.pose) && Array.isArray(f.pose?.m))),
     )
   );
+}
+
+/**
+ * The settings entry a frame ran under: the last one whose `fromId` is at or
+ * before `id`; null for a recording without settings entries.
+ */
+export function settingsFor(rec: Pick<Recording, 'settings'>, id: number): RecordedSettings | null {
+  let found: RecordedSettings | null = null;
+  for (const s of rec.settings ?? []) {
+    if (s.fromId <= id) found = s;
+    else break;
+  }
+  return found ?? rec.settings?.[0] ?? null;
+}
+
+/** The settings entries that start within the frames from `fromId` to `toId` (the first one excluded). */
+export function settingsChanges(
+  rec: Pick<Recording, 'settings'>,
+  fromId: number,
+  toId: number,
+): RecordedSettings[] {
+  return (rec.settings ?? []).filter((s) => s.fromId > fromId && s.fromId <= toId);
 }

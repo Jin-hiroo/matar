@@ -59,7 +59,7 @@ export class FakeTrack extends EventTarget {
   }
 }
 
-export class FakeStream {
+class FakeStream {
   constructor(readonly tracks: FakeTrack[]) {}
   getTracks(): FakeTrack[] {
     return this.tracks;
@@ -69,7 +69,7 @@ export class FakeStream {
   }
 }
 
-export interface FakeDevice {
+interface FakeDevice {
   deviceId: string;
   label: string;
   zoom?: { min: number; max: number };

@@ -9,8 +9,8 @@
  * (`recordedView`) or from a replay of it (`replayedView`), so both read alike.
  *
  * The motion sensor gives the turn rate about the device's axes (x to the
- * right of a portrait screen, y up it, z out of it: `rotationRate` beta,
- * gamma, alpha). Turned by the screen angle these are the camera's axes (GL:
+ * right of a portrait screen, y up it, z out of it: `rotationRate` alpha,
+ * beta, gamma). Turned by the screen angle these are the camera's axes (GL:
  * x right, y up in the picture, −z forward), so a pose can be carried through
  * frames that have none: last pose · the rotations since, the camera's
  * position kept. Whether a phone's sensor agrees with that is measured, not
@@ -44,7 +44,7 @@ const RATE_MAX_DT_MS = 120;
 const GYRO_MAX_GAP_MS = 100;
 
 /** One analysed frame, as recorded or as replayed. */
-export interface FrameView {
+interface FrameView {
   id: number;
   /** the frame's timestamp, ms */
   t: number;
@@ -98,7 +98,7 @@ export function replayedView(rec: Recording, frames: readonly ReplayedFrame[]): 
 }
 
 /** How the motion sensor's turn rate goes with the poses'. */
-export interface GyroMatch {
+interface GyroMatch {
   /** correlation of the two turn-rate vectors over the frame pairs (1 = the same motion) */
   r: number;
   /** poses' rate / sensor's rate (1 = the same size) */
@@ -109,7 +109,7 @@ export interface GyroMatch {
   pairs: number;
 }
 
-export interface Loss {
+interface Loss {
   /** seconds after the first frame */
   atS: number;
   frames: number;
@@ -136,7 +136,7 @@ export interface Loss {
   recovered: boolean;
 }
 
-export interface Summary {
+interface Summary {
   spanS: number;
   frames: number;
   analysedFps: number;
@@ -306,7 +306,7 @@ export function analyse(rec: Recording, view: readonly FrameView[]): Summary {
   if (first && last) {
     for (let s = 0; s <= (last.t - first.t) / 1000; s++) {
       const idx = view
-        .map((f, i) => i)
+        .map((_, i) => i)
         .filter((i) => Math.floor((view[i]!.t - first.t) / 1000) === s); // `!`: i < length
       if (!idx.length) continue;
       const fs = idx.map((i) => view[i]!);
@@ -491,7 +491,7 @@ export function exposureAt(rec: Recording, t: number): number | null {
 }
 
 /** How far the board's tag corners are apart in the image between two poses, RMS, px; null if none project in both. */
-export function boardShiftPx(board: Board, k: CameraIntrinsics, a: Mat4, b: Mat4): number | null {
+function boardShiftPx(board: Board, k: CameraIntrinsics, a: Mat4, b: Mat4): number | null {
   const pa = projectBoardCorners(board, k, a);
   const pb = projectBoardCorners(board, k, b);
   let ss = 0;
@@ -568,8 +568,8 @@ class Gyro {
     }
     const u = tb > ta ? Math.min(1, Math.max(0, (t - ta) / (tb - ta))) : 0;
     const mix = (i: number) => a[i]! + u * (b[i]! - a[i]!);
-    // device axes: x = beta (row 2), y = gamma (3), z = alpha (1); then the screen angle
-    const [dx, dy, dz] = [mix(2), mix(3), mix(1)];
+    // device axes: x = alpha (row 1), y = beta (2), z = gamma (3); then the screen angle
+    const [dx, dy, dz] = [mix(1), mix(2), mix(3)];
     const c = Math.cos(angDeg * DEG);
     const s = Math.sin(angDeg * DEG);
     return [c * dx - s * dy, s * dx + c * dy, dz];

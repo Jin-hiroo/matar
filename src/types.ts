@@ -258,6 +258,13 @@ export interface ShutterEstimator {
 
 /** Per-tracker settings the worker needs. */
 export interface WorkerOptions {
+  /** Search predicted edge regions between full scans (module worker only, default false). */
+  roi?: boolean;
+  /** Recover undecodable tags from moving outlines (module worker only, default false). */
+  quickPan?: boolean;
+  /** Start outline recovery before this many ms from gray input (default 12, Infinity disables the deadline). */
+  quickPanDeadlineMs?: number;
+  motion?: MotionOptions;
   decimate?: 1 | 2 | 'auto';
   maxCorrectedBits?: number;
   minContrast?: number;
@@ -290,6 +297,12 @@ export type MainToWorker =
       displayHeight: number;
       /** `screen.orientation.angle` at grab time, degrees */
       screenAngleDeg: number;
+      /** rVFC capture instant for guided prediction without a motion batch, ms. */
+      captureTimeMs?: number;
+      /** First frame after a source or session change, even without sensor data. */
+      resetPrediction?: boolean;
+      /** Recent DeviceMotion samples, only when enabled (§5.8). */
+      motion?: MotionSamples;
       /** exactly one of `videoFrame` (transferred) and `gray` (fallback, tests) */
       videoFrame?: VideoFrame;
       gray?: { width: number; height: number; data: ArrayBuffer };
@@ -327,6 +340,10 @@ export type WorkerToMain =
       detections: TagDetection[];
       /** raw, unsmoothed */
       pose: BoardPose | null;
+      /** GL boardFromCamera (column-major, mm), null when the gyro carry expired. */
+      gyroPose?: Mat4 | null;
+      /** Capture time since the last measurement in ms. */
+      carriedMs?: number;
       /** the intrinsics this frame was solved with */
       intrinsics: CameraIntrinsics;
       focalSource: FocalSource;
@@ -422,8 +439,30 @@ export interface CameraExposure {
   readonly asking: boolean;
 }
 
+/** Optional rear-camera DeviceMotion cues. Both default off. */
+export interface MotionOptions {
+  gyro?: boolean;
+  /** Only for a horizontal mat, printed side up. */
+  gravity?: boolean;
+  /** Rotation-only carry in ms (default 150, capped at 250). */
+  maxCarryMs?: number;
+  /** Display delay in ms when rVFC has no captureTime (default 0). */
+  captureLagMs?: number;
+}
+
+/** Fixed ring of [time ms, alpha, beta, gamma (°/s), x, y, z (m/s²)]. */
+export interface MotionSamples {
+  data: Float64Array;
+  next: number;
+  count: number;
+  generation: number;
+  captureTimeMs?: number;
+}
+
 export interface TrackerOptions {
   board: Board;
+  /** DeviceMotion is opt-in. Request permission yourself in a tap where needed. */
+  motion?: MotionOptions;
   /** created if omitted: playsinline, muted, kept in the DOM (1 × 1 px, opacity 0) */
   video?: HTMLVideoElement;
   camera?: {
@@ -466,7 +505,16 @@ export interface TrackerOptions {
   /** default: the bundled module worker; `false`: run inline on the main thread */
   worker?: Worker | false;
   /** detector settings passed to the worker */
-  detector?: Pick<DetectorOptions, 'decimate' | 'maxCorrectedBits' | 'minContrast' | 'edgeGamma'>;
+  detector?: Pick<
+    WorkerOptions,
+    | 'decimate'
+    | 'maxCorrectedBits'
+    | 'minContrast'
+    | 'edgeGamma'
+    | 'roi'
+    | 'quickPan'
+    | 'quickPanDeadlineMs'
+  >;
   /** read test videos' frame-index strip (§9.2) */
   debug?: boolean;
 }
@@ -509,6 +557,13 @@ export interface PoseEvent extends Event {
   readonly timestampMs: number;
   /** this frame's raw estimate; null if the frame gave none */
   readonly pose: BoardPose | null;
+  /** When present, smoothed uses gyro carry. */
+  readonly gyro?: 'carried';
+  /** During gyro display or loss, the independent visual hold (GL boardFromCamera, mm,
+   * column-major), null when visually lost. Undefined when smoothed is already visual. */
+  readonly visualHold?: Mat4 | null;
+  /** Capture time since the last tag pose in ms during gyro carry. */
+  readonly carriedMs?: number;
   /**
    * filtered `boardFromCamera` (GL, mm, column-major); holds the last value
    * through short gaps, null once lost (§5.6). Tracking ⇔ `smoothed !== null`.

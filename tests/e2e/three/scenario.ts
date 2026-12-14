@@ -67,7 +67,7 @@ export function nearestFrame(rgb: readonly number[]): { frame: number; diff: num
  */
 export type Variant = 'canvas-frame' | 'video-frame' | 'video-video' | 'video-null';
 
-export type Op = { grab: number } | { pose: number } | { render: number };
+type Op = { grab: number } | { pose: number } | { render: number };
 
 /**
  * The event script: `render: N` = `update()` + `render()`, after which frame N

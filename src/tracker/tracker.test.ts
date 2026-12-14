@@ -3,8 +3,13 @@
  * and the frame source (TASKS.md C2, C3). Node has `EventTarget`, `Event` and
  * `MessageEvent`; everything else is faked.
  */
+import { PerspectiveCamera, Scene } from 'three';
+import { MatarThree } from '../three/matar-three.js';
 import { describe, expect, it } from 'vitest';
 import { FakeMediaDevices, domError } from '../camera/__tests__/fake-media.js';
+import { mulberry32 } from '../synth/index.js';
+import { FrameProcessor } from '../worker/process.js';
+import { defaultStages } from '../worker/stages.js';
 import type {
   Board,
   BoardPose,
@@ -16,6 +21,7 @@ import type {
   PoseEvent,
   StateEvent,
   TrackerErrorEvent,
+  TrackerOptions,
   WorkerToMain,
 } from '../types.js';
 import type { WorkerPort } from '../worker/port.js';
@@ -46,7 +52,10 @@ class FakeVideo {
   mediaTime = 0;
   private cbs = new Map<
     number,
-    (now: number, meta: { expectedDisplayTime: number; mediaTime: number }) => void
+    (
+      now: number,
+      meta: { expectedDisplayTime: number; mediaTime: number; captureTime?: number },
+    ) => void
   >();
   private next = 1;
   setAttribute(): void {}
@@ -54,7 +63,10 @@ class FakeVideo {
     return Promise.resolve();
   }
   requestVideoFrameCallback(
-    cb: (now: number, meta: { expectedDisplayTime: number; mediaTime: number }) => void,
+    cb: (
+      now: number,
+      meta: { expectedDisplayTime: number; mediaTime: number; captureTime?: number },
+    ) => void,
   ) {
     const h = this.next++;
     this.cbs.set(h, cb);
@@ -64,11 +76,11 @@ class FakeVideo {
     this.cbs.delete(h);
   }
   /** a new video frame (media time `mediaTime` s) is presented and its callbacks run */
-  tick(t: number, mediaTime = t / 1000): void {
+  tick(t: number, mediaTime = t / 1000, captureTime?: number): void {
     this.mediaTime = mediaTime;
     const cbs = [...this.cbs.values()];
     this.cbs.clear();
-    for (const cb of cbs) cb(t, { expectedDisplayTime: t, mediaTime });
+    for (const cb of cbs) cb(t, { expectedDisplayTime: t, mediaTime, captureTime });
   }
 }
 
@@ -119,6 +131,8 @@ class FakePort extends EventTarget implements WorkerPort {
     k: CameraIntrinsics = K,
     focalSource: FocalSource = 'prior',
     brightness?: number,
+    gyroPose?: Mat4 | null,
+    carriedMs?: number,
   ): void {
     this.reply({
       type: 'result',
@@ -128,6 +142,8 @@ class FakePort extends EventTarget implements WorkerPort {
       height: 480,
       detections: [],
       pose,
+      gyroPose,
+      carriedMs,
       intrinsics: k,
       focalSource,
       ...(brightness === undefined ? {} : { brightness }),
@@ -230,7 +246,318 @@ function pose(x: number): BoardPose {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
+/** Exercise real worker feedback, filtering and drawing with scripted tag fits (mm). */
+async function motionTracker(gyro = true, smoothing?: TrackerOptions['smoothing']) {
+  let emit: (event: DeviceMotionEvent) => void = () => {};
+  const h = harness({
+    onMotion(cb) {
+      emit = cb;
+      return () => {};
+    },
+  });
+  h.env.frameSource = () => videoFrameSource(h.video);
+  const motion = gyro ? { gyro } : undefined;
+  const tracker = createTracker({ board: BOARD, motion, smoothing }, h.env);
+  const poses: PoseEvent[] = [];
+  tracker.addEventListener('pose', (e) => poses.push(e as PoseEvent));
+  await tracker.start();
+  let raw: BoardPose | 'failed' | null = null;
+  const processor = new FrameProcessor(
+    {
+      ...defaultStages,
+      createDetector: () => ({
+        detect: () =>
+          raw
+            ? (raw === 'failed' ? [0] : raw.usedTagIds).map((id) => ({
+                id,
+                corners: [
+                  [0, 0],
+                  [1, 0],
+                  [1, 1],
+                  [0, 1],
+                ],
+                hammingBits: 0,
+                margin: 1,
+              }))
+            : [],
+        setIds() {},
+      }),
+      estimatePose(_tags, _board, _intrinsics, _previous, _options, history) {
+        if (history) history.resolved = true;
+        return raw === 'failed' ? null : raw;
+      },
+    },
+    BOARD,
+    K,
+    { motion, fovPriorDeg: 65, autoFocal: false, debug: false, rollingShutter: false },
+  );
+  const gray = { width: 640, height: 480, data: new Uint8Array(0) };
+  function frame(t: number, measurement: BoardPose | 'failed' | null, shownMs = t) {
+    raw = measurement;
+    // Fits turn with the sensor (15°/s about the camera axis) on a still sheet.
+    if (measurement && measurement !== 'failed') {
+      const m = Float64Array.from(measurement.boardFromCamera) as Mat4;
+      const a = (15 * Math.PI * t) / 180_000;
+      m[0] = m[5] = Math.cos(a);
+      m[1] = Math.sin(a);
+      m[4] = -m[1];
+      raw = { ...measurement, boardFromCamera: m };
+    }
+    emit({ timeStamp: t, rotationRate: { alpha: 0, beta: 0, gamma: 15 } } as DeviceMotionEvent);
+    h.video.tick(shownMs, t / 1000, t);
+    const f = h.worker.frames().at(-1);
+    if (!f) throw new Error('missing frame');
+    if (f.resetPrediction) processor.restart();
+    const path = f.videoFrame ? 'videoframe' : 'canvas';
+    const info = { path, format: null, codedWidth: 640, codedHeight: 480, rotationDeg: 0 } as const;
+    h.worker.reply(processor.process(gray, f.frameId, shownMs, info, 0, 0, t, f.motion).result);
+    return poses.at(-1);
+  }
+  return { tracker, frame, ...h };
+}
+
+async function drawSequence(
+  gyro: boolean,
+  xs: (number | 'failed' | null)[],
+  {
+    smoothing,
+    live,
+    skip,
+    mutateFirst,
+  }: {
+    smoothing?: TrackerOptions['smoothing'];
+    live?: boolean;
+    skip?: number;
+    mutateFirst?: boolean;
+  },
+) {
+  const { tracker, frame, video } = await motionTracker(gyro, smoothing);
+  const camera = new PerspectiveCamera();
+  const ar = new MatarThree({
+    tracker,
+    camera,
+    scene: new Scene(),
+    background: live ? 'live' : 'none',
+    pose: live ? 'smoothed' : 'raw',
+    renderer: {
+      domElement: {
+        getBoundingClientRect: () => ({ width: 640, height: 480 }),
+      } as HTMLCanvasElement,
+      initTexture() {},
+    },
+  });
+  const draws = [];
+  for (const [i, x] of xs.entries()) {
+    const t = 100 + i * 32;
+    const e = frame(t, typeof x === 'number' ? { ...pose(x), usedTagIds: [0, 1] } : x);
+    if (i === skip) continue;
+    if (live && i === xs.length - 1) video.tick(t + 32);
+    const update = ar.update();
+    draws.push({
+      ...update,
+      x: camera.position.x * 1000,
+      rotation: camera.quaternion.toArray(),
+      smoothed: e?.smoothed,
+      gyro: e?.gyro,
+    });
+    if (mutateFirst && i === 0 && e?.smoothed) e.smoothed[12] = 99;
+  }
+  ar.dispose();
+  tracker.stop();
+  return draws;
+}
+
 describe('tracker', () => {
+  it('returns to the visual hold when a decode ends active carry without a fit', async () => {
+    const draws = await drawSequence(true, [0, null, 'failed', null, 1], {});
+    expect(draws.map((d) => d.tracking)).toEqual([true, true, true, true, true]);
+    expect(draws.filter((d) => d.gyro).map((d) => d.frameId)).toEqual([2]);
+    expect(draws[2]?.smoothed).toEqual(draws[0]?.smoothed);
+  });
+
+  it('matches visual tracking across random decodes, failed fits and blanks (seed 305)', async () => {
+    const random = mulberry32(305);
+    const xs = Array.from({ length: 512 }, () => {
+      const r = random();
+      return r < 0.4 ? r * 10 : r < 0.6 ? ('failed' as const) : null;
+    });
+    // Match the hold to the carry limit so expiry also agrees on long gaps.
+    const options = { smoothing: { lostAfterMs: 150 } };
+    const visual = await drawSequence(false, xs, options);
+    const gyro = await drawSequence(true, xs, options);
+    for (const [i, draw] of gyro.entries()) {
+      expect(draw.tracking, `frame ${i}`).toBe(visual[i]?.tracking);
+    }
+  });
+
+  it('keeps a failed fit lost after carry already expired', async () => {
+    const draws = await drawSequence(
+      true,
+      [0, null, null, null, null, null, 'failed', null, 1],
+      {},
+    );
+    expect(draws.slice(-4).map((d) => d.tracking)).toEqual([false, false, false, true]);
+  });
+
+  it('isolates the live hold from edits to a drawn smoothed matrix', async () => {
+    const xs = [1, null, 1];
+    const options = { live: true, mutateFirst: true };
+    const visual = await drawSequence(false, xs, options);
+    const gyro = await drawSequence(true, xs, options);
+    expect(gyro[0]?.smoothed?.[12]).toBe(99);
+    expect(gyro[1]?.gyro).toBe('carried');
+    expect(visual.at(-1)?.x).toBeCloseTo(1);
+    expect(gyro.at(-1)?.x).toBeCloseTo(1);
+  });
+
+  it.each([
+    { blanks: 5, smoothing: undefined },
+    { blanks: 1, smoothing: false as const },
+    { blanks: 2, smoothing: { lostAfterMs: 40 } },
+  ])('keeps raw spike history for exactly the visual hold (%o)', async ({ blanks, smoothing }) => {
+    const xs = [0, 1, 2, ...Array<null>(blanks).fill(null), 0, 240, null];
+    const visual = await drawSequence(false, xs, { smoothing });
+    const gyro = await drawSequence(true, xs, { smoothing });
+    expect(gyro[3]?.gyro).toBe('carried');
+    expect(gyro.at(-4)?.tracking).toBe(blanks < 5);
+    expect(gyro.slice(0, 3)).toEqual(visual.slice(0, 3));
+    expect(gyro.slice(-3, -1)).toEqual(visual.slice(-3, -1));
+    if (blanks === 5) {
+      expect(visual.at(-2)?.x).toBeCloseTo(-1 / 3);
+      expect(visual.at(-1)?.x).toBeCloseTo(-2 / 3);
+      expect(gyro.at(-1)).toEqual(visual.at(-1));
+    }
+  });
+
+  it('keeps expired carry lost across VideoFrame to canvas fallback until a fit', async () => {
+    const { tracker, video, worker, frame } = await motionTracker();
+    frame(100, pose(1));
+    for (let i = 1; i <= 4; i++)
+      expect(frame(100 + 32 * i, null)?.gyro, `gap ${i}`).toBe('carried');
+    expect(frame(260, null)?.smoothed).toBeNull();
+    video.tick(276);
+    worker.reply({ type: 'fallback', frameId: 7, reason: 'opaque-frame' });
+    expect(frame(292, null)?.smoothed).toBeNull();
+    expect(worker.frames().at(-1)?.gray).toBeDefined();
+    expect(frame(324, pose(1))?.smoothed?.[12]).toBe(1);
+    expect(frame(356, null)?.gyro, 'after return').toBe('carried');
+    tracker.stop();
+  });
+
+  it('uses the actual smoothed hold after a skipped draw with 32 ms video lead', async () => {
+    const xs = [0, 1, 19, null, 19];
+    const visual = await drawSequence(false, xs, { live: true, skip: 2 });
+    const gyro = await drawSequence(true, xs, { live: true, skip: 2 });
+    expect(gyro.at(-2)?.gyro).toBe('carried');
+    expect(visual.at(-1)?.x).toBeCloseTo(22.56);
+    expect(gyro.at(-1)).toEqual(visual.at(-1));
+  });
+
+  it('keeps live velocity through expired carry without drawing the hidden hold', async () => {
+    const xs = [0, 1, 19, null, null, null, null, null, 19];
+    const visual = await drawSequence(false, xs, { live: true });
+    const gyro = await drawSequence(true, xs, { live: true });
+    expect(gyro.at(-2)).toMatchObject({ tracking: false, carriedMs: Infinity });
+    expect(gyro.at(-1)).toEqual(visual.at(-1));
+  });
+
+  it('cannot seed carry from a measurement held at a repeated display timestamp', async () => {
+    const { tracker, frame } = await motionTracker();
+    frame(100, pose(0));
+    frame(132, pose(1));
+    const last = frame(164, pose(2));
+    const repeated = frame(196, pose(19), 164);
+    expect(repeated?.smoothed).toEqual(last?.smoothed);
+    const gap = frame(228, null);
+    expect(gap?.gyro).toBeUndefined();
+    expect(gap?.smoothed).toEqual(last?.smoothed);
+    tracker.stop();
+  });
+
+  it('uses the visual jump gate through a gyro gap and discards rejected anchors', async () => {
+    const { tracker, frame } = await motionTracker();
+    frame(100, pose(1));
+    const spike = frame(132, pose(201));
+    expect(spike?.pose?.boardFromCamera[12]).toBe(201);
+    expect(spike?.smoothed?.[12]).toBe(1);
+    expect(frame(164, null)?.gyro).toBeUndefined();
+    frame(196, pose(1));
+    expect(frame(228, null)).toMatchObject({ gyro: 'carried', carriedMs: 32 });
+    const rejected = frame(260, pose(201));
+    expect(rejected?.gyro).toBeUndefined();
+    expect(rejected?.pose?.boardFromCamera[12]).toBe(201);
+    expect(rejected?.smoothed?.[12]).toBe(1);
+    expect(frame(292, null)?.gyro).toBeUndefined();
+    expect(frame(324, pose(201))?.smoothed?.[12]).toBe(1);
+    expect(frame(356, pose(201))?.smoothed?.[12]).toBe(201);
+    expect(frame(388, null)?.carriedMs).toBe(32);
+    tracker.stop();
+  });
+
+  it('expires the visual hold on its own clock during carry', async () => {
+    const h = harness();
+    const tracker = createTracker(
+      { board: BOARD, motion: { gyro: true }, smoothing: { lostAfterMs: 40 } },
+      h.env,
+    );
+    const poses: PoseEvent[] = [];
+    tracker.addEventListener('pose', (e) => poses.push(e as PoseEvent));
+    await tracker.start();
+    h.video.tick(100);
+    h.worker.result(1, 100, pose(1));
+    h.video.tick(164);
+    h.worker.result(2, 164, null, K, 'prior', undefined, pose(1).boardFromCamera, 64);
+    h.video.tick(196);
+    h.worker.result(3, 196, pose(201));
+    expect(poses[2]?.smoothed?.[12]).toBe(201);
+    tracker.stop();
+  });
+
+  it('listens only while opted in and running, with no carry from a silent sensor', async () => {
+    const listeners = new Set<(event: DeviceMotionEvent) => void>();
+    const h = harness({
+      onMotion(cb) {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    });
+    const off = createTracker({ board: BOARD }, h.env);
+    await off.start();
+    expect(listeners.size).toBe(0);
+    off.stop();
+    const tracker = createTracker({ board: BOARD, motion: { gyro: true } }, h.env);
+    const poses: PoseEvent[] = [];
+    tracker.addEventListener('pose', (e) => poses.push(e as PoseEvent));
+    await tracker.start();
+    expect(listeners.size).toBe(1);
+    h.video.tick(100);
+    h.worker.result(1, 100, pose(1));
+    for (const cb of listeners) cb({ timeStamp: 125, rotationRate: null } as DeviceMotionEvent);
+    h.video.tick(133);
+    expect(h.worker.frames()[1]?.motion).toBeUndefined();
+    h.worker.result(2, 133, null);
+    expect(poses[1]?.smoothed?.[12]).toBe(1);
+    expect(poses[1]?.gyro).toBeUndefined();
+    for (const cb of listeners)
+      cb({ timeStamp: 154, rotationRate: { alpha: 20, beta: 0, gamma: 0 } } as DeviceMotionEvent);
+    h.video.tick(166);
+    expect(h.worker.frames()[2]?.motion?.data[1]).toBe(20);
+    h.worker.result(3, 166, null, K, 'prior', undefined, pose(2).boardFromCamera, 64);
+    expect(poses[2]).toMatchObject({ gyro: 'carried', carriedMs: 64, pose: null });
+    expect(poses[2]?.smoothed?.[12]).toBe(2);
+    h.video.tick(200);
+    h.worker.result(4, 200, null, K, 'prior', undefined, null);
+    expect(poses[3]?.smoothed).toBeNull();
+    h.setHidden(true);
+    expect(listeners.size).toBe(0);
+    h.setHidden(false);
+    expect(listeners.size).toBe(1);
+    h.video.tick(233);
+    expect(h.worker.frames()[4]?.motion).toBeUndefined();
+    tracker.stop();
+    expect(listeners.size).toBe(0);
+  });
+
   it('starts, keeps one frame in flight, and turns results into pose events', async () => {
     const h = harness();
     const tracker = createTracker({ board: BOARD }, h.env);
@@ -421,9 +748,14 @@ describe('tracker', () => {
 
   it('runs inline when asked, and maps camera errors to codes', async () => {
     const h = harness();
-    const inline = createTracker({ board: BOARD, worker: false }, h.env);
+    const inline = createTracker(
+      { board: BOARD, worker: false, detector: { roi: true, quickPan: true } },
+      h.env,
+    );
     await inline.start();
     expect(h.inline.sent[0]?.type).toBe('init');
+    expect(h.inline.sent[0]).not.toHaveProperty('options.roi');
+    expect(h.inline.sent[0]).not.toHaveProperty('options.quickPan');
     expect(h.worker.sent).toHaveLength(0);
     inline.stop();
 
@@ -439,6 +771,24 @@ describe('tracker', () => {
     const insecure = harness({ isSecureContext: () => false });
     const t2 = createTracker({ board: BOARD }, insecure.env);
     await expect(t2.start()).rejects.toMatchObject({ code: 'insecure-context' });
+  });
+
+  it('signals a new camera to the worker even without motion samples', async () => {
+    const h = harness();
+    const tracker = createTracker({ board: BOARD, detector: { roi: true } }, h.env);
+    await tracker.start();
+    h.video.tick(10);
+    h.worker.result(1, 10, pose(0));
+    h.md.opened[0]!.end(); // the only open camera
+    await tick();
+    await tick();
+    h.video.tick(43, 0.043, 32);
+    expect(h.worker.frames()[1]?.captureTimeMs).toBe(32);
+    expect(h.worker.frames()[1]?.resetPrediction).toBe(true);
+    h.worker.result(2, 43, pose(0));
+    h.video.tick(76);
+    expect(h.worker.frames()[2]?.resetPrediction).toBeFalsy();
+    tracker.stop();
   });
 
   it('switches to the canvas source when the worker reports an opaque frame', async () => {
@@ -763,7 +1113,7 @@ describe('tracker', () => {
         fovPriorDeg: 60,
         autoFocal: false,
         debug: true,
-        detector: { edgeGamma: 1 },
+        detector: { edgeGamma: 1, roi: true, quickPan: true, quickPanDeadlineMs: 18 },
       },
       h.env,
     );
@@ -778,6 +1128,9 @@ describe('tracker', () => {
         rollingShutter: true,
         debug: true,
         edgeGamma: 1,
+        roi: true,
+        quickPan: true,
+        quickPanDeadlineMs: 18,
       },
     });
     const b2: Board = { ...BOARD, tags: [] };

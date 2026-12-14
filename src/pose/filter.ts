@@ -35,27 +35,8 @@ import {
 } from '../math/rotation.js';
 import type { Mat4, OneEuroParams, PoseFilter, PoseFilterOptions } from '../types.js';
 
-/** Defaults of `createPoseFilter` (ARCHITECTURE.md §5.6; to be tuned on device). */
-export const POSE_FILTER_DEFAULTS: {
-  position: OneEuroParams;
-  rotation: OneEuroParams;
-  dCutoffHz: number;
-  jumpMm: number;
-  jumpDeg: number;
-  jumpFrames: number;
-  lostAfterMs: number;
-} = {
-  position: { minCutoffHz: 1.5, beta: 0.1 }, // beta: Hz per mm/s
-  rotation: { minCutoffHz: 1.5, beta: 20 }, // beta: Hz per rad/s
-  dCutoffHz: 1,
-  jumpMm: 20,
-  jumpDeg: 5,
-  jumpFrames: 3,
-  lostAfterMs: 300,
-};
-
 /** One Euro smoothing factor for a cutoff (Hz) and a time step (s). */
-export function oneEuroAlpha(cutoffHz: number, dtS: number): number {
+function oneEuroAlpha(cutoffHz: number, dtS: number): number {
   return 1 / (1 + 1 / (2 * Math.PI * cutoffHz * dtS));
 }
 
@@ -64,16 +45,17 @@ export function createPoseFilter(opts: PoseFilterOptions = {}): PoseFilter {
   return new OneEuroPoseFilter(opts);
 }
 
-class OneEuroPoseFilter implements PoseFilter {
+export class OneEuroPoseFilter implements PoseFilter {
   private readonly pos: OneEuroParams;
   private readonly rot: OneEuroParams;
-  private readonly dCutoffHz: number;
-  private readonly jumpMm: number;
-  private readonly jumpRad: number;
-  private readonly jumpFrames: number;
-  private readonly lostAfterMs: number;
+  readonly #dCutoffHz: number;
+  readonly #jumpMm: number;
+  readonly #jumpRad: number;
+  readonly #jumpFrames: number;
+  readonly #lostAfterMs: number;
 
-  private has = false;
+  #has = false;
+  readonly #hold = new Float64Array(16);
   /** filtered position (mm) and rotation (quaternion [x, y, z, w]) */
   private readonly x = new Float64Array(3);
   private readonly q = new Float64Array(4);
@@ -81,10 +63,13 @@ class OneEuroPoseFilter implements PoseFilter {
   private readonly v = new Float64Array(3);
   private readonly w = new Float64Array(3);
   /** timestamp of the last filter step and of the last raw pose, ms */
-  private lastStepMs = 0;
-  private lastPoseMs = 0;
+  #lastStepMs = 0;
+  #lastPoseMs = 0;
   /** consecutive gated (jump) frames */
-  private jumps = 0;
+  #jumps = 0;
+
+  /** True only when the last update initialized or advanced the filter. */
+  accepted = false;
 
   // scratch
   private readonly rawX = new Float64Array(3);
@@ -95,33 +80,31 @@ class OneEuroPoseFilter implements PoseFilter {
   private readonly r = new Float64Array(9);
 
   constructor(o: PoseFilterOptions) {
-    const d = POSE_FILTER_DEFAULTS;
-    this.pos = { ...d.position, ...o.position };
-    this.rot = { ...d.rotation, ...o.rotation };
-    this.dCutoffHz = o.dCutoffHz ?? d.dCutoffHz;
-    this.jumpMm = o.jumpMm ?? d.jumpMm;
-    this.jumpRad = ((o.jumpDeg ?? d.jumpDeg) * Math.PI) / 180;
-    this.jumpFrames = Math.max(1, o.jumpFrames ?? d.jumpFrames);
-    this.lostAfterMs = o.lostAfterMs ?? d.lostAfterMs;
+    // Defaults from ARCHITECTURE.md §5.6.
+    this.pos = { minCutoffHz: 1.5, beta: 0.1, ...o.position }; // beta: Hz per mm/s
+    this.rot = { minCutoffHz: 1.5, beta: 20, ...o.rotation }; // beta: Hz per rad/s
+    this.#dCutoffHz = o.dCutoffHz ?? 1;
+    this.#jumpMm = o.jumpMm ?? 20;
+    this.#jumpRad = ((o.jumpDeg ?? 5) * Math.PI) / 180;
+    this.#jumpFrames = Math.max(1, o.jumpFrames ?? 3);
+    this.#lostAfterMs = o.lostAfterMs ?? 300;
   }
 
   reset(): void {
-    this.has = false;
-    this.jumps = 0;
+    this.#has = false;
+    this.accepted = false;
+    this.#jumps = 0;
   }
 
-  update(boardFromCamera: Mat4 | null, timestampMs: number): Mat4 | null {
+  update(boardFromCamera: Mat4 | null, timestampMs: number, reuseHold = false): Mat4 | null {
     if (!boardFromCamera) {
-      if (!this.has) return null;
-      if (timestampMs - this.lastPoseMs > this.lostAfterMs) {
-        this.reset();
-        return null;
-      }
-      return this.output();
+      this.accepted = false;
+      if (timestampMs - this.#lastPoseMs > this.#lostAfterMs) this.reset();
+      return this.#has ? (reuseHold ? this.#hold : this.#output()) : null;
     }
-    this.readRaw(boardFromCamera);
-    if (!this.has) return this.resetTo(timestampMs);
-    this.lastPoseMs = timestampMs;
+    this.#readRaw(boardFromCamera);
+    if (!this.#has) return this.#resetTo(timestampMs);
+    this.#lastPoseMs = timestampMs;
 
     // jump gating
     const { x, q, rawX, rawQ, dq, dw } = this;
@@ -134,18 +117,18 @@ class OneEuroPoseFilter implements PoseFilter {
     quatMultiply(dq, rawQ, dq);
     quatLog(dq, dw);
     const dAng = Math.hypot(dw[0]!, dw[1]!, dw[2]!);
-    if (dPos > this.jumpMm || dAng > this.jumpRad) {
-      if (++this.jumps >= this.jumpFrames) return this.resetTo(timestampMs);
-      return this.output();
+    if (dPos > this.#jumpMm || dAng > this.#jumpRad) {
+      if (++this.#jumps >= this.#jumpFrames) return this.#resetTo(timestampMs);
+      return this.#output();
     }
-    this.jumps = 0;
+    this.#jumps = 0;
 
-    const dt = (timestampMs - this.lastStepMs) / 1000;
-    if (!(dt > 0)) return this.output(); // repeated timestamp: nothing to integrate
-    this.lastStepMs = timestampMs;
+    const dt = (timestampMs - this.#lastStepMs) / 1000;
+    if (!(dt > 0)) return this.#output(); // repeated timestamp: nothing to integrate
+    this.#lastStepMs = timestampMs;
 
     // speeds against the previous filtered value, low-passed at dCutoff
-    const ad = oneEuroAlpha(this.dCutoffHz, dt);
+    const ad = oneEuroAlpha(this.#dCutoffHz, dt);
     const { v, w } = this;
     for (let i = 0; i < 3; i++) {
       v[i] = v[i]! + ad * ((rawX[i]! - x[i]!) / dt - v[i]!);
@@ -163,11 +146,11 @@ class OneEuroPoseFilter implements PoseFilter {
     quatMultiply(q, dq, q);
     const n = Math.hypot(q[0]!, q[1]!, q[2]!, q[3]!);
     for (let i = 0; i < 4; i++) q[i] = q[i]! / n;
-    return this.output();
+    return this.#output(true);
   }
 
   /** Position and rotation of a raw `boardFromCamera` into rawX / rawQ. */
-  private readRaw(m: Mat4): void {
+  #readRaw(m: Mat4): void {
     const r = this.rawR;
     for (let row = 0; row < 3; row++) {
       for (let col = 0; col < 3; col++) r[3 * row + col] = m[4 * col + row]!;
@@ -176,27 +159,31 @@ class OneEuroPoseFilter implements PoseFilter {
     quatFromRotation(r, this.rawQ);
   }
 
-  private resetTo(timestampMs: number): Mat4 {
+  #resetTo(timestampMs: number): Mat4 {
+    this.#has = true;
     this.x.set(this.rawX);
     this.q.set(this.rawQ);
     this.v.fill(0);
     this.w.fill(0);
-    this.lastStepMs = timestampMs;
-    this.lastPoseMs = timestampMs;
-    this.jumps = 0;
-    this.has = true;
-    return this.output();
+    this.#lastStepMs = timestampMs;
+    this.#lastPoseMs = timestampMs;
+    this.#jumps = 0;
+    return this.#output(true);
   }
 
-  /** A new `boardFromCamera` (GL, mm, column-major) from the filter state. */
-  private output(): Mat4 {
+  /** Write `boardFromCamera` (GL, mm, column-major) from the filter state. */
+  #output(accepted = false): Mat4 {
+    this.accepted = accepted;
+    const out = new Float64Array(16);
     const r = rotationFromQuat(this.q, this.r);
-    const out = new Float64Array(16); // returned to the caller, who may keep it
     for (let row = 0; row < 3; row++) {
       for (let col = 0; col < 3; col++) out[4 * col + row] = r[3 * row + col]!;
       out[12 + row] = this.x[row]!;
     }
     out[15] = 1;
+    // A caller may edit the published matrix after drawing. Keep a separate
+    // copy for gyro gaps so a blank needs no allocation or reconstruction.
+    if (accepted) this.#hold.set(out);
     return out;
   }
 }

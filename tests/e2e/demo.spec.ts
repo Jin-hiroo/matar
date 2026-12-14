@@ -127,6 +127,303 @@ test('runs inline on request', async ({ page, baseURL }) => {
   checkPrivacy(requests, new URL(baseURL!).origin);
 });
 
+test('?fast is the recommended set; ?plain the old baseline; flags go on top', async ({
+  page,
+  baseURL,
+}) => {
+  const requests = await startDemo(page, '&fast');
+  const state = await waitForEvents(page, 20);
+  expect(state.errors).toEqual([]);
+  expect(state.events.filter((e) => e.worker === 'module' && e.pose).length).toBeGreaterThan(10);
+  await expect(page.locator('#hud')).toContainText(
+    'flags   roi gyro gravity · hold 150 ms (recommended)',
+  );
+  // the exposure cap is on by default (the fake camera can't take it)
+  await expect(page.locator('#hud')).toContainText(/exposure .*NOT SHORT \(unsupported\)/);
+
+  requests.push(...(await startDemo(page, '&plain&quickpan=20')));
+  await waitForEvents(page, 20);
+  await expect(page.locator('#hud')).toContainText(
+    'flags   quickpan=20 · hold 80 ms (custom from plain)',
+  );
+  await expect(page.locator('#hud')).not.toContainText('exposure');
+  checkPrivacy(requests, new URL(baseURL!).origin);
+});
+
+test('the settings panel changes the tracking while it runs and keeps the URL in step', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(90_000); // three restarts of the tracker
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const requests = await startDemo(page, '');
+  await waitForEvents(page, 30);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const panel = page.getByRole('region', { name: 'Settings panel' });
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('recommended');
+  // it sits in the lower half of the screen: the board in the middle stays in view
+  const box = (await panel.boundingBox())!; // `!`: visible
+  const view = page.viewportSize()!; // `!`: Desktop Chrome has one
+  expect(box.y).toBeGreaterThanOrEqual(view.height / 2 - 1);
+
+  // the hold: at once, no restart
+  const hold = panel.getByRole('slider', { name: 'Hold', exact: true });
+  await hold.evaluate((el: HTMLInputElement) => {
+    el.value = '300';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect(panel).toContainText('300 ms');
+  await expect(page).toHaveURL(/[?&]carry=300(&|$)/);
+  await expect(page.locator('#hud')).toContainText('hold 300 ms (custom from recommended)');
+
+  // ROI off: the tracker is made again on the same camera, and goes on tracking
+  await panel.getByLabel('ROI search').uncheck();
+  await expect(page).toHaveURL(/[?&]roi=0(&|$)/);
+  await expect(page.locator('#hud')).toContainText('flags   gyro gravity · hold 300 ms');
+  // a second tracker started (the first one stopped)
+  const runningCount = (n: number) =>
+    page.waitForFunction(
+      (count) =>
+        (window as unknown as { __matar: DebugState }).__matar.states.filter((x) => x === 'running')
+          .length >= count,
+      n,
+      { timeout: 20_000 },
+    );
+  await runningCount(2);
+  const restarted = await page.evaluate(
+    () => (window as unknown as { __matar: DebugState }).__matar.events.length,
+  );
+  const after = await waitForEvents(page, restarted + 30);
+  const late = after.events.slice(-20);
+  expect(late.filter((e) => e.pose).length).toBeGreaterThan(10);
+  // frame IDs keep growing across the restart
+  const ids = after.events.map((e) => e.frameId);
+  expect(ids.every((id, i) => i === 0 || id > ids[i - 1]!)).toBe(true); // `!`: i > 0
+  expect(after.errors).toEqual([]);
+
+  // the recording has both settings and replays to the same poses across the restart
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Save recording' }).click(),
+  ]);
+  const rec: unknown = JSON.parse(readFileSync(await download.path(), 'utf8'));
+  expect(isRecording(rec)).toBe(true);
+  if (!isRecording(rec)) return;
+  expect(rec.options).toMatchObject({ roi: true, gyro: true, gravity: true, carryMs: 150 });
+  expect(rec.settings?.map((x) => [x.roi, x.carryMs, x.restart])).toEqual([
+    [true, 150, false],
+    [true, 300, false],
+    [false, 300, true],
+  ]);
+  expect(rec.page).toMatch(/roi=0/);
+  expect(rec.history).toMatch(/settings hold 300 ms .* settings roi off/);
+  const restartAt = rec.settings![2]!.fromId; // `!`: three entries
+  expect(rec.frames.some((f) => f.id >= restartAt && f.pose)).toBe(true);
+  const recorded = recordedView(rec);
+  let compared = 0;
+  replay(rec).forEach((f, i) => {
+    const r = recorded[i]!; // `!`: one per frame
+    expect(f.pose === null, `frame ${f.id}`).toBe(r.pose === null);
+    if (!f.pose || !r.pose) return;
+    const d = poseDifference(f.pose.boardFromCamera, r.pose);
+    expect(d.mm, `frame ${f.id}`).toBeLessThan(0.05);
+    compared++;
+  });
+  expect(compared).toBeGreaterThan(0.9 * rec.frames.length);
+
+  // back to the recommended set: the URL loses its settings again
+  await panel.getByRole('button', { name: 'Reset to recommended' }).click();
+  await expect(page).not.toHaveURL(/roi=|carry=/);
+  await expect(page.locator('#hud')).toContainText('roi gyro gravity · hold 150 ms (recommended)');
+  await runningCount(3);
+  // and the plain baseline
+  await panel.getByRole('button', { name: 'Plain baseline' }).click();
+  await expect(page).toHaveURL(/[?&]plain=?(&|$)/);
+  await expect(page.locator('#hud')).toContainText('hold 80 ms (plain)');
+  await runningCount(4);
+  const restartedAgain = await page.evaluate(
+    () => (window as unknown as { __matar: DebugState }).__matar.events.length,
+  );
+  const end = await waitForEvents(page, restartedAgain + 20);
+  expect(end.events.slice(-10).some((e) => e.pose)).toBe(true);
+  expect(end.errors).toEqual([]);
+  expect(errors).toEqual([]);
+  checkPrivacy(requests, new URL(baseURL!).origin);
+});
+
+/** How many trackers reached `running` (one per Start or restart). */
+function runningCount(page: Page, n: number, timeout = 20_000) {
+  return page.waitForFunction(
+    (count) =>
+      (window as unknown as { __matar: DebugState }).__matar.states.filter((x) => x === 'running')
+        .length >= count,
+    n,
+    { timeout },
+  );
+}
+
+async function saveRecording(page: Page) {
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Save recording' }).click(),
+  ]);
+  const rec: unknown = JSON.parse(readFileSync(await download.path(), 'utf8'));
+  expect(isRecording(rec)).toBe(true);
+  if (!isRecording(rec)) throw new Error('not a recording');
+  return rec;
+}
+
+test('a second restart before the new tracker’s first pose keeps the measured focal length', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // ?fov=60: the prior is 554 px, the fake camera's true focal length 474.4 px, so a tracker
+  // that falls back to the prior shows it (with the 68° default prior the two are equal)
+  await startDemo(page, '&fov=60');
+  await expect(page.locator('#hud')).toContainText('(estimated', { timeout: 30_000 });
+  // a phone's camera takes a while to open: each restart's camera comes 800 ms late
+  await page.evaluate(() => {
+    const md = navigator.mediaDevices;
+    const open = md.getUserMedia.bind(md);
+    md.getUserMedia = (c) => new Promise((r) => setTimeout(r, 800)).then(() => open(c));
+  });
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const panel = page.getByRole('region', { name: 'Settings panel' });
+  await panel.getByLabel('ROI search').uncheck();
+  await runningCount(page, 1);
+  // the first restart happens 300 ms later; the second change comes while its camera opens
+  await page.waitForTimeout(600);
+  await panel.getByLabel('Gyro').uncheck();
+  // the second tracker is stopped while its camera opens: the third is the next to run
+  await runningCount(page, 2, 30_000);
+  await expect(panel.locator('.status')).toHaveText('', { timeout: 20_000 });
+  const n = await page.evaluate(
+    () => (window as unknown as { __matar: DebugState }).__matar.events.length,
+  );
+  await waitForEvents(page, n + 20);
+  const rec = await saveRecording(page);
+  const restarts = rec.settings!.filter((x) => x.restart); // `!`: the demo records them
+  expect(restarts.map((x) => [x.roi, x.gyro])).toEqual([
+    [false, true],
+    [false, false],
+  ]);
+  // the case of the review: the second tracker had no pose before it was stopped
+  const [second, last] = [restarts[0]!.fromId, restarts[1]!.fromId]; // `!`: two restarts
+  expect(rec.frames.filter((f) => f.id >= second && f.id < last)).toEqual([]);
+  const third = rec.frames.filter((f) => f.id >= last);
+  expect(third.length).toBeGreaterThan(10);
+  // every frame of the third tracker starts from the measured focal length, not the prior
+  expect(third.filter((f) => f.src === 'prior').length).toBe(0);
+  for (const f of third) expect(Math.abs(f.k[0] / ((474.4 * f.w) / 640) - 1)).toBeLessThan(0.03);
+  expect(errors).toEqual([]);
+});
+
+test('a change waiting for its restart is shown as pending, not as running', async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await startDemo(page, '&clip');
+  await waitForEvents(page, 30);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const panel = page.getByRole('region', { name: 'Settings panel' });
+  const hud = page.locator('#hud');
+  const setHold = (ms: number) =>
+    panel.getByRole('slider', { name: 'Hold', exact: true }).evaluate((el: HTMLInputElement, v) => {
+      el.value = String(v);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }, ms);
+
+  // during a clip a restart waits until it is saved: the HUD keeps the running switches
+  const clipSaved = page.waitForEvent('download', { timeout: 30_000 });
+  await page.getByRole('button', { name: 'Clip' }).click();
+  await panel.getByLabel('Gravity').uncheck();
+  await setHold(200);
+  await expect(panel).toContainText('pending until the clip is saved: gravity off');
+  await expect(hud).toContainText('flags   roi gyro gravity · hold 200 ms (custom from recommended)'); // prettier-ignore
+  // turned back on before the clip ends: nothing left to restart
+  await panel.getByLabel('Gravity').check();
+  await expect(panel).not.toContainText('pending');
+  await clipSaved;
+  await page.waitForTimeout(1000);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __matar: DebugState }).__matar.states.filter((x) => x === 'running').length, // prettier-ignore
+    ),
+  ).toBe(1);
+
+  // Gravity off and the hold at 300 ms at once (one task: well inside the 300 ms the
+  // restart waits): the hold entry has gravity still on
+  await panel.evaluate((root) => {
+    const gravity = [...root.querySelectorAll('label')]
+      .find((l) => l.textContent?.trim() === 'Gravity')
+      ?.querySelector('input');
+    const hold = root.querySelector<HTMLInputElement>('input[aria-label="Hold"]');
+    if (!gravity || !hold) throw new Error('no Gravity or Hold control');
+    gravity.click();
+    hold.value = '300';
+    hold.dispatchEvent(new Event('input', { bubbles: true }));
+    hold.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect(panel).toContainText('pending: gravity off');
+  await runningCount(page, 2);
+  await expect(hud).toContainText('flags   roi gyro · hold 300 ms');
+  const n = await page.evaluate(
+    () => (window as unknown as { __matar: DebugState }).__matar.events.length,
+  );
+  await waitForEvents(page, n + 10);
+  const rec = await saveRecording(page);
+  expect(rec.settings?.map((x) => [x.gravity, x.carryMs, x.restart])).toEqual([
+    [true, 150, false],
+    [true, 200, false],
+    [true, 300, false],
+    [false, 300, true],
+  ]);
+  expect(errors).toEqual([]);
+});
+
+test('the settings panel stays above the bar and shows three rows on small screens', async ({
+  page,
+}) => {
+  for (const size of [
+    { width: 375, height: 667 },
+    { width: 320, height: 568 },
+    { width: 667, height: 375 },
+  ]) {
+    await page.setViewportSize(size);
+    await page.goto('/?debug&clip');
+    // opened before Start: the bar grows to more rows at Start, without a resize
+    await page.getByRole('button', { name: 'Settings' }).click();
+    const panel = page.getByRole('region', { name: 'Settings panel' });
+    await expect(panel).toBeVisible();
+    await page.getByRole('button', { name: 'Start' }).click();
+    await waitForEvents(page, 3);
+    const bar = page.locator('#bar');
+    await expect
+      .poll(async () => {
+        const p = (await panel.boundingBox())!; // `!`: visible
+        const b = (await bar.boundingBox())!; // `!`: visible
+        // below the middle unless that leaves under 150 px; then about three rows (150 px)
+        return (
+          p.y + p.height <= b.y + 0.5 &&
+          p.y >= Math.min(size.height / 2, b.y - 154) - 0.5 &&
+          p.height >= 149.5
+        );
+      }, `${size.width}×${size.height}`)
+      .toBe(true);
+    // touch targets of about 44 px
+    const hold = (await panel.getByRole('slider', { name: 'Hold', exact: true }).boundingBox())!; // `!`: rendered
+    expect(hold.height).toBeGreaterThanOrEqual(43.5);
+    const row = (await panel.locator('.toggles label').first().boundingBox())!; // `!`: rendered
+    expect(row.height).toBeGreaterThanOrEqual(43.5);
+  }
+});
+
 test('the live background runs too', async ({ page, baseURL }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -416,8 +713,8 @@ test('Mode switches the background without a reload; Copy report copies the timi
   await page.getByRole('button', { name: 'Copy report' }).click();
   await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
   const report = await page.evaluate(() => navigator.clipboard.readText());
-  // Mode rewrites the URL: URLSearchParams writes `debug=`
-  expect(report).toMatch(/mode {5}bg live, pose raw, worker module, url \?debug=?&bg=live\n/);
+  // URLSearchParams writes `debug=`. The Windows clipboard uses CRLF.
+  expect(report).toMatch(/mode {5}bg live, pose raw, worker module, url \?debug=?&bg=live\r?\n/);
   const fps = /fps {6}camera ([\d.]+), analysed ([\d.]+)/.exec(report);
   expect(Number(fps?.[1])).toBeGreaterThan(5);
   expect(Number(fps?.[2])).toBeGreaterThan(5);
@@ -557,8 +854,16 @@ test('Save recording saves the session frame by frame, and it replays to the sam
     bg: 'frame',
     pose: 'raw',
     rollingShutter: true,
-    carryMs: 80,
+    // the demo's recommended defaults (demo/settings.ts)
+    exposureMs: 4,
+    roi: true,
+    quickPan: false,
+    gyro: true,
+    gravity: true,
+    carryMs: 150,
   });
+  expect(rec.settings?.length).toBe(1);
+  expect(rec.settings![0]).toMatchObject({ fromId: 1, restart: false, carryMs: 150 }); // `!`: length 1
   expect(rec.frames.length).toBeGreaterThanOrEqual(60);
   expect(rec.cameraFrames.length).toBeGreaterThanOrEqual(60);
   // no image and nothing but numbers per frame: a tag row is its ID, 4 corners, 2 quality figures

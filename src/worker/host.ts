@@ -10,9 +10,9 @@
  */
 import type { MainToWorker, WorkerToMain } from '../types.js';
 import { FrameReader, type VideoFrameLike } from './frame.js';
-import { FrameProcessor, type Stages } from './process.js';
+import { FrameProcessor, now, type Stages } from './process.js';
 
-export type Post = (msg: WorkerToMain, transfer?: Transferable[]) => void;
+type Post = (msg: WorkerToMain, transfer?: Transferable[]) => void;
 
 export function createHost(post: Post, stages: Stages): (msg: MainToWorker) => Promise<void> {
   let processor: FrameProcessor | null = null;
@@ -38,6 +38,7 @@ export function createHost(post: Post, stages: Stages): (msg: MainToWorker) => P
         const vf = msg.videoFrame as (VideoFrameLike & { close(): void }) | undefined;
         try {
           if (!processor) throw new Error('matar: frame before init');
+          if (msg.resetPrediction) processor.restart();
           const t0 = now();
           if (vf) {
             const read = await reader.read(vf, msg);
@@ -53,6 +54,8 @@ export function createHost(post: Post, stages: Stages): (msg: MainToWorker) => P
               now() - t0,
               msg.screenAngleDeg,
               typeof vf.timestamp === 'number' ? vf.timestamp / 1000 : undefined,
+              msg.motion,
+              msg.captureTimeMs,
             );
             postResult(post, result, intrinsics);
           } else if (msg.gray) {
@@ -71,6 +74,9 @@ export function createHost(post: Post, stages: Stages): (msg: MainToWorker) => P
               },
               0,
               msg.screenAngleDeg,
+              undefined,
+              msg.motion,
+              msg.captureTimeMs,
             );
             result.returned = g.data;
             postResult(post, result, intrinsics);
@@ -101,13 +107,11 @@ function postResult(
   const transfer: Transferable[] = [];
   if (result.returned) transfer.push(result.returned);
   if (result.thumbnail) transfer.push(result.thumbnail.data);
+  // PoseMotion returns an independent snapshot. Give it to the consumer.
+  if (result.gyroPose) transfer.push(result.gyroPose.buffer);
   // the result first: it carries the intrinsics this frame was solved with and
   // their source, from before the frame updated the estimate; posted after the
   // update, it would put the tracker's focal source back to 'prior'
   post(result, transfer);
   if (intrinsics) post(intrinsics);
-}
-
-function now(): number {
-  return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }

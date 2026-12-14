@@ -32,10 +32,11 @@ import { SessionRun } from './session.js';
 
 const DEG = Math.PI / 180;
 /** the session's clock at the first capture, ms */
+/** the motion clock at the first capture, ms */
 export const SESSION_T0 = 1000;
 const REFRESH_MS = 1000 / 60;
 
-export interface SessionOptions {
+interface SessionOptions {
   /** the true camera pose at a time on the motion's clock, ms */
   pose: (tMs: number) => Mat4;
   seconds: number;
@@ -154,10 +155,10 @@ export function simulateSession(o: SessionOptions): Session {
     SESSION_T0 + n * FRAME_MS + latencyMs,
   );
   // the motion sensor: the true turn rate about the device's axes, 100 a second,
-  // on the motion's own clock (alpha about z, beta about x, gamma about y)
+  // on the motion's own clock (alpha about x, beta about y, gamma about z)
   for (let tau = -100; tau <= n * FRAME_MS + 100; tau += 10) {
     const w = trueTurnRate(o.pose, tau);
-    rec.motion.push([SESSION_T0 + tau, w[2], w[0], w[1], 0, -9.81, 0]);
+    rec.motion.push([SESSION_T0 + tau, w[0], w[1], w[2], 0, -9.81, 0]);
   }
   rec.motionSensor = 'on';
   return { rec, capturedAt: (i) => captured[i]! }; // `!`: one per frame

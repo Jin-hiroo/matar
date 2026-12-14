@@ -148,25 +148,23 @@ export class MatarThree {
   /** the last two poses that drive the camera, for extrapolation (older first) */
   private readonly samples: Sample[] = [];
   /** frame ID of the last pose event (a smaller one = tracker restart) */
-  private lastFrameId = -1;
+  #lastFrameId = -1;
   /** the motion clock: the pose events' capture intervals summed, ms */
-  private motionMs = 0;
+  #motionMs = 0;
   /** timestamp of the last pose event, ms */
-  private lastStampMs = NaN;
+  #lastStampMs = NaN;
   /** motion clock of the last frame drawn with its own pose; NaN: none in this motion */
-  private lastOwnMs = NaN;
+  #lastOwnMs = NaN;
   /** `MatarThreeUpdate.carriedMs` of the pose event on screen */
   private carriedMs = Infinity;
   /** each pose event's time on the motion clock */
-  private readonly motionOf = new WeakMap<PoseEvent, number>();
+  readonly #motionOf = new WeakMap<PoseEvent, number>();
   /** intrinsics of the last pose event (another size = new orientation) */
-  private lastK: CameraIntrinsics | null = null;
+  #lastK: CameraIntrinsics | null = null;
   /** raw mode: consecutive raw poses taken for spikes */
   private jumps = 0;
   /** raw mode: a pose has matched the samples' prediction since the motion started */
   private checked = false;
-  /** pose events queued when the motion ended (`resetMotion`): shown with their own pose, no samples */
-  private readonly stale = new WeakSet<PoseEvent>();
   private seq = 0;
   private shown: Slot | null = null;
   /** `background: 'none'`: the newest pose event not applied yet */
@@ -229,20 +227,24 @@ export class MatarThree {
       this.current = next;
       this.applyPose(next);
     }
+    const e = this.current;
     let carriedMs = this.carriedMs;
     if (this.liveTex) {
       this.scene.background = this.liveTex;
       // the newest video frame's timestamp, on the motion clock: as far after the
       // newest pose as its timestamp is after that pose's
-      const newest = this.samples[this.samples.length - 1];
-      if (newest) {
+      const newest = this.samples.at(-1);
+      if (e?.gyro) {
+        carriedMs += Math.max(0, (this.liveFrameT ?? performance.now()) - e.timestampMs);
+      } else if (newest && e?.smoothed) {
         const target = newest.t + (this.liveFrameT ?? performance.now()) - newest.shown;
         this.applyExtrapolated(target);
         // the camera stands for that video frame, however old the last pose event is
-        carriedMs = Number.isNaN(this.lastOwnMs) ? Infinity : Math.max(0, target - this.lastOwnMs);
+        carriedMs = Number.isNaN(this.#lastOwnMs)
+          ? Infinity
+          : Math.max(0, target - this.#lastOwnMs);
       }
     }
-    const e = this.current;
     if (!e) {
       this.fitBackground(
         this.liveTex,
@@ -288,32 +290,35 @@ export class MatarThree {
    * the motion ended (`resetMotion`) gets its own pose and nothing else.
    */
   private applyPose(e: PoseEvent): void {
-    const m = this.poseKind === 'smoothed' ? e.smoothed : (e.pose?.boardFromCamera ?? null);
-    if (this.stale.has(e)) {
-      const own = m ?? e.smoothed;
-      if (own) setPose(this.camera, own);
-      this.carriedMs = e.pose ? 0 : Infinity;
+    const t = this.#motionOf.get(e);
+    const smoothed = this.poseKind === 'smoothed';
+    const m = smoothed || e.gyro ? e.smoothed : e.pose?.boardFromCamera;
+    if (t === undefined || e.gyro || !e.smoothed) {
+      // A drawn blank samples the visual hold in smoothed mode, even when
+      // the gyro overrides the display. Queued events from old motion have no t.
+      if (t !== undefined && smoothed && e.visualHold)
+        this.addSample(t, e.timestampMs, e.visualHold);
+      if (e.smoothed) setPose(this.camera, m ?? e.smoothed);
+      this.carriedMs = e.carriedMs ?? (e.smoothed && e.pose ? 0 : Infinity);
       return;
     }
-    const t = this.motionOf.get(e) ?? e.timestampMs; // every event went through onPose
     let own = false;
     // a quick turn changes speed by more than the gate allows from one frame to the
     // next: a pose from enough tags is taken as it is (DEVICE-TESTS.md 2026-11-13)
-    const trusted = this.poseKind === 'raw' && trustedPose(e);
-    if (m && (this.poseKind === 'smoothed' || !this.isJump(t, m, trusted))) {
+    if (m && (smoothed || !this.isJump(t, m, trustedPose(e)))) {
       this.addSample(t, e.timestampMs, m);
       if (this.mode !== 'live') setPose(this.camera, m);
       // smoothed mode: the filter holds its output for a frame without a pose and for
       // one whose pose jumped; a held output is further from the pose than the gate
-      own = e.pose !== null && (this.poseKind === 'raw' || isNear(m, e.pose.boardFromCamera));
-    } else if (e.smoothed) {
+      own = e.pose !== null && (!smoothed || isNear(m, e.pose.boardFromCamera));
+    } else {
       // nothing to extrapolate from (e.g. built during a loss hold): the hold pose
       if (!this.samples.length) setPose(this.camera, e.smoothed);
       else if (this.mode !== 'live') this.applyExtrapolated(t);
     }
-    if (own) this.lastOwnMs = t;
+    if (own) this.#lastOwnMs = t;
     // NaN (no frame with its own pose in this motion) compares false: Infinity
-    this.carriedMs = own ? 0 : t - this.lastOwnMs >= 0 ? t - this.lastOwnMs : Infinity;
+    this.carriedMs = own ? 0 : t - this.#lastOwnMs >= 0 ? t - this.#lastOwnMs : Infinity;
   }
 
   /** Remember a pose (metres) at `t` on the motion clock, of the frame stamped `shown`, for extrapolation. */
@@ -495,29 +500,29 @@ export class MatarThree {
     // a loss, a tracker restart or a new orientation (the tracker resets its
     // filter) ends the motion the samples describe, even if `update()` never
     // applies this event
-    const k = this.lastK;
+    const k = this.#lastK;
     if (
-      (!e.smoothed && !e.pose) ||
-      e.frameId < this.lastFrameId ||
+      (e.visualHold === undefined ? !e.smoothed : !e.visualHold) ||
+      e.frameId < this.#lastFrameId ||
       (k && (k.width !== e.intrinsics.width || k.height !== e.intrinsics.height))
     ) {
-      this.resetMotion();
+      this.#resetMotion();
     }
-    this.lastFrameId = e.frameId;
-    this.lastK = e.intrinsics;
+    this.#lastFrameId = e.frameId;
+    this.#lastK = e.intrinsics;
     // the motion clock: the capture interval the tracker timed the frame's motion
     // over; without one, the timestamps'. A step that isn't forward (a clock
     // running backwards) ends the motion: nothing is carried on across it
     const given = e.stats.shutter.dtMs;
-    const step = given ?? e.timestampMs - this.lastStampMs;
-    this.lastStampMs = e.timestampMs;
+    const step = given ?? e.timestampMs - this.#lastStampMs;
+    this.#lastStampMs = e.timestampMs;
     if (step > 0) {
-      this.motionMs += step;
+      this.#motionMs += step;
     } else {
-      this.resetMotion();
-      this.motionMs += 2 * MAX_GAP_MS;
+      this.#resetMotion();
+      this.#motionMs += 2 * MAX_GAP_MS;
     }
-    this.motionOf.set(e, this.motionMs);
+    this.#motionOf.set(e, this.#motionMs);
     if (!this.ring.length) {
       this.pending = e;
       return;
@@ -530,16 +535,16 @@ export class MatarThree {
   };
 
   /** `state`: a stop, pause or restart ends the motion too (frame IDs keep counting across them). */
-  private readonly onState = (): void => this.resetMotion();
+  private readonly onState = (): void => this.#resetMotion();
 
   /** Ends the motion: no velocity, and pose events queued before don't start one again. */
-  private resetMotion(): void {
+  #resetMotion(): void {
     this.samples.length = 0;
     this.jumps = 0;
     this.checked = false;
-    this.lastOwnMs = NaN;
-    if (this.pending) this.stale.add(this.pending);
-    for (const s of this.ring) if (s.pose) this.stale.add(s.pose);
+    this.#lastOwnMs = NaN;
+    if (this.pending) this.#motionOf.delete(this.pending);
+    for (const s of this.ring) if (s.pose) this.#motionOf.delete(s.pose);
   }
 
   private checkParent(): void {

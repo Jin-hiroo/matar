@@ -22,7 +22,7 @@ import {
 } from '../synthetic/shutter-helpers.js';
 import { analyse, exposureAt, formatSummary, recordedView, replayedView } from './analyse.js';
 import { Display, poseDifference, replay, type Drawn } from './replay.js';
-import { panPath, simulateSession, type Session } from './synthetic.js';
+import { panPath, SESSION_T0, simulateSession, type Session } from './synthetic.js';
 
 const READOUT: Readout = { axis: 'y', readoutMs: 20 };
 
@@ -78,6 +78,71 @@ describe('session recording and replay', () => {
     expect(poses).toBeGreaterThan(290);
     // the session measured something to replay: a readout near the true 20 ms
     expect(recorded.at(-1)!.readoutMs[1]).toBeGreaterThan(15); // `!`: 300 frames
+  });
+
+  it('replays motion only on request and expires a carry on the capture clock', () => {
+    const pose = panPath(520, 30, 12, 0.8);
+    const session = simulateSession({
+      pose,
+      seconds: 0.5,
+      latencyMs: 70,
+      latencyJitterMs: 0,
+      intrinsics: K_TRUE,
+      rollingShutter: false,
+      readout: { axis: 'y', readoutMs: 0 },
+      noisePx: 0,
+    });
+    const rec = saved(session);
+    // Five fits on a smooth turn first: they also time the sensor (offset 0 here).
+    for (const f of rec.frames.slice(5, 8)) f.tags = [];
+    const visual = replay(rec);
+    const motion = {
+      gyro: true,
+      captureLagMs: rec.frames[0]!.t - (SESSION_T0 + session.capturedAt(0)),
+      maxCarryMs: 50,
+    }; // 15 frames
+    const predicted = replay(rec, { motion });
+    const before = visual[5]?.drawn.boardFromCamera;
+    const after = predicted[5]?.drawn.boardFromCamera;
+    const anchor = visual[4]?.pose?.boardFromCamera;
+    if (!before || !after || !anchor) throw new Error('missing first carry');
+    expect(poseDifference(before, pose(5 * FRAME_MS)).rad).toBeGreaterThan(0.01);
+    // The carry adds under 0.002 rad to the anchor fit's own error.
+    const own = poseDifference(anchor, pose(4 * FRAME_MS)).rad;
+    expect(poseDifference(after, pose(5 * FRAME_MS)).rad).toBeLessThan(own + 0.002);
+    expect(predicted[6]?.drawn.kind).toBe('hidden');
+    expect(predicted[8]?.pose).toEqual(visual[8]?.pose);
+    expect(predicted[8]?.drawn.kind).toBe('measured');
+  });
+
+  it('times motion samples by the event timeStamp column when the recording has one', () => {
+    const pose = panPath(520, 30, 12, 0.8);
+    const session = simulateSession({
+      pose,
+      seconds: 0.5,
+      latencyMs: 70,
+      latencyJitterMs: 0,
+      intrinsics: K_TRUE,
+      rollingShutter: false,
+      readout: { axis: 'y', readoutMs: 0 },
+      noisePx: 0,
+    });
+    const rec = saved(session);
+    for (const f of rec.frames.slice(5, 8)) f.tags = [];
+    const motion = {
+      gyro: true,
+      captureLagMs: rec.frames[0]!.t - (SESSION_T0 + session.capturedAt(0)),
+      maxCarryMs: 50,
+    };
+    const exact = replay(rec, { motion })[5]?.drawn.boardFromCamera;
+    // the same events handed to the page 1 ms after their timeStamp
+    for (const row of rec.motion) {
+      row.push(row[0]!); // `!`: seven numbers
+      row[0]! += 1;
+    }
+    const stamped = replay(rec, { motion })[5]?.drawn.boardFromCamera;
+    if (!exact || !stamped) throw new Error('missing carry');
+    expect(poseDifference(stamped, exact).rad).toBeLessThan(1e-12);
   });
 
   it('shows what a setting changes: without the rolling-shutter correction the cube’s top is further off', () => {

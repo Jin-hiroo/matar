@@ -34,6 +34,10 @@
  * The stages are injected (`Stages`) so tests can use fakes; the defaults are
  * in `./stages.ts`.
  */
+import { TagDetector } from '../detect/detector.js';
+import { Regions } from '../detect/regions.js';
+import type { AmbiguityHistory, PoseOptions } from '../pose/estimate.js';
+import { PoseMotion, PredictionClock, type MotionBatch } from '../pose/motion.js';
 import type {
   Board,
   BoardPose,
@@ -41,7 +45,6 @@ import type {
   Detector,
   DetectorOptions,
   FocalEstimator,
-  FocalSource,
   FrameInfo,
   GrayImage,
   Mat4,
@@ -59,6 +62,8 @@ export interface Stages {
     board: Board,
     intrinsics: CameraIntrinsics,
     previous?: Mat4,
+    options?: PoseOptions,
+    history?: AmbiguityHistory,
   ): BoardPose | null;
   createFocalEstimator(initial: {
     intrinsics: CameraIntrinsics;
@@ -82,13 +87,14 @@ const THUMB_MAX_W = 160;
  * an unknown readout of up to 30 ms, which moves a frame's own focal length by
  * about 1 %).
  */
-export const STILL_SKEW_SIDES = 0.0018;
+const STILL_SKEW_SIDES = 0.0018;
 /** a step of the motion clock that no shutter estimator takes for an interval between frames, ms */
 const NO_MOTION_MS = 1e6;
 
 export class FrameProcessor {
   private board: Board;
   private detector: Detector | null = null;
+  private regions?: Regions;
   private readonly sizes = new Map<string, SizeState>();
   /** by frame size and screen angle */
   private readonly shutters = new Map<string, ShutterEstimator>();
@@ -101,21 +107,30 @@ export class FrameProcessor {
   private lastDtMs: number | null = null;
   private provided: CameraIntrinsics | null;
   private previous: Mat4 | undefined;
-  private previousKey = '';
+  private previousPath?: FrameInfo['path'];
+  private readonly motion?: PoseMotion;
+  private readonly clock?: PredictionClock;
 
   constructor(
     private readonly stages: Stages,
     board: Board,
     intrinsics: CameraIntrinsics | null,
     private readonly options: WorkerOptions,
+    private readonly nowMs: () => number = now,
   ) {
     this.board = board;
     this.provided = intrinsics;
+    if (options.motion?.gyro || options.motion?.gravity)
+      this.motion = new PoseMotion(options.motion);
+    if (this.motion || options.roi || options.quickPan) this.clock = new PredictionClock();
   }
 
   setBoard(board: Board): void {
     this.board = board;
     this.detector?.setIds(board.tags.map((t) => t.id));
+    this.initRegions();
+    this.motion?.reset();
+    this.motion?.resetTiming();
     this.previous = undefined;
     for (const s of this.sizes.values()) s.focal.reset();
     // the readout is the camera's, not the board's: keep it, forget the last frame's corners
@@ -130,12 +145,21 @@ export class FrameProcessor {
       this.provided = null;
     }
     this.sizes.delete(key);
+    this.resetPrediction();
   }
 
-  /** Intrinsics in use for a frame size (creating the prior/provided state on first use). */
-  intrinsicsFor(width: number, height: number): { k: CameraIntrinsics; source: FocalSource } {
-    const s = this.stateFor(width, height);
-    return { k: s.focal.intrinsics, source: s.focal.source };
+  private resetPrediction(): void {
+    this.regions?.reset();
+    this.motion?.reset();
+    this.previous = undefined;
+  }
+
+  /** Drop inter-frame state while retaining per-size calibration. */
+  restart(): void {
+    this.resetPrediction();
+    this.motion?.resetTiming();
+    this.shutterKey = '';
+    this.lastTimestampMs = NaN;
   }
 
   process(
@@ -146,39 +170,81 @@ export class FrameProcessor {
     grayMs: number,
     screenAngleDeg = 0,
     captureMs?: number,
+    samples?: MotionBatch,
+    captureTimeMs = samples?.captureTimeMs,
   ): { result: ResultMessage; intrinsics: IntrinsicsMessage | null } {
-    const t0 = now();
+    const t0 = this.nowMs();
     const { width, height } = gray;
     const key = sizeKey(width, height);
     const state = this.stateFor(width, height);
-    if (key !== this.previousKey) {
-      this.previous = undefined; // a pose from another orientation is no hint
-      this.previousKey = key;
+    if (frame.path !== this.previousPath) {
+      this.restart();
+      this.previousPath = frame.path;
     }
 
     const detector = this.detectorFor(width, height);
-    const detections = detector.detect(gray);
-    const t1 = now();
-
     const k = state.focal.intrinsics;
-    const focalSource = state.focal.source;
-    const shutter = this.shutterFor(`${key}@${screenAngleDeg}`);
-    const readoutMs = shutter.readoutMs;
     const motionMs = this.tick(timestampMs, captureMs);
+    const shutterKey = `${key}@${screenAngleDeg}`;
+    const clock = this.clock;
+    const continuous = clock?.tick(
+      timestampMs,
+      this.lastDtMs,
+      captureTimeMs,
+      this.options.motion?.captureLagMs,
+    );
+    if (shutterKey !== this.shutterKey || (continuous === false && this.regions))
+      this.resetPrediction();
+    else if (continuous === false) this.motion?.reset();
+    // The sensor offset is relative to the clock's source.
+    if (clock?.switched) this.motion?.resetTiming();
+    const predictionMs = clock?.timeMs ?? motionMs;
+    const hint = this.motion?.begin(samples, screenAngleDeg, predictionMs);
+    if (this.motion?.stalePrior) this.previous = undefined;
+    const decoded = this.regions?.detect(gray, k, predictionMs);
+    const detections = decoded ?? detector.detect(gray);
+    const outlines =
+      !detections.length &&
+      this.regions &&
+      this.nowMs() - t0 < (this.options.quickPanDeadlineMs ?? 12)
+        ? this.regions.outlines(gray, k, predictionMs)
+        : null;
+    const t1 = this.nowMs();
+
+    const focalSource = state.focal.source;
+    const shutter = this.shutterFor(shutterKey);
+    const readoutMs = shutter.readoutMs;
     const moved = shutter.correct(detections, motionMs, width, height);
     const corrects = this.options.rollingShutter !== false;
-    const tags = corrects ? moved : detections;
-    const pose = tags.length ? this.stages.estimatePose(tags, this.board, k, this.previous) : null;
+    const tags = outlines ?? (corrects ? moved : detections);
+    let pose = tags.length
+      ? this.stages.estimatePose(
+          tags,
+          this.board,
+          k,
+          this.previous,
+          hint,
+          samples && this.motion?.history,
+        )
+      : null;
+    if (outlines && pose && !this.regions?.agrees(pose)) pose = null;
+    // Outlines can extend visual tracking but never renew gyro carry.
+    const gyroPose =
+      outlines && pose
+        ? undefined
+        : this.motion?.finish(pose?.boardFromCamera, detections.length > 0);
     this.previous = pose?.boardFromCamera ?? this.previous;
-    if (pose && corrects) shutter.add(pose, this.board, k);
-    const t2 = now();
+    this.regions?.remember(pose, predictionMs, !outlines);
+    if (pose && !outlines && corrects) shutter.add(pose, this.board, k);
+    const t2 = this.nowMs();
 
     let intrinsicsMsg: IntrinsicsMessage | null = null;
     const skew = shutter.skewPx;
     const still = skew !== null && skew <= STILL_SKEW_SIDES * Math.max(width, height);
-    if (pose && still && this.options.autoFocal) {
+    if (pose && !outlines && still && this.options.autoFocal) {
       const est = state.focal.add(pose, tags, this.board);
       if (est) {
+        this.resetPrediction();
         intrinsicsMsg = {
           type: 'intrinsics',
           intrinsics: est.intrinsics,
@@ -187,7 +253,7 @@ export class FrameProcessor {
         };
       }
     }
-    const t3 = now();
+    const t3 = this.nowMs();
 
     const result: ResultMessage = {
       type: 'result',
@@ -212,6 +278,10 @@ export class FrameProcessor {
       },
       frame,
     };
+    if (gyroPose !== undefined) {
+      result.gyroPose = gyroPose;
+      if (gyroPose) result.carriedMs = this.motion?.ageMs;
+    }
     if (this.options.debug) {
       result.debugFrameIndex = readFrameIndex(gray.data, width, height);
       result.thumbnail = thumbnail(gray);
@@ -266,6 +336,12 @@ export class FrameProcessor {
     return s;
   }
 
+  private initRegions(): void {
+    const o = this.options;
+    if ((o.roi || o.quickPan) && this.detector instanceof TagDetector)
+      this.regions = new Regions(this.board, o, this.detector);
+  }
+
   private detectorFor(width: number, height: number): Detector {
     if (!this.detector) {
       const o = this.options;
@@ -280,6 +356,7 @@ export class FrameProcessor {
       if (o.minContrast !== undefined) opts.minContrast = o.minContrast;
       if (o.edgeGamma !== undefined) opts.edgeGamma = o.edgeGamma;
       this.detector = this.stages.createDetector(opts);
+      this.initRegions();
     }
     return this.detector; // it reallocates by itself when the frame size changes (§4)
   }
@@ -289,7 +366,8 @@ function sizeKey(w: number, h: number): string {
   return `${w}x${h}`;
 }
 
-function now(): number {
+/** Shared clock for frame reading and processing, in milliseconds. */
+export function now(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
 

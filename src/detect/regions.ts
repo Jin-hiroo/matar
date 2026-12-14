@@ -1,0 +1,272 @@
+/**
+ * Tracker-only search in the worker (§4.3). Predict boardFromCamera (GL,
+ * column-major, mm) at capture time, project the board's corners in px and
+ * read only strips around those edges. Reuse the solver's corner cache.
+ * All outputs are scratch until the next call (postMessage copies them).
+ * Non-null assertions index fixed matrices, quads or one entry per tag.
+ */
+import { PoseStep } from '../pose/prediction.js';
+import { boardCorners } from '../pose/estimate.js';
+import { cameraFromBoardCv } from '../pose/frames.js';
+import type {
+  Board,
+  BoardPose,
+  BoardTag,
+  CameraIntrinsics,
+  GrayImage,
+  Mat4,
+  TagDetection,
+  WorkerOptions,
+} from '../types.js';
+import type { TagDetector } from './detector.js';
+import { Outline, STRIP_SAMPLES } from './outline.js';
+
+const REFRESH = 16;
+const MIN_TAGS = 6;
+
+export class Regions {
+  readonly #outline: Outline;
+  readonly #tags;
+  readonly #found: TagDetection[];
+  readonly #step = new PoseStep();
+  readonly #predicted = new Float64Array(16);
+  readonly #pixels = new Float64Array(8);
+  readonly #quad = new Float64Array(8);
+  #last?: Mat4;
+  #older?: Mat4;
+  #lastMs = NaN;
+  #dtMs = NaN;
+  #age = 0;
+  #failures = 0;
+  #skip = 0;
+  #decodedMs = NaN;
+  #turnRad = 0;
+  #predictionReady = false;
+  #expected = 0;
+  readonly #byId: BoardTag[] = [];
+  readonly #layout: readonly BoardTag[];
+
+  constructor(
+    board: Board,
+    private readonly options: WorkerOptions,
+    private readonly detector: TagDetector,
+  ) {
+    this.#outline = new Outline(detector.reader.lut);
+    this.#layout = board.tags;
+    if (options.quickPan) for (const tag of board.tags) this.#byId[tag.id] = tag;
+    const mm = boardCorners(board);
+    this.#found = new Array<TagDetection>(board.tags.length);
+    this.#tags = board.tags.map(({ id }) => ({
+      mm: mm.get(id)!,
+      detection: {
+        id,
+        corners: [
+          [0, 0],
+          [0, 0],
+          [0, 0],
+          [0, 0],
+        ],
+        hammingBits: 0,
+        margin: 0,
+      } as TagDetection,
+    }));
+  }
+
+  reset(): void {
+    this.#older = this.#last = undefined;
+    this.#failures = this.#skip = 0;
+    this.#age = 0;
+  }
+
+  remember(pose: BoardPose | null, ms: number, decoded = true): void {
+    if (!pose || pose.usedTagIds.length < MIN_TAGS || !(pose.rmsErrPx <= 1.5)) {
+      this.reset();
+      return;
+    }
+    this.#older = this.#last;
+    if (decoded) this.#decodedMs = ms;
+    this.#last = pose.boardFromCamera;
+    this.#dtMs = ms - this.#lastMs;
+    this.#lastMs = ms;
+  }
+
+  /** Constant velocity in board mm and constant angular velocity, as in §7.2. */
+  #predict(ms: number): void {
+    const a = this.#older;
+    const b = this.#last!; // detect checked the lock and capture interval
+    if (a) this.#turnRad = this.#step.move(b, a, (this.#lastMs - ms) / this.#dtMs, this.#predicted);
+    else this.#predicted.set(b);
+    cameraFromBoardCv(this.#predicted, this.#step.rotation, this.#step.w);
+    this.#predictionReady = true;
+  }
+
+  #project(mm: Float64Array, k: CameraIntrinsics): boolean {
+    const { rotation: r, w: t } = this.#step;
+    const pixels = this.#pixels;
+    for (let i = 0; i < 8; i += 2) {
+      const x = mm[i]!;
+      const z = mm[i + 1]!;
+      const depth = r[6]! * x + r[8]! * z + t[2]!;
+      if (!(depth > 0)) return false;
+      const u = k.cx + (k.fx * (r[0]! * x + r[2]! * z + t[0]!)) / depth;
+      const v = k.cy + (k.fy * (r[3]! * x + r[5]! * z + t[1]!)) / depth;
+      if (!(u >= -0.5 && u <= k.width - 0.5 && v >= -0.5 && v <= k.height - 0.5)) return false;
+      pixels[i] = u;
+      pixels[i + 1] = v;
+    }
+    return true;
+  }
+
+  /** Null requests a full-frame pass on this same image. */
+  detect(image: GrayImage, k: CameraIntrinsics, ms: number): TagDetection[] | null {
+    // Check the clock on every frame, but defer the matrix work on full
+    // scans until quick pan actually needs it after a failed decode.
+    this.#predictionReady = false;
+    this.#outline.remaining = STRIP_SAMPLES;
+    const dt = ms - this.#lastMs;
+    if (!this.#last || !(dt >= 4 && dt <= 100) || (this.#older && !(dt <= 3 * this.#dtMs))) {
+      this.reset();
+      return null;
+    }
+    if (!this.options.roi) return null;
+    if (this.#skip > 0) {
+      this.#skip--;
+      return null;
+    }
+    if (++this.#age >= REFRESH) {
+      this.#age = 0;
+      return null;
+    }
+    this.#predict(ms);
+    const decoded = this.#search(image, k, false);
+    if (decoded) {
+      this.#failures = 0;
+      this.detector.rememberForAuto(decoded);
+      return decoded;
+    }
+    this.#age = 0;
+    // Keep the full detector running. After two misses, retry the shortcut
+    // after 2, 4, ... 32 frames. Quick pan remains available throughout.
+    this.#failures = Math.min(this.#failures + 1, 6);
+    if (this.#failures >= 2) this.#skip = 1 << (this.#failures - 1);
+    return null;
+  }
+
+  /** Only after the full search decoded nothing. These are private pose
+   * correspondences, never reported as decoded IDs or used for calibration. */
+  outlines(image: GrayImage, k: CameraIntrinsics, ms: number): TagDetection[] | null {
+    if (!this.options.quickPan || !this.#older || ms - this.#decodedMs > 235) return null;
+    if (!this.#predictionReady) this.#predict(ms);
+    if (this.#turnRad < 0.001 * this.#dtMs || this.#turnRad > 0.25) return null;
+    return this.#search(image, k, true);
+  }
+
+  #search(image: GrayImage, k: CameraIntrinsics, blurred: boolean): TagDetection[] | null {
+    const found = this.#found;
+    const quad = this.#quad;
+    const detector = this.detector;
+    const { reader, matcher } = detector;
+    let count = 0;
+    this.#expected = 0;
+    for (const tag of this.#tags) {
+      // Even if all remaining tags match, 80% support is now impossible.
+      if (5 * (this.#expected - count) > this.#tags.length) return null;
+      if (!this.#project(tag.mm, k)) continue;
+      const matched = this.#outline.find(image, this.#pixels, quad, blurred);
+      if (this.#outline.remaining < 0) return null;
+      if (matched === null) continue;
+      this.#expected++;
+      if (!matched) continue;
+      const d = tag.detection;
+      if (!blurred) {
+        if (!reader.read(image.data, image.width, image.height, quad, detector.minContrast))
+          continue;
+        const e = matcher.match(reader.hi, reader.lo, detector.maxCorrectedBits);
+        if (e < 0 || matcher.id[e] !== d.id || matcher.rot[e] !== 0) continue;
+      }
+      d.hammingBits = blurred ? 0 : matcher.distance;
+      d.margin = blurred ? 0 : reader.margin;
+      for (let i = 0; i < 4; i++) {
+        d.corners[i]![0] = quad[2 * i]!;
+        d.corners[i]![1] = quad[2 * i + 1]!;
+      }
+      found[count++] = d;
+    }
+    if (count < MIN_TAGS || count < 0.8 * this.#expected) return null;
+    found.length = count;
+    return found;
+  }
+
+  /** Reject a poor fit, weak support or a camera jump even at low residual. */
+  agrees(pose: BoardPose): boolean {
+    const used = pose.usedTagIds;
+    if (!(pose.rmsErrPx <= 1) || used.length < MIN_TAGS || used.length < 0.8 * this.#expected)
+      return false;
+    // A row alone leaves tilt poorly constrained. Require the smaller
+    // eigenvalue of the inlier centre covariance to exceed (half a side)².
+    let x = 0,
+      y = 0,
+      xx = 0,
+      yy = 0,
+      xy = 0,
+      side2 = 0;
+    for (const d of this.#found) {
+      if (!used.includes(d.id)) continue;
+      const [a, b, c, e] = d.corners;
+      const u = (a[0] + b[0] + c[0] + e[0]) / 4;
+      const v = (a[1] + b[1] + c[1] + e[1]) / 4;
+      x += u;
+      y += v;
+      xx += u * u;
+      yy += v * v;
+      xy += u * v;
+      side2 +=
+        ((a[0] - c[0]) ** 2 + (a[1] - c[1]) ** 2 + (b[0] - e[0]) ** 2 + (b[1] - e[1]) ** 2) / 4;
+    }
+    xx -= (x * x) / used.length;
+    yy -= (y * y) / used.length;
+    xy -= (x * y) / used.length;
+    if (xx + yy - Math.hypot(xx - yy, 2 * xy) < side2 / 2) return false;
+    return (
+      this.#step.near(pose.boardFromCamera, this.#predicted, 8, 0.02) && !this.#ambiguous(used)
+    );
+  }
+
+  // Translating both camera and tags leaves all projected corners unchanged.
+  // Test alternate assignments on the whole board, including tags outside
+  // the predicted crop. With at most one unmatched inlier, at least one of
+  // the first two must have a counterpart, so they seed all such shifts.
+  #ambiguous(used: readonly number[]): boolean {
+    const required = Math.max(MIN_TAGS, used.length - 1);
+    for (let i = 0; i <= used.length - required; i++) {
+      const anchor = this.#byId[used[i]!]!;
+      for (const other of this.#layout) {
+        if (other === anchor || Math.abs(other.sizeMm - anchor.sizeMm) > anchor.sizeMm / 64)
+          continue;
+        const dxMm = other.centerMm[0] - anchor.centerMm[0];
+        const dzMm = other.centerMm[1] - anchor.centerMm[1];
+        let matches = 0;
+        for (let j = 0; j < used.length; j++) {
+          const tag = this.#byId[used[j]!]!;
+          const xMm = tag.centerMm[0] + dxMm;
+          const zMm = tag.centerMm[1] + dzMm;
+          // Allow small layout rounding errors (one eighth of a cell).
+          const toleranceMm = tag.sizeMm / 64;
+          for (const candidate of this.#layout) {
+            if (
+              Math.abs(candidate.centerMm[0] - xMm) <= toleranceMm &&
+              Math.abs(candidate.centerMm[1] - zMm) <= toleranceMm &&
+              Math.abs(candidate.sizeMm - tag.sizeMm) <= toleranceMm
+            ) {
+              matches++;
+              break;
+            }
+          }
+          if (matches >= required) return true;
+          if (matches + used.length - j - 1 < required) break;
+        }
+      }
+    }
+    return false;
+  }
+}

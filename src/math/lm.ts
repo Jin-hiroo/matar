@@ -29,7 +29,7 @@ export interface LmProblem {
   stepNorm(step: Float64Array): number;
 }
 
-export interface LmOptions {
+interface LmOptions {
   /** iteration limit, rejected steps included (default 10) */
   maxIterations?: number;
   /** stop once an accepted step is smaller than this (`stepNorm`, default 1e-6) */

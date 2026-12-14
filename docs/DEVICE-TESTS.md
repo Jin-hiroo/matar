@@ -22,6 +22,13 @@ maintainer. A feature only counts as working on a device once a row exists.
 3. Print the demo's test board (**Print board** button) at **100 % scale**
    ("Actual size", never "Fit to page"). Measure the 100 mm ruler; note the result.
 
+Append the switches to the demo URL before tapping **Start**. With the module
+worker, `?roi` searches near predicted tag edges and `?quickpan` tries to track
+blurred outlines. `?quickpan=<ms>` sets the deadline for starting recovery
+(values above 1, default 12 ms). `?fast` combines `?roi&quickpan&gyro&gravity`.
+Use a horizontal, face-up mat for gravity and allow motion access when asked.
+Check the expanded switches on the HUD or in **Copy report**.
+
 ## Smoke test
 
 Read the values off the demo's debug HUD.
@@ -60,6 +67,9 @@ value per device in the Notes column of the results.
 | Render cost         | HUD `render ms` (`MatarThree.update()` + `renderer.render`) per frame; it should stay well under the frame interval                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Rolling shutter     | after Start, move the phone side to side and up and down for 10 s, then **Copy report**: the `readout` line (ms along x and y; one axis should settle at 10–33 ms, the other near 0). Then the same motion with `?rs=0`: paste both reports, and note whether the cube slides less with the correction and how far `?outline`'s squares leave the printed ones at the page's edge while moving                                                                                                                                                                                                     |
 | Pan                 | after Start (allow the motion sensor if the phone asks), stand still for 2 s, then turn the phone left and right where it stands, level, as if looking round, for 10 s: slowly at first, then as fast as shows the problem. Tap **Save recording** straight away (it keeps the last 60 s) and send the `matar-recording-*.json` file; it holds tag corners, poses and the turn rate, no image. Note whether the cube trails, sticks to the screen edge, or disappears and pops back. Optional: the same with `?clip`, tapping **Clip** before the pan (10 s of the camera picture as a video file) |
+| ROI / quick pan     | with `?roi&quickpan&debug`, compare HUD `worker` ms/frame with no flags at the same spot. Repeat **Pan** with these flags. Record whether the cube stays visible through fast pans and whether it ever jumps to the wrong place                                                                                                                                                                                                                                                                                                                                                                    |
+| Gyro carry          | with `?gyro&gravity`, allow motion access. On iOS, does the permission prompt appear only after tapping **Start**? While turning the phone slowly, cover all tags with a hand for a moment. Does the cube keep following the turn briefly and then disappear without drifting?                                                                                                                                                                                                                                                                                                                     |
+| All on              | with `?fast`, repeat the same movements as with no flags. Compare smoothness and note any visible stutter                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ## Results
 
