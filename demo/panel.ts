@@ -133,9 +133,12 @@ export class SettingsPanel {
     root.append(head, grid, sliders, presets, this.statusLine);
     root.hidden = true;
     button.addEventListener('click', () => this.open(root.hidden));
-    window.addEventListener('resize', () => {
+    const replace = () => {
       if (!root.hidden) this.place();
-    });
+    };
+    window.addEventListener('resize', replace);
+    // the bar grows at Start (Mode, Copy report, Save recording, Clip) without a resize
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(replace).observe(bar);
     this.render();
   }
 
@@ -163,11 +166,18 @@ export class SettingsPanel {
     if (show) this.place();
   }
 
-  /** Just above the bar, never above the middle of the screen. */
+  /**
+   * Just above the bar, its top never above the middle of the visible view
+   * (8 px below it): `dvh` where the browser has it (iOS Safari's `vh` is
+   * the view with its toolbar hidden, so 50vh reaches above the middle while
+   * the toolbar shows), `vh` before. No floor: on a short screen the panel
+   * scrolls (and lays out in two columns in landscape, index.html).
+   */
   private place(): void {
     const barH = this.bar.offsetHeight;
     this.root.style.bottom = `${barH + 4}px`;
-    this.root.style.maxHeight = `max(120px, calc(50vh - ${barH + 12}px))`;
+    this.root.style.maxHeight = `calc(50vh - ${barH + 12}px)`;
+    this.root.style.maxHeight = `calc(50dvh - ${barH + 12}px)`; // left as before where dvh is unknown
   }
 
   private toggle(key: Toggle, on: boolean): void {
