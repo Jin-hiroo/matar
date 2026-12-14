@@ -17,10 +17,12 @@
  * Precedence: the preset (`?plain` or `?fast`; when both are given the later
  * one in the query wins; neither: recommended), then each explicit flag on
  * top of it: `?roi`, `?quickpan` (`?quickpan=20`: on, 20 ms deadline),
- * `?gyro` (`?gyro=120`: on, `motion.maxCarryMs` 120), `?gravity` (`=0` or
- * `=off` turns one off), `?exposure=4` (ms; `0`, `off` or `auto`: the
- * camera's automatic exposure), `?carry=150` (the hold, ms). A value that
- * doesn't parse is ignored (the preset's value stays).
+ * `?gyro` (`?gyro=120`: on, `motion.maxCarryMs` 120), `?gravity`. A switch
+ * is on with no value or `1`, `on`, `true`, `yes` (and, for `quickpan` and
+ * `gyro`, a positive number), off with `0`, `off`, `false`, `no`.
+ * `?exposure=4` (ms; `0`, `off` or `auto`: the camera's automatic
+ * exposure), `?carry=150` (the hold, ms). A value that doesn't parse is
+ * ignored (the preset's value stays), also for a switch.
  *
  * The hold (`carryMs`) and the gyro carry (`maxCarryMs`, library default
  * 150 ms) are separate: the hold is how long the demo keeps drawing content
@@ -94,17 +96,31 @@ export const DEFAULT_QUICKPAN_DEADLINE_MS = 12;
 /** The query keys these settings own (rewritten by `writeSettings`). */
 const OWNED = ['plain', 'fast', 'roi', 'quickpan', 'gyro', 'gravity', 'exposure', 'carry'];
 
-/** `?flag`, `?flag=1`, `?flag=on`: true; `=0`, `=off`, `=false`: false. */
-function flagOn(v: string): boolean {
-  return !['0', 'off', 'false', 'no'].includes(v.trim().toLowerCase());
+/**
+ * `?flag`, `=1`, `=on`, `=true`, `=yes`: true; `=0`, `=off`, `=false`,
+ * `=no`: false; anything else: null (ignored: the preset's value stays).
+ */
+function flagValue(v: string): boolean | null {
+  const x = v.trim().toLowerCase();
+  if (['', '1', 'on', 'true', 'yes'].includes(x)) return true;
+  if (['0', 'off', 'false', 'no'].includes(x)) return false;
+  return null;
+}
+
+/** A switch that also takes a number (`?quickpan=20`, `?gyro=120`): a positive number turns it on. */
+function flagOrNumber(v: string): boolean | null {
+  const named = flagValue(v);
+  if (named !== null) return named;
+  const ms = Number(v);
+  return v.trim() !== '' && ms > 0 && Number.isFinite(ms) ? true : null;
 }
 
 /** Which preset the query picks: the later of `plain` and `fast` (each only when not `=0`). */
 export function presetOf(params: URLSearchParams): PresetName {
   let preset: PresetName = 'recommended';
   for (const [key, value] of params) {
-    if (key === 'plain' && flagOn(value)) preset = 'plain';
-    else if (key === 'fast' && flagOn(value)) preset = 'recommended';
+    if (key === 'plain' && flagValue(value) === true) preset = 'plain';
+    else if (key === 'fast' && flagValue(value) === true) preset = 'recommended';
   }
   return preset;
 }
@@ -116,20 +132,25 @@ export function parseSettings(params: URLSearchParams): {
 } {
   const preset = presetOf(params);
   const s: DemoSettings = { ...PRESETS[preset] };
-  const roi = params.get('roi');
-  if (roi !== null) s.roi = flagOn(roi);
-  const gravity = params.get('gravity');
-  if (gravity !== null) s.gravity = flagOn(gravity);
+  /** a switch's value in the query; null when it is absent or doesn't parse */
+  const flag = (key: string): boolean | null => {
+    const v = params.get(key);
+    return v === null ? null : flagValue(v);
+  };
+  s.roi = flag('roi') ?? s.roi;
+  s.gravity = flag('gravity') ?? s.gravity;
   // `?quickpan=20`, `?gyro=120`: on, with that number (only above 1 ms, as before)
   const quickPan = params.get('quickpan');
-  if (quickPan !== null) {
-    s.quickPan = flagOn(quickPan);
+  const quickPanOn = quickPan === null ? null : flagOrNumber(quickPan);
+  if (quickPanOn !== null) {
+    s.quickPan = quickPanOn;
     const ms = Number(quickPan);
     if (s.quickPan && ms > 1 && Number.isFinite(ms)) s.quickPanDeadlineMs = ms;
   }
   const gyro = params.get('gyro');
-  if (gyro !== null) {
-    s.gyro = flagOn(gyro);
+  const gyroOn = gyro === null ? null : flagOrNumber(gyro);
+  if (gyroOn !== null) {
+    s.gyro = gyroOn;
     const ms = Number(gyro);
     if (s.gyro && ms > 1 && Number.isFinite(ms)) s.maxCarryMs = ms;
   }

@@ -72,6 +72,25 @@ describe('parseSettings', () => {
     });
   });
 
+  it('a switch value that does not parse leaves the preset (review finding 9)', () => {
+    expect(parse('?plain&gyro=abc&roi=maybe').settings).toEqual(PLAIN);
+    expect(parse('?roi=maybe&gravity=nope').settings).toEqual(RECOMMENDED);
+    expect(parse('?plain&quickpan=fast').settings).toEqual(PLAIN);
+    expect(parse('?plain&gyro=-5').settings).toEqual(PLAIN);
+    expect(parse('?plain=abc').preset).toBe('recommended');
+    expect(parse('?plain&fast=abc').preset).toBe('plain');
+    // every documented spelling still works
+    for (const on of ['', '1', 'on', 'true', 'yes', 'ON', ' Yes ']) {
+      expect(parse(`?plain&roi=${on}`).settings.roi, on).toBe(true);
+    }
+    for (const off of ['0', 'off', 'false', 'no', 'OFF']) {
+      expect(parse(`?roi=${off}`).settings.roi, off).toBe(false);
+    }
+    // a positive number turns quickpan and gyro on; at or below 1 ms it sets no number
+    expect(parse('?plain&quickpan=0.5').settings).toEqual({ ...PLAIN, quickPan: true });
+    expect(parse('?plain&gyro=120').settings).toEqual({ ...PLAIN, gyro: true, maxCarryMs: 120 });
+  });
+
   it('numbers on quickpan and gyro set the deadline and the carry', () => {
     expect(parse('?quickpan=20').settings).toMatchObject({
       quickPan: true,
