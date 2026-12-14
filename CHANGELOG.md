@@ -8,6 +8,9 @@ All notable changes to matar. The format follows
 
 ### Added
 
+- `CONTRIBUTING.md`: contributions are under Apache-2.0 by default (section 5 of the
+  licence).
+- README: a short privacy statement for the demo, and the copyright line.
 - Demo report: a `shutter` line fits a rolling shutter to the moving frames, apart
   from the tracker's own correction (the `readout` line), as a cross-check: refitting
   each pose to the corners as detected, the readout time and direction (and the focal
@@ -18,6 +21,17 @@ All notable changes to matar. The format follows
   it moves the cube's top and base. On a synthetic 20 ms readout it finds 19.8 ms
   (21.3 ms on a 3 Hz shake, where the frame-to-frame motion undercounts the peak
   speed).
+
+### Fixed
+
+- Licensing: `THIRD_PARTY_NOTICES` now carries the notices for the `apriltag-imgs`
+  test fixtures (BSD-2-Clause), and for three.js and Vite's runtime helpers (MIT),
+  whose copies in the hosted demo build lost their notices when bundled;
+  `pnpm demo:build` now emits `THIRD_PARTY_NOTICES.txt`, `LICENSE.txt` and
+  `NOTICE.txt` next to the demo page, and `.vercelignore` includes their
+  source files in the deployment upload. The versioned-demo script
+  (`scripts/demo-versions/build.ts`) adds the same files to every archived
+  version, whose old Vite configs don't emit them.
 
 ## [0.3.0] - 2026-12-08
 

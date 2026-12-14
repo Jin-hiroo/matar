@@ -132,6 +132,21 @@ pose of its own (ms). `?inline` runs without a worker,
 `?debug` adds a thumbnail of the analysed frame, `?bg=video` uploads the `<video>`
 instead of the `VideoFrame`.
 
+**Privacy.** The demo (including the copy hosted from this repository) processes the
+camera picture on your device. It does not upload camera images or tracking data, and the
+page loads no analytics, cookies, third-party scripts or fonts. **Copy report** puts text
+on your clipboard, and **Save recording** and **Clip** write files to your device for you
+to pass on or not. The copied report includes your browser's
+user agent, screen size, the page's URL options and the names of the cameras the browser
+lists, not only the one in use. A saved recording includes the user agent, screen size,
+URL options, the name of the camera in use and the calibration and session notes that can
+name other cameras, plus the phone's motion sensor samples; the video clips contain none
+of these. The demo keeps one thing in your
+browser's `localStorage` (`matar-demo-calibration`): the camera's name and the
+calibration measured on it (frame size, focal lengths and principal point). Clear the
+site data to remove it. A host may still log ordinary page requests, as any web server
+does.
+
 ## Status
 
 All maths and vision stages are covered by synthetic tests with explicit tolerances
@@ -157,5 +172,8 @@ Contributors (human or AI) start with [CLAUDE.md](CLAUDE.md) and the docs it lin
 
 ## Licence
 
-[Apache-2.0](LICENSE), see [NOTICE](NOTICE). Includes the AprilTag tag36h11 code table
-(BSD-2-Clause, University of Michigan); see [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+Copyright 2026 Jin-hiroo and the matar contributors. Licensed under the
+[Apache License 2.0](LICENSE), see [NOTICE](NOTICE). Includes the AprilTag tag36h11 code
+table (BSD-2-Clause, University of Michigan); see [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES),
+which also covers the test fixtures and the three.js copy in the hosted demo build.
+The `@jinsa/matar` package ships LICENSE, NOTICE and THIRD_PARTY_NOTICES.
