@@ -8,7 +8,8 @@ All notable changes to matar. The format follows
 
 ### Added
 
-- `CONTRIBUTING.md`: contributions are under Apache-2.0 (section 5 of the licence).
+- `CONTRIBUTING.md`: contributions are under Apache-2.0 by default (section 5 of the
+  licence).
 - README: a short privacy statement for the demo, and the copyright line.
 - Demo report: a `shutter` line fits a rolling shutter to the moving frames, apart
   from the tracker's own correction (the `readout` line), as a cross-check: refitting
@@ -27,7 +28,8 @@ All notable changes to matar. The format follows
   test fixtures (BSD-2-Clause), and for three.js and Vite's runtime helpers (MIT),
   whose copies in the hosted demo build lost their notices when bundled;
   `pnpm demo:build` now emits `THIRD_PARTY_NOTICES.txt`, `LICENSE.txt` and
-  `NOTICE.txt` next to the demo page, and `.vercelignore` uploads those files.
+  `NOTICE.txt` next to the demo page, and `.vercelignore` includes their
+  source files in the deployment upload.
 
 ## [0.3.0] - 2026-12-08
 
