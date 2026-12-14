@@ -171,6 +171,23 @@ describe('clockShift', () => {
     }
   });
 
+  it('takes the session frame interval over the clip, not over the whole session', () => {
+    // 30 fps analysis for 6 s before the clip, then 15 fps over it: the median over the
+    // whole session (33 ms) would test 100 ms, between the 15 fps frames
+    const pan = (t: number): [number, number] => [200 + 180 * Math.sin(t / 600), 300];
+    const session = [];
+    for (let i = 0; i < 180; i++) session.push(frameAt(1000 + (i * 1000) / 30, pan, 0.05, i + 1));
+    const clip = [];
+    for (let i = 0; i < 300; i++) {
+      const t = 7000 + (i * 1000) / 30;
+      if (i % 2 === 0) session.push(frameAt(t, pan, 0.05, 1000 + i));
+      if (i < 150) clip.push({ ...frameAt(t, pan, 0.05, 5000 + i), t: t + 323 });
+    }
+    const r = clockShift(clip, session);
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    if (r.ok) expect(Math.abs(r.shiftMs + 323)).toBeLessThanOrEqual(17);
+  });
+
   it('rejects another session (the same board, other motion)', () => {
     const { clip } = pair(swing, -323);
     const other = pair((t) => [220 + 120 * Math.cos(t / 280), 310 + 70 * Math.sin(t / 380)], 0);
@@ -229,14 +246,29 @@ describe('clipSettings (review finding 7)', () => {
 
   it('checks the aligned clip against the settings it was run with', () => {
     // run with ROI on (chosen before the shift was known), but the aligned clip starts
-    // after ROI went off: the first entry is flagged
+    // after ROI went off: the start differs (the script processes it again), no change inside
     const settings = [entry(1, {}), entry(idAt(4600), { roi: false, restart: true })];
     const used = settings[0]!; // `!`: two entries
     const r = clipSettings({ frames, settings }, 4680, 12000, used);
-    expect(r.atStart).toBe(used);
-    expect(r.changes.map((c) => c.fromId)).toEqual([idAt(4600)]);
+    expect(r.atStart).toBe(settings[1]);
+    expect(r.startDiffers).toBe(true);
+    expect(r.changes).toEqual([]);
+    expect(clipSettings({ frames, settings }, 4680, 12000, settings[1]).startDiffers).toBe(false);
     // a recording without settings entries: nothing to say
-    expect(clipSettings({ frames }, 4500, 13000)).toEqual({ atStart: null, changes: [] });
+    expect(clipSettings({ frames }, 4500, 13000)).toEqual({
+      atStart: null,
+      startDiffers: false,
+      changes: [],
+    });
+  });
+
+  it('reports each detector change against the entry before it', () => {
+    // ROI off, then a hold change (not a detector change), then ROI on again
+    const off = entry(idAt(6000), { roi: false, restart: true });
+    const hold = entry(idAt(7000), { roi: false, carryMs: 300 });
+    const on = entry(idAt(8000), { roi: true, carryMs: 300, restart: true });
+    const r = clipSettings({ frames, settings: [entry(1, {}), off, hold, on] }, 4500, 13000);
+    expect(r.changes.map((c) => c.fromId)).toEqual([off.fromId, on.fromId]);
   });
 });
 

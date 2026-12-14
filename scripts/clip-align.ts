@@ -43,8 +43,9 @@ const MATCH_TOL_FRAC = 0.05;
  * must be at least CONTRAST_FACTOR times the best and CONTRAST_PX above it.
  * A camera held still gives about the same corners at every shift. Each
  * distance is rounded up to a whole number of the session's median frame
- * interval, so the shifted frames pair with session frames whatever rate the
- * session analysed at (at 15 fps, 50 and 100 ms fall between its frames),
+ * interval over the clip, so the shifted frames pair with session frames
+ * whatever rate the session analysed at (at 15 fps, 50 and 100 ms fall
+ * between its frames),
  * and only frames paired both at the best and at the shift count, at least
  * CONTRAST_MIN_FRAMES of them.
  */
@@ -181,7 +182,10 @@ export function clockShift(clip: readonly Frame[], session: readonly Frame[]): C
   // the contrast: on the frames paired both at the shift and d away, at whole session intervals
   pairAt(shiftMs);
   const atBest = errs.slice();
-  const dtMs = medianInterval(session);
+  // the session's frame rate over the clip (it may have analysed at another rate before)
+  const from = frames[0]!.t + shiftMs; // `!`: pass 1 found 30 or more frames
+  const to = frames.at(-1)!.t + shiftMs;
+  const dtMs = medianInterval(session.filter((f) => f.t >= from && f.t <= to));
   let prevD = 0;
   for (const want of CONTRAST_AT_MS) {
     let d = dtMs * Math.max(1, Math.ceil(want / dtMs - 1e-6));
@@ -255,28 +259,36 @@ function detectorDiffers(a: RecordedSettings, b: RecordedSettings): boolean {
 
 /**
  * The session's settings over a clip shown from `fromMs` to `toMs` on the
- * session's clock: the entry its first session frame ran under (null: no
- * frame there, or a recording without settings), and the entries in effect
- * within the clip that run the detector otherwise (a hold change or another
- * switch does not; a clip may have started under another entry when its
- * first frame came before it).
+ * session's clock:
+ * - `atStart`: the entry its first session frame ran under (null: no frame
+ *   there, or a recording without settings);
+ * - `startDiffers`: `atStart` runs the detector otherwise than `used` (the
+ *   settings a clip was processed with before its shift was known);
+ * - `changes`: the later entries within the clip that run the detector
+ *   otherwise than the entry before them (a hold change or another switch
+ *   does not).
  */
 export function clipSettings(
   session: { frames: readonly Pick<RecordedFrame, 'id' | 't'>[] } & Pick<Recording, 'settings'>,
   fromMs: number,
   toMs: number,
-  atStart?: RecordedSettings | null,
-): { atStart: RecordedSettings | null; changes: RecordedSettings[] } {
+  used?: RecordedSettings | null,
+): { atStart: RecordedSettings | null; startDiffers: boolean; changes: RecordedSettings[] } {
   const inClip = session.frames.filter((f) => f.t >= fromMs && f.t <= toMs);
   const firstId = inClip[0]?.id;
   const lastId = inClip.at(-1)?.id;
-  if (firstId === undefined || lastId === undefined)
-    return { atStart: atStart ?? null, changes: [] };
-  const first = settingsFor(session, firstId);
-  const used = atStart === undefined ? first : atStart;
-  if (!used || !first) return { atStart: used, changes: [] };
-  const entries = [first, ...settingsChanges(session, firstId, lastId)];
-  return { atStart: used, changes: entries.filter((e) => detectorDiffers(e, used)) };
+  if (firstId === undefined || lastId === undefined) {
+    return { atStart: null, startDiffers: false, changes: [] };
+  }
+  const atStart = settingsFor(session, firstId);
+  if (!atStart) return { atStart, startDiffers: false, changes: [] };
+  const changes: RecordedSettings[] = [];
+  let before = atStart;
+  for (const e of settingsChanges(session, firstId, lastId)) {
+    if (detectorDiffers(e, before)) changes.push(e);
+    before = e;
+  }
+  return { atStart, startDiffers: !!used && detectorDiffers(atStart, used), changes };
 }
 
 /**
