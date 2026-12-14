@@ -127,12 +127,130 @@ test('runs inline on request', async ({ page, baseURL }) => {
   checkPrivacy(requests, new URL(baseURL!).origin);
 });
 
-test('?fast enables all four tracking switches and produces poses', async ({ page, baseURL }) => {
+test('?fast is the recommended set; ?plain the old baseline; flags go on top', async ({
+  page,
+  baseURL,
+}) => {
   const requests = await startDemo(page, '&fast');
   const state = await waitForEvents(page, 20);
   expect(state.errors).toEqual([]);
   expect(state.events.filter((e) => e.worker === 'module' && e.pose).length).toBeGreaterThan(10);
-  await expect(page.locator('#hud')).toContainText('roi quickpan gyro gravity');
+  await expect(page.locator('#hud')).toContainText(
+    'flags   roi gyro gravity · hold 150 ms (recommended)',
+  );
+  // the exposure cap is on by default (the fake camera can't take it)
+  await expect(page.locator('#hud')).toContainText(/exposure .*NOT SHORT \(unsupported\)/);
+
+  requests.push(...(await startDemo(page, '&plain&quickpan=20')));
+  await waitForEvents(page, 20);
+  await expect(page.locator('#hud')).toContainText(
+    'flags   quickpan=20 · hold 80 ms (custom from plain)',
+  );
+  await expect(page.locator('#hud')).not.toContainText('exposure');
+  checkPrivacy(requests, new URL(baseURL!).origin);
+});
+
+test('the settings panel changes the tracking while it runs and keeps the URL in step', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(90_000); // three restarts of the tracker
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const requests = await startDemo(page, '');
+  await waitForEvents(page, 30);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const panel = page.getByRole('region', { name: 'Settings panel' });
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('recommended');
+  // it sits in the lower half of the screen: the board in the middle stays in view
+  const box = (await panel.boundingBox())!; // `!`: visible
+  const view = page.viewportSize()!; // `!`: Desktop Chrome has one
+  expect(box.y).toBeGreaterThanOrEqual(view.height / 2 - 1);
+
+  // the hold: at once, no restart
+  const hold = panel.getByRole('slider', { name: 'Hold', exact: true });
+  await hold.evaluate((el: HTMLInputElement) => {
+    el.value = '300';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect(panel).toContainText('300 ms');
+  await expect(page).toHaveURL(/[?&]carry=300(&|$)/);
+  await expect(page.locator('#hud')).toContainText('hold 300 ms (custom from recommended)');
+
+  // ROI off: the tracker is made again on the same camera, and goes on tracking
+  await panel.getByLabel('ROI search').uncheck();
+  await expect(page).toHaveURL(/[?&]roi=0(&|$)/);
+  await expect(page.locator('#hud')).toContainText('flags   gyro gravity · hold 300 ms');
+  // a second tracker started (the first one stopped)
+  const runningCount = (n: number) =>
+    page.waitForFunction(
+      (count) =>
+        (window as unknown as { __matar: DebugState }).__matar.states.filter((x) => x === 'running')
+          .length >= count,
+      n,
+      { timeout: 20_000 },
+    );
+  await runningCount(2);
+  const restarted = await page.evaluate(
+    () => (window as unknown as { __matar: DebugState }).__matar.events.length,
+  );
+  const after = await waitForEvents(page, restarted + 30);
+  const late = after.events.slice(-20);
+  expect(late.filter((e) => e.pose).length).toBeGreaterThan(10);
+  // frame IDs keep growing across the restart
+  const ids = after.events.map((e) => e.frameId);
+  expect(ids.every((id, i) => i === 0 || id > ids[i - 1]!)).toBe(true); // `!`: i > 0
+  expect(after.errors).toEqual([]);
+
+  // the recording has both settings and replays to the same poses across the restart
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Save recording' }).click(),
+  ]);
+  const rec: unknown = JSON.parse(readFileSync(await download.path(), 'utf8'));
+  expect(isRecording(rec)).toBe(true);
+  if (!isRecording(rec)) return;
+  expect(rec.options).toMatchObject({ roi: true, gyro: true, gravity: true, carryMs: 150 });
+  expect(rec.settings?.map((x) => [x.roi, x.carryMs, x.restart])).toEqual([
+    [true, 150, false],
+    [true, 300, false],
+    [false, 300, true],
+  ]);
+  expect(rec.page).toMatch(/roi=0/);
+  expect(rec.history).toMatch(/settings hold 300 ms .* settings roi off/);
+  const restartAt = rec.settings![2]!.fromId; // `!`: three entries
+  expect(rec.frames.some((f) => f.id >= restartAt && f.pose)).toBe(true);
+  const recorded = recordedView(rec);
+  let compared = 0;
+  replay(rec).forEach((f, i) => {
+    const r = recorded[i]!; // `!`: one per frame
+    expect(f.pose === null, `frame ${f.id}`).toBe(r.pose === null);
+    if (!f.pose || !r.pose) return;
+    const d = poseDifference(f.pose.boardFromCamera, r.pose);
+    expect(d.mm, `frame ${f.id}`).toBeLessThan(0.05);
+    compared++;
+  });
+  expect(compared).toBeGreaterThan(0.9 * rec.frames.length);
+
+  // back to the recommended set: the URL loses its settings again
+  await panel.getByRole('button', { name: 'Reset to recommended' }).click();
+  await expect(page).not.toHaveURL(/roi=|carry=/);
+  await expect(page.locator('#hud')).toContainText('roi gyro gravity · hold 150 ms (recommended)');
+  await runningCount(3);
+  // and the plain baseline
+  await panel.getByRole('button', { name: 'Plain baseline' }).click();
+  await expect(page).toHaveURL(/[?&]plain=?(&|$)/);
+  await expect(page.locator('#hud')).toContainText('hold 80 ms (plain)');
+  await runningCount(4);
+  const restartedAgain = await page.evaluate(
+    () => (window as unknown as { __matar: DebugState }).__matar.events.length,
+  );
+  const end = await waitForEvents(page, restartedAgain + 20);
+  expect(end.events.slice(-10).some((e) => e.pose)).toBe(true);
+  expect(end.errors).toEqual([]);
+  expect(errors).toEqual([]);
   checkPrivacy(requests, new URL(baseURL!).origin);
 });
 
@@ -566,8 +684,16 @@ test('Save recording saves the session frame by frame, and it replays to the sam
     bg: 'frame',
     pose: 'raw',
     rollingShutter: true,
-    carryMs: 80,
+    // the demo's recommended defaults (demo/settings.ts)
+    exposureMs: 4,
+    roi: true,
+    quickPan: false,
+    gyro: true,
+    gravity: true,
+    carryMs: 150,
   });
+  expect(rec.settings?.length).toBe(1);
+  expect(rec.settings![0]).toMatchObject({ fromId: 1, restart: false, carryMs: 150 }); // `!`: length 1
   expect(rec.frames.length).toBeGreaterThanOrEqual(60);
   expect(rec.cameraFrames.length).toBeGreaterThanOrEqual(60);
   // no image and nothing but numbers per frame: a tag row is its ID, 4 corners, 2 quality figures
