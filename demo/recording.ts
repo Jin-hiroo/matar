@@ -97,7 +97,12 @@ export type RecordedExposure = [number, number | null, number | null];
  * (`restart`); frame IDs go on increasing across it, and the new tracker
  * starts from the focal length the old one had measured (`src` of its first
  * frame), with no readout and no previous frame. A change to the hold alone
- * (`carryMs`) needs no restart.
+ * (`carryMs`) needs no restart, and its entry has the running tracker's
+ * switches (a switch changed with it waits for its restart entry). A hold
+ * entry's `fromId` is the next frame to be grabbed, but frames already in
+ * flight are drawn with the new hold too, and the values passed while the
+ * slider moves are drawn but not recorded: a replay can differ from what
+ * was shown on a frame or two around a hold change.
  */
 export interface RecordedSettings extends DemoSettings {
   /** when they took effect, ms */

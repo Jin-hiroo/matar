@@ -223,13 +223,18 @@ export class Recorder {
     };
   }
 
-  /** The settings entries from the one the oldest frame ran under on. */
+  /**
+   * The settings entries from the one the oldest frame ran under on, as
+   * copies (a caller may change them, e.g. the inline path's ROI and quick
+   * pan, without changing what later saves get).
+   */
   private settingsInWindow(): RecordedSettings[] {
     const first = this.frames[0]?.id;
-    if (first === undefined) return this.settings.slice();
     let i = 0;
-    for (let k = 0; k < this.settings.length; k++) if (this.settings[k]!.fromId <= first) i = k; // `!`: k < length
-    return this.settings.slice(i);
+    if (first !== undefined) {
+      for (let k = 0; k < this.settings.length; k++) if (this.settings[k]!.fromId <= first) i = k; // `!`: k < length
+    }
+    return this.settings.slice(i).map((x) => ({ ...x }));
   }
 }
 

@@ -239,3 +239,20 @@ pose (the review had 25 frames at −320 ms).
 4. **Library defaults.** The recommended set is the demo's only. Whether
    any of it (ROI, gravity on a flat mat) should become a library default
    is for after device test 3.
+
+## Review fixes
+
+Fixes for `device-test-3-review.md` (findings 1 to 10). Status is kept up
+to date here so the work can be resumed.
+
+- [x] 1. Second restart before a pose: done (`demo/restart.ts`).
+- [x] 2. Pending settings recorded and shown as running: done.
+- [ ] 3. Still-clip gate at 15 fps.
+- [ ] 4. Panel placed again when the bar grows.
+- [ ] 5. Small phones and iOS layout.
+- [x] 6. Restart reopens the way Start did: done.
+- [ ] 7. Clip script settings window and warning.
+- [ ] 8. Doc claim about the second prompt.
+- [x] 9. Unparsable switch values: done.
+- [x] 10. Nits: done (copies in `settingsInWindow`, duplicate comment,
+  `RecordedSettings` comment; the toggle nit falls out of 2).
