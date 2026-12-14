@@ -101,8 +101,10 @@ import { SettingsPanel, type PanelState } from './panel.js';
 import { Report, type ReportContext } from './report.js';
 import {
   holdEntry,
+  intrinsicsCamera,
   needsRestartFrom,
   nextIntrinsics,
+  otherCamera,
   pendingText,
   type RunningTracker,
 } from './restart.js';
@@ -271,6 +273,16 @@ let session: Session | null = null;
  * restart still waiting (the settings are back to the running tracker's).
  */
 let scheduleRestart: ((restart: boolean) => void) | null = null;
+/**
+ * The next restart starts from the prior: the running tracker opened
+ * another camera than the one its carried focal length was measured on.
+ */
+let restartFresh = false;
+
+/** Does the running tracker have to be made again (the settings asked for, or another camera)? */
+function restartWanted(running: Session): boolean {
+  return restartFresh || needsRestartFrom(running, { settings, debug });
+}
 
 /** The settings the running tracker was made with, and the hold now (it applies at once). */
 function runningSettings(): DemoSettings {
@@ -359,7 +371,7 @@ function onPanelChange(next: PanelState, live: boolean): void {
     });
   }
   // compared with the running tracker: a switch turned off and on again needs no restart
-  scheduleRestart(needsRestartFrom(running, { settings, debug }));
+  scheduleRestart(restartWanted(running));
 }
 
 /** set by `start`: shows or hides the tag outlines */
@@ -449,6 +461,8 @@ async function start(): Promise<void> {
   /** A tracker with the settings asked for now, its listeners and its MatarThree; started. */
   const openSession = (o: {
     intrinsics: CameraIntrinsics | null;
+    /** the camera (label) `intrinsics` were measured on; null: none, or unknown */
+    startCamera: string | null;
     deviceId?: string;
     idBase: number;
     first: boolean;
@@ -513,7 +527,9 @@ async function start(): Promise<void> {
       preset,
       debug,
       startIntrinsics: o.intrinsics,
+      startCamera: o.startCamera,
       focalSource: null,
+      camera: null,
       restarted: !o.first,
       idBase: o.idBase,
       lastId: 0,
@@ -532,6 +548,9 @@ async function start(): Promise<void> {
 
     tracker.addEventListener('intrinsics', (e) => {
       const { intrinsics, source } = e as IntrinsicsEvent;
+      // the worker posts a frame's pose before the estimate it led to: a restart before the
+      // next pose must carry the estimate on
+      s.focalSource = source;
       const label = (tracker.video.srcObject as MediaStream | null)?.getVideoTracks()[0]?.label;
       if (source !== 'estimated' || !label) return;
       if (!firstEstimateNote && firstUsableMs !== null) {
@@ -587,6 +606,17 @@ async function start(): Promise<void> {
       // the focal length in use: the start value, then each change (also a reset)
       const fc = e.stats.focal;
       s.focalSource = fc.source;
+      const cameraLabel = e.stats.camera.label;
+      if (s.camera === null && cameraLabel) {
+        s.camera = cameraLabel;
+        if (otherCamera(s.startCamera, cameraLabel)) {
+          // the lens rule's camera did not open and the default one did: the carried focal
+          // length is another lens's, so the tracker is made again from the prior
+          logEvent(`camera ${cameraLabel} opened, not ${s.startCamera}: made again from the prior`);
+          restartFresh = true;
+          scheduleRestart?.(true);
+        }
+      }
       if (`${fc.fx} ${fc.source}` !== focalKey) {
         focalKey = `${fc.fx} ${fc.source}`;
         logEvent(
@@ -658,8 +688,11 @@ async function start(): Promise<void> {
     const cur = session;
     if (!cur) return;
     const asked = { settings, debug };
-    if ((restartTimer !== null || restartAfterClip) && needsRestartFrom(cur, asked)) {
+    const waiting = restartTimer !== null || restartAfterClip;
+    if (waiting && needsRestartFrom(cur, asked)) {
       panel.status(pendingText(cur, asked, clipping || restartAfterClip));
+    } else if (waiting && restartFresh) {
+      panel.status('another camera opened: restarting the tracker from the prior');
     } else if (cur.restarted && cur.tracker.state === 'starting') {
       panel.status('restarting the tracker…');
     } else if (cur.restarted && cur.tracker.state === 'error') {
@@ -672,7 +705,7 @@ async function start(): Promise<void> {
     restartTimer = null;
     const old = session;
     if (!old) return;
-    if (!needsRestartFrom(old, { settings, debug })) return showRestartStatus();
+    if (!restartWanted(old)) return showRestartStatus();
     if (clipping) {
       restartAfterClip = true;
       return showRestartStatus();
@@ -680,7 +713,11 @@ async function start(): Promise<void> {
     // reopened the way Start opened it (the saved camera, else the library's lens rule): a
     // running track's deviceId would skip the rule and the zoom it sets on iOS
     const deviceId = restore?.camera.deviceId;
-    const k = nextIntrinsics(old, old.tracker.intrinsics, restore?.intrinsics ?? null);
+    const fresh = restartFresh;
+    restartFresh = false;
+    const k = fresh ? null : nextIntrinsics(old, old.tracker.intrinsics, restore?.intrinsics ?? null); // prettier-ignore
+    const savedCamera = restore && saved ? saved.label : null;
+    const startCamera = k ? intrinsicsCamera(old, savedCamera) : null;
     const idBase = old.idBase + old.lastId;
     session = null;
     old.dispose();
@@ -688,7 +725,7 @@ async function start(): Promise<void> {
     last = null;
     exposureStats = null;
     hud.textContent = 'restarting the tracker with the new settings…';
-    const next = openSession({ intrinsics: k, deviceId, idBase, first: false });
+    const next = openSession({ intrinsics: k, startCamera, deviceId, idBase, first: false });
     session = next;
     recorder.addSettings({
       ...next.settings,
@@ -774,7 +811,7 @@ async function start(): Promise<void> {
         flash(clipButton, label, 'Clip');
         if (restartAfterClip) {
           restartAfterClip = false;
-          if (session) scheduleRestart?.(needsRestartFrom(session, { settings, debug }));
+          if (session) scheduleRestart?.(restartWanted(session));
         }
       });
   });
@@ -807,6 +844,7 @@ async function start(): Promise<void> {
   recorder.addSettings({ ...settings, at: performance.now(), fromId: 1, restart: false, debug });
   const firstSession = openSession({
     intrinsics: restore?.intrinsics ?? null,
+    startCamera: restore && saved ? saved.label : null,
     deviceId: restore?.camera.deviceId,
     idBase: 0,
     first: true,

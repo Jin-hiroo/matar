@@ -7,6 +7,10 @@
  *   the running one measured or was given goes on; a tracker that has not
  *   sent a pose yet (its camera is still opening) goes on with what it was
  *   started from, not the prior.
+ * - `intrinsicsCamera`, `otherCamera`: the camera those were measured on
+ *   (its label), so a restart whose camera opens on another lens (the
+ *   library falls back to the default camera when the one its lens rule
+ *   picks does not open) starts again from the prior.
  * - `needsRestartFrom`, `holdEntry`, `pendingText`: a change waits
  *   (RESTART_DEBOUNCE_MS, or until a clip is saved) before the tracker is
  *   made again, so what the tracker runs (the settings it was made with)
@@ -27,8 +31,12 @@ export interface RunningTracker {
   debug: boolean;
   /** the intrinsics it was started from (`TrackerOptions.intrinsics`); null: the prior */
   startIntrinsics: CameraIntrinsics | null;
-  /** the focal-length source of its newest pose event; null before its first */
+  /** the camera `startIntrinsics` were measured on (its label); null: none carried, or unknown */
+  startCamera: string | null;
+  /** the focal-length source of its newest pose or intrinsics event; null before its first */
   focalSource: FocalSource | null;
+  /** its camera's label, from its first pose event; null before it */
+  camera: string | null;
 }
 
 /**
@@ -46,6 +54,24 @@ export function nextIntrinsics(
   if (old.focalSource === null) return old.startIntrinsics;
   if (old.focalSource === 'prior') return saved;
   return inUse ?? old.startIntrinsics;
+}
+
+/** The camera (label) the intrinsics `nextIntrinsics` picks were measured on, by the same rule. */
+export function intrinsicsCamera(
+  old: Pick<RunningTracker, 'startCamera' | 'focalSource' | 'camera'>,
+  savedCamera: string | null,
+): string | null {
+  if (old.focalSource === null) return old.startCamera;
+  if (old.focalSource === 'prior') return savedCamera;
+  return old.camera ?? old.startCamera;
+}
+
+/**
+ * Did a tracker open another camera than the one its start intrinsics were
+ * measured on? Unknown either way (no label): no.
+ */
+export function otherCamera(startCamera: string | null, label: string): boolean {
+  return startCamera !== null && label !== '' && label !== startCamera;
 }
 
 /** Does `next` (from the panel) need a tracker other than `running`? */
