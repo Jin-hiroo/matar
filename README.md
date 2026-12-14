@@ -132,6 +132,14 @@ pose of its own (ms). `?inline` runs without a worker,
 `?debug` adds a thumbnail of the analysed frame, `?bg=video` uploads the `<video>`
 instead of the `VideoFrame`.
 
+**Privacy.** The demo (including the copy hosted from this repository) processes the
+camera picture on your device only. It sends nothing anywhere: no uploads, analytics,
+cookies, third-party scripts or fonts. **Copy report** puts text on your clipboard, and
+**Save recording** and **Clip** write files to your device for you to pass on or not.
+The one thing it keeps is a camera self-calibration (the camera's name and measured
+focal length) in your browser's `localStorage`; clear the site data to remove it. A host
+may still log ordinary page requests, as any web server does.
+
 ## Status
 
 All maths and vision stages are covered by synthetic tests with explicit tolerances
@@ -157,5 +165,8 @@ Contributors (human or AI) start with [CLAUDE.md](CLAUDE.md) and the docs it lin
 
 ## Licence
 
-[Apache-2.0](LICENSE), see [NOTICE](NOTICE). Includes the AprilTag tag36h11 code table
-(BSD-2-Clause, University of Michigan); see [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+Copyright 2026 Jin-hiroo and the matar contributors. Licensed under the
+[Apache License 2.0](LICENSE), see [NOTICE](NOTICE). Includes the AprilTag tag36h11 code
+table (BSD-2-Clause, University of Michigan); see [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES),
+which also covers the test fixtures and the three.js copy in the hosted demo build.
+The `@jinsa/matar` package ships LICENSE, NOTICE and THIRD_PARTY_NOTICES.

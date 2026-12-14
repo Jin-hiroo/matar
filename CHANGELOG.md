@@ -6,6 +6,18 @@ All notable changes to matar. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Licensing: `THIRD_PARTY_NOTICES` now carries the notices for the `apriltag-imgs`
+  test fixtures (BSD-2-Clause) and for three.js (MIT), whose copy in the hosted demo
+  build lost its notice when bundled; `pnpm demo:build` now emits
+  `THIRD_PARTY_NOTICES.txt` next to the demo page.
+
+### Added
+
+- `CONTRIBUTING.md`: contributions are under Apache-2.0 (section 5 of the licence).
+- README: a short privacy statement for the demo, and the copyright line.
+
 ### Added
 
 - Demo report: a `shutter` line fits a rolling shutter to the moving frames, apart

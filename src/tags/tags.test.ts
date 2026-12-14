@@ -12,8 +12,9 @@ import {
 
 /**
  * Official renders from https://github.com/AprilRobotics/apriltag-imgs
- * (BSD-2-Clause, University of Michigan), tag36h11/tag36_11_<id>.png, 10 × 10 px,
- * transcribed as text (1 = white). The outer ring is the white quiet zone.
+ * (BSD-2-Clause, University of Michigan; notice in THIRD_PARTY_NOTICES),
+ * tag36h11/tag36_11_<id>.png, 10 × 10 px, transcribed as text (1 = white).
+ * The outer ring is the white quiet zone.
  */
 const OFFICIAL: Record<number, string[]> = {
   0: [
