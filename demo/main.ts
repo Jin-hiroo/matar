@@ -44,7 +44,8 @@
  * The **Settings** button opens a panel (demo/panel.ts) that changes these
  * and `?debug`/`?outline` while the demo runs, keeping the URL in step: the
  * hold and the outline at once, the rest by stopping the tracker and making
- * a new one on the same camera, from the focal length it had measured. The
+ * a new one (the camera reopened the way Start opened it), from the focal
+ * length it had measured; the panel says what is pending meanwhile. The
  * history line and the recording note each change.
  *
  * The focal length the tracker measures is saved in `localStorage` with the
@@ -238,8 +239,9 @@ if (debug) (window as unknown as { __matar: DebugState }).__matar = dbg;
 
 /**
  * One tracker and what hangs on it. A settings change that the tracker takes
- * as an option stops it and makes a new one on the same camera (`restart`):
- * the renderer, the scene, the report and the recorder stay.
+ * as an option stops it and makes a new one (`restart`, the camera reopened
+ * the way Start opened it): the renderer, the scene, the report and the
+ * recorder stay.
  */
 interface Session extends RunningTracker {
   tracker: Tracker;
