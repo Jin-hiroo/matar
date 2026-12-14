@@ -5,6 +5,8 @@
  * - `clockShift`: the shift (ms) that puts a clip's frames on its session's
  *   display clock, by matching tag corners, with quality gates so a wrong
  *   session or a still clip is rejected instead of reported as a match.
+ * - `clipSettings`: the session's settings entry a clip ran under, and the
+ *   later ones inside it that change what the detector does.
  * - `parseFramePts`, `framePtsMs`: frame times from ffprobe's CSV, one line
  *   per frame, keeping a placeholder for a line that doesn't parse so the
  *   frames after it keep their own times.
@@ -12,7 +14,13 @@
  * Times ms; corners px in the analysed frame (both recordings must be at the
  * same size: corners are compared as they are).
  */
-import type { RecordedFrame } from '../demo/recording.js';
+import {
+  settingsChanges,
+  settingsFor,
+  type RecordedFrame,
+  type RecordedSettings,
+  type Recording,
+} from '../demo/recording.js';
 
 /** shifts tried: ±SHIFT_RANGE_MS in SHIFT_STEP_MS steps */
 export const SHIFT_RANGE_MS = 1000;
@@ -229,6 +237,46 @@ function medianInterval(session: readonly Frame[]): number {
   if (!dts.length) return 1000 / 30;
   dts.sort((a, b) => a - b);
   return dts[dts.length >> 1]!; // `!`: non-empty
+}
+
+/**
+ * How long before the recorder's start (`RecordedClip.startAt`) a clip's
+ * first frame may be, ms: about 320 on the Android test phone, the clock
+ * shift `clockShift` finds. The window for the settings at the clip's start
+ * begins here until the shift is known.
+ */
+export const CLIP_LEAD_MS = 500;
+
+/** Do two settings entries run the detector differently (ROI search, quick pan and its deadline)? */
+function detectorDiffers(a: RecordedSettings, b: RecordedSettings): boolean {
+  if (a.roi !== b.roi || a.quickPan !== b.quickPan) return true;
+  return a.quickPan && (a.quickPanDeadlineMs ?? null) !== (b.quickPanDeadlineMs ?? null);
+}
+
+/**
+ * The session's settings over a clip shown from `fromMs` to `toMs` on the
+ * session's clock: the entry its first session frame ran under (null: no
+ * frame there, or a recording without settings), and the entries in effect
+ * within the clip that run the detector otherwise (a hold change or another
+ * switch does not; a clip may have started under another entry when its
+ * first frame came before it).
+ */
+export function clipSettings(
+  session: { frames: readonly Pick<RecordedFrame, 'id' | 't'>[] } & Pick<Recording, 'settings'>,
+  fromMs: number,
+  toMs: number,
+  atStart?: RecordedSettings | null,
+): { atStart: RecordedSettings | null; changes: RecordedSettings[] } {
+  const inClip = session.frames.filter((f) => f.t >= fromMs && f.t <= toMs);
+  const firstId = inClip[0]?.id;
+  const lastId = inClip.at(-1)?.id;
+  if (firstId === undefined || lastId === undefined)
+    return { atStart: atStart ?? null, changes: [] };
+  const first = settingsFor(session, firstId);
+  const used = atStart === undefined ? first : atStart;
+  if (!used || !first) return { atStart: used, changes: [] };
+  const entries = [first, ...settingsChanges(session, firstId, lastId)];
+  return { atStart: used, changes: entries.filter((e) => detectorDiffers(e, used)) };
 }
 
 /**

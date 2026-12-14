@@ -20,8 +20,9 @@
  * Without `--recording` the board is the demo's and the focal length starts
  * from the prior (or `--fx`, px at the clip's size). The detector switches
  * (`roi`, `quickPan` and its deadline) come from the session (the settings
- * in effect when the clip was recorded, where the session changed them in
- * the demo's settings panel; a warning if they changed during the clip), or
+ * in effect at the clip's first frame, where the session changed them in
+ * the demo's settings panel; a warning if they changed during the clip, a
+ * hold change not counted), or
  * are off without one; `--roi`, `--quickpan` and `--decimate` override them,
  * and the output records which were used (`options`, and `--decimate` in
  * its `page` too).
@@ -48,18 +49,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
 import { demoBoard } from '../demo/board.js';
-import {
-  intrinsicsOf,
-  isRecording,
-  settingsChanges,
-  settingsFor,
-  type Recording,
-} from '../demo/recording.js';
+import { intrinsicsOf, isRecording, type Recording } from '../demo/recording.js';
 import type { CameraIntrinsics, GrayImage } from '../src/types.js';
 import { FrameProcessor } from '../src/worker/process.js';
 import { defaultStages } from '../src/worker/stages.js';
 import { SessionRun } from '../tests/replay/session.js';
-import { clockShift, framePtsMs, parseFramePts } from './clip-align.js';
+import { CLIP_LEAD_MS, clipSettings, clockShift, framePtsMs, parseFramePts } from './clip-align.js';
 
 const { values: args, positionals } = parseArgs({
   allowPositionals: true,
@@ -105,17 +100,13 @@ const board = session?.board ?? demoBoard();
 const byName = session?.clips.find((c) => c.file === basename(clip));
 const taken = byName ?? (session?.clips.length === 1 ? session.clips[0] : undefined);
 const t0 = taken?.startAt ?? 0;
-// the settings in effect over the clip, where the session changed them in the demo's panel
-const clipFrames = taken
-  ? (session?.frames.filter((f) => f.t >= taken.startAt - 1000 && f.t <= taken.stopAt) ?? [])
-  : [];
-const firstId = clipFrames[0]?.id;
-const lastId = clipFrames.at(-1)?.id;
-const atClip = session && firstId !== undefined ? settingsFor(session, firstId) : null;
-const changedDuring =
-  session && firstId !== undefined && lastId !== undefined
-    ? settingsChanges(session, firstId, lastId)
-    : [];
+// the settings in effect at the clip's start, where the session changed them in the demo's
+// panel (its first frame is a few hundred ms before the recorder's start; checked again
+// below on the aligned clip)
+const atClip =
+  session && taken
+    ? clipSettings(session, taken.startAt - CLIP_LEAD_MS, taken.stopAt).atStart
+    : null;
 const sessionInline = session?.options.inline ?? false;
 const roi = onOff(args.roi, 'roi', atClip ? atClip.roi && !sessionInline : (session?.options.roi ?? false)); // prettier-ignore
 const quickPan = onOff(args.quickpan, 'quickpan', atClip ? atClip.quickPan && !sessionInline : (session?.options.quickPan ?? false)); // prettier-ignore
@@ -210,9 +201,16 @@ if (session && taken) {
     notes.push(`not matched with the session: ${shift.reason}${best}; times from the recorder's start, no motion sensor`); // prettier-ignore
     rec.motionSensor = `not aligned with the clip: ${shift.reason}`;
   }
-  if (changedDuring.length) {
+  // over the clip as aligned (else from CLIP_LEAD_MS before the recorder's start): a change
+  // to what the detector does (not the hold) means part of the clip ran otherwise
+  const [from, to] =
+    shift.ok && rec.frames.length
+      ? [rec.frames[0]!.t, rec.frames.at(-1)!.t] // `!`: non-empty
+      : [taken.startAt - CLIP_LEAD_MS, taken.stopAt];
+  const { changes } = clipSettings(session, from, to, atClip);
+  if (changes.length) {
     notes.push(
-      `WARNING: the session's settings changed during the clip (frames ${changedDuring.map((c) => c.fromId).join(', ')}); the clip ran with those at its start`,
+      `WARNING: the session's detector switches changed during the clip (frames ${changes.map((c) => c.fromId).join(', ')}); the clip ran with those at its start`,
     );
   }
 }

@@ -6,7 +6,15 @@
  * and a frame time that doesn't parse keeps its place.
  */
 import { describe, expect, it } from 'vitest';
-import { clockShift, framePtsMs, parseFramePts } from '../../scripts/clip-align.js';
+import type { RecordedSettings } from '../../demo/recording.js';
+import { RECOMMENDED } from '../../demo/settings.js';
+import {
+  CLIP_LEAD_MS,
+  clipSettings,
+  clockShift,
+  framePtsMs,
+  parseFramePts,
+} from '../../scripts/clip-align.js';
 
 /** 8 tags whose corners move with `pos(t)` px (x, y), plus `noise` px of jitter per frame */
 function frameAt(t: number, pos: (t: number) => [number, number], noise = 0, seed = 1) {
@@ -178,6 +186,57 @@ describe('clockShift', () => {
     const { session, clip } = pair(swing, 0);
     const r = clockShift(clip.slice(0, 20), session);
     expect(r).toEqual({ ok: false, reason: expect.stringMatching(/fewer than 30 frames/) });
+  });
+});
+
+describe('clipSettings (review finding 7)', () => {
+  // a session at 30 fps from t = 0 (frame IDs from 1); the clip's recorder starts at 5000 ms
+  const frames = Array.from({ length: 400 }, (_, i) => ({ id: i + 1, t: i * 33.33 }));
+  const entry = (fromId: number, s: Partial<RecordedSettings>): RecordedSettings => ({
+    ...RECOMMENDED,
+    at: 0,
+    fromId,
+    restart: false,
+    ...s,
+  });
+  const idAt = (t: number) => Math.round(t / 33.33) + 1;
+  const startAt = 5000;
+
+  it('takes the entry in effect at the clip start, not one from a second before it', () => {
+    // ROI turned off and the tracker made again 700 ms before the recorder started: the
+    // clip's first frame (about 320 ms before it) already ran with ROI off
+    const settings = [entry(1, {}), entry(idAt(startAt - 700), { roi: false, restart: true })];
+    const r = clipSettings({ frames, settings }, startAt - CLIP_LEAD_MS, startAt + 10_000);
+    expect(r.atStart?.roi).toBe(false);
+    expect(r.changes).toEqual([]);
+  });
+
+  it('warns for a detector change inside the clip, not for a hold change', () => {
+    const hold = entry(idAt(startAt + 2000), { carryMs: 300 });
+    const quiet = clipSettings({ frames, settings: [entry(1, {}), hold] }, startAt - 500, startAt + 8000); // prettier-ignore
+    expect(quiet.changes).toEqual([]);
+    const gravity = entry(idAt(startAt + 3000), { gravity: false, restart: true });
+    expect(clipSettings({ frames, settings: [entry(1, {}), gravity] }, 4500, 13000).changes).toEqual([]); // prettier-ignore
+    const roi = entry(idAt(startAt + 4000), { roi: false, restart: true });
+    const loud = clipSettings({ frames, settings: [entry(1, {}), hold, roi] }, 4500, 13000);
+    expect(loud.changes.map((c) => c.fromId)).toEqual([roi.fromId]);
+    // a deadline counts only while quick pan is on
+    const qp = [entry(1, { quickPan: true }), entry(idAt(6000), { quickPan: true, quickPanDeadlineMs: 20, restart: true })]; // prettier-ignore
+    expect(clipSettings({ frames, settings: qp }, 4500, 13000).changes).toHaveLength(1);
+    const noQp = [entry(1, {}), entry(idAt(6000), { quickPanDeadlineMs: 20, restart: true })];
+    expect(clipSettings({ frames, settings: noQp }, 4500, 13000).changes).toEqual([]);
+  });
+
+  it('checks the aligned clip against the settings it was run with', () => {
+    // run with ROI on (chosen before the shift was known), but the aligned clip starts
+    // after ROI went off: the first entry is flagged
+    const settings = [entry(1, {}), entry(idAt(4600), { roi: false, restart: true })];
+    const used = settings[0]!; // `!`: two entries
+    const r = clipSettings({ frames, settings }, 4680, 12000, used);
+    expect(r.atStart).toBe(used);
+    expect(r.changes.map((c) => c.fromId)).toEqual([idAt(4600)]);
+    // a recording without settings entries: nothing to say
+    expect(clipSettings({ frames }, 4500, 13000)).toEqual({ atStart: null, changes: [] });
   });
 });
 
