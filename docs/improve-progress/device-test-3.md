@@ -340,4 +340,17 @@ moment)` or `pending until the clip is saved: gravity off`, then
 
 ### Checks after the fixes
 
-(to be filled in)
+Run on this PC at `0e6ab37` by the parent session (the fix worker stopped
+at its usage limit before its final run):
+
+- `pnpm typecheck` and `pnpm lint`: clean.
+- `pnpm test`: 531 of 532 passed. The one failure was the same timeout
+  under load as before (`tests/synthetic/shutter-pipeline.test.ts`, "keeps
+  the focal length once it is measured"); run alone, 6 of 6 passed.
+- `pnpm test:e2e`: 21 of 22 passed. The failure was the wobble limit
+  (under 1 px) in "Mode switches the background without a reload", a test
+  from `9463f23` that these commits don't touch, while a review ran on the
+  same PC; run alone it passed (0.86 px).
+- Review of `111f52b..0e6ab37`: `device-test-3-fixreview.md`. Its low
+  finding (the panel a sliver on short screens) is fixed after it: the
+  panel may now reach above the middle, to about three rows (150 px).

@@ -170,14 +170,18 @@ export class SettingsPanel {
    * Just above the bar, its top never above the middle of the visible view
    * (8 px below it): `dvh` where the browser has it (iOS Safari's `vh` is
    * the view with its toolbar hidden, so 50vh reaches above the middle while
-   * the toolbar shows), `vh` before. No floor: on a short screen the panel
-   * scrolls (and lays out in two columns in landscape, index.html).
+   * the toolbar shows), `vh` before. On a short screen it may reach above
+   * the middle, to a floor of about three rows (150 px, less only when the
+   * whole view above the bar is shorter); past that the panel scrolls (and
+   * lays out in two columns in landscape, index.html).
    */
   private place(): void {
     const barH = this.bar.offsetHeight;
+    const h = (vh: string): string =>
+      `max(min(150px, 100${vh} - ${barH + 16}px), 50${vh} - ${barH + 12}px)`;
     this.root.style.bottom = `${barH + 4}px`;
-    this.root.style.maxHeight = `calc(50vh - ${barH + 12}px)`;
-    this.root.style.maxHeight = `calc(50dvh - ${barH + 12}px)`; // left as before where dvh is unknown
+    this.root.style.maxHeight = h('vh');
+    this.root.style.maxHeight = h('dvh'); // left as before where dvh is unknown
   }
 
   private toggle(key: Toggle, on: boolean): void {
