@@ -133,12 +133,15 @@ pose of its own (ms). `?inline` runs without a worker,
 instead of the `VideoFrame`.
 
 **Privacy.** The demo (including the copy hosted from this repository) processes the
-camera picture on your device only. It sends nothing anywhere: no uploads, analytics,
-cookies, third-party scripts or fonts. **Copy report** puts text on your clipboard, and
-**Save recording** and **Clip** write files to your device for you to pass on or not.
-The one thing it keeps is a camera self-calibration (the camera's name and measured
-focal length) in your browser's `localStorage`; clear the site data to remove it. A host
-may still log ordinary page requests, as any web server does.
+camera picture on your device. It does not upload camera images or tracking data, and the
+page loads no analytics, cookies, third-party scripts or fonts. **Copy report** puts text
+on your clipboard, and **Save recording** and **Clip** write files to your device for you
+to pass on or not; the report and recordings include your browser's user agent, screen
+size, the camera's name and the page's URL options. The demo keeps one thing in your
+browser's `localStorage` (`matar-demo-calibration`): the camera's name and the
+calibration measured on it (frame size, focal lengths and principal point). Clear the
+site data to remove it. A host may still log ordinary page requests, as any web server
+does.
 
 ## Status
 
