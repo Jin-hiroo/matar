@@ -12,6 +12,7 @@
  * integers) in the analysed frame; poses `boardFromCamera` (GL camera
  * convention, mm).
  */
+import type { DemoSettings } from './settings.js';
 import type {
   Board,
   CameraIntrinsics,
@@ -89,6 +90,26 @@ export type RecordedMotion = number[];
  */
 export type RecordedExposure = [number, number | null, number | null];
 
+/**
+ * The demo's tracking settings from a frame on (demo/settings.ts): one entry
+ * at Start and one for each change made in the settings panel. A change to a
+ * tracker option stops the tracker and makes a new one on the same camera
+ * (`restart`); frame IDs go on increasing across it, and the new tracker
+ * starts from the focal length the old one had measured (`src` of its first
+ * frame), with no readout and no previous frame. A change to the hold alone
+ * (`carryMs`) needs no restart.
+ */
+export interface RecordedSettings extends DemoSettings {
+  /** when they took effect, ms */
+  at: number;
+  /** the first frame ID analysed under them */
+  fromId: number;
+  /** the tracker was made again here */
+  restart: boolean;
+  /** the `?debug` thumbnail was on (it only adds work in the worker) */
+  debug?: boolean;
+}
+
 /** A camera clip recorded during the session (demo `?clip`). */
 export interface RecordedClip {
   file: string;
@@ -134,7 +155,16 @@ export interface Recording {
      * before 2026-11-13): it stayed visible for as long as the tracker held on
      */
     carryMs?: number;
+    /** scripts/clip-to-recording.ts `--decimate`; absent: the detector's 'auto' */
+    decimate?: 1 | 2 | 'auto';
   };
+  /**
+   * the settings in effect for each part of the session (the first entry may
+   * be older than the frames: what was in use when they start); absent:
+   * recordings before 2026-12-14, whose `options` hold for every frame.
+   * `options` are those of the first frame.
+   */
+  settings?: RecordedSettings[];
   /** `exposure`: what the browser says about it (the report's line); `exposureMs`: the time in use when saved, if reported */
   camera: { label: string; lens: string; exposure: string; exposureMs: number | null };
   /** where the focal length came from (the report's `focal` note) */
@@ -272,6 +302,12 @@ export function isRecording(v: unknown): v is Recording {
     isObject(r.options) &&
     (r.options?.carryMs === undefined ||
       (typeof r.options.carryMs === 'number' && r.options.carryMs >= 0)) &&
+    (r.settings === undefined ||
+      (Array.isArray(r.settings) &&
+        r.settings.every(
+          (x: Partial<RecordedSettings> | null) =>
+            isObject(x) && Number.isFinite(x?.at) && Number.isFinite(x?.fromId),
+        ))) &&
     isObject(r.camera) &&
     isObject(r.board) &&
     Array.isArray(r.board?.tags) &&
@@ -285,4 +321,26 @@ export function isRecording(v: unknown): v is Recording {
         (f.pose === null || (isObject(f.pose) && Array.isArray(f.pose?.m))),
     )
   );
+}
+
+/**
+ * The settings entry a frame ran under: the last one whose `fromId` is at or
+ * before `id`; null for a recording without settings entries.
+ */
+export function settingsFor(rec: Pick<Recording, 'settings'>, id: number): RecordedSettings | null {
+  let found: RecordedSettings | null = null;
+  for (const s of rec.settings ?? []) {
+    if (s.fromId <= id) found = s;
+    else break;
+  }
+  return found ?? rec.settings?.[0] ?? null;
+}
+
+/** The settings entries that start within the frames from `fromId` to `toId` (the first one excluded). */
+export function settingsChanges(
+  rec: Pick<Recording, 'settings'>,
+  fromId: number,
+  toId: number,
+): RecordedSettings[] {
+  return (rec.settings ?? []).filter((s) => s.fromId > fromId && s.fromId <= toId);
 }

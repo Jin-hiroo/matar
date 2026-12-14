@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
-import { isRecording } from '../demo/recording.js';
+import { isRecording, settingsChanges } from '../demo/recording.js';
 import { analyse, formatSummary, recordedView, replayedView } from '../tests/replay/analyse.js';
 import { poseDifference, replay, type ReplayOptions } from '../tests/replay/replay.js';
 
@@ -40,6 +40,21 @@ if (!isRecording(rec)) throw new Error(`${file} is not a matar recording`);
 
 const recorded = recordedView(rec);
 console.log(formatSummary(rec, analyse(rec, recorded), `recording ${basename(file)}`));
+const first = rec.frames[0];
+const last = rec.frames.at(-1);
+const changes = first && last ? settingsChanges(rec, first.id, last.id) : [];
+if (changes.length) {
+  // the replay follows them (tests/replay/replay.ts): a new pipeline at each restart, the hold from its frame
+  const list = changes
+    .map(
+      (c) =>
+        `frame ${c.fromId}${c.restart ? ' (tracker made again)' : ''}: roi ${c.roi ? 'on' : 'off'}, quickpan ${c.quickPan ? 'on' : 'off'}, gyro ${c.gyro ? 'on' : 'off'}, gravity ${c.gravity ? 'on' : 'off'}, exposure ${c.exposureMs === null ? 'auto' : `${c.exposureMs} ms`}, hold ${c.carryMs} ms`,
+    )
+    .join('; ');
+  console.log(
+    `\nWARNING: the session's settings changed in the demo's panel, so its parts ran differently: ${list}. The replay restarts the pipeline where the tracker was made again and follows the hold; --gyro/--gravity apply to every frame.`,
+  );
+}
 if (rec.options.bg === 'live') {
   console.log(
     '\nrecorded in live mode: every render there carried the newest pose on, so "drawn with their own pose" is low above; the replay below draws as frame mode would',

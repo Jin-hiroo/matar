@@ -14,6 +14,7 @@
 import type { Board, PoseEvent } from '../src/types.js';
 import {
   frameRow,
+  settingsFor,
   RECORDING_FORMAT,
   round,
   type RecordedClip,
@@ -21,6 +22,7 @@ import {
   type RecordedFrame,
   type RecordedMotion,
   type RecordedRender,
+  type RecordedSettings,
   type Recording,
 } from './recording.js';
 
@@ -54,6 +56,7 @@ export class Recorder {
   private readonly motion: RecordedMotion[] = [];
   private readonly clips: RecordedClip[] = [];
   private readonly exposures: RecordedExposure[] = [];
+  private readonly settings: RecordedSettings[] = [];
   /** a frame fell out of the window */
   private dropped = false;
   private motionSensor = 'not asked';
@@ -116,9 +119,15 @@ export class Recorder {
     while (this.motion.length && at - this.motion[0]![0]! > RECORD_WINDOW_MS) this.motion.shift();
   };
 
-  /** A pose event that arrived at `at` with the screen at `angleDeg`. */
-  addPose(e: PoseEvent, at: number, angleDeg: number): void {
-    this.frames.push(frameRow(e, at, angleDeg));
+  /**
+   * A pose event that arrived at `at` with the screen at `angleDeg`.
+   * `idBase` is added to its frame ID: the demo's tracker after a restart
+   * counts from 1 again, and a recording's IDs must stay unique.
+   */
+  addPose(e: PoseEvent, at: number, angleDeg: number, idBase = 0): void {
+    const row = frameRow(e, at, angleDeg);
+    row.id += idBase;
+    this.frames.push(row);
     // `!`: length > 0
     while (this.frames.length && at - this.frames[0]!.at > RECORD_WINDOW_MS) {
       this.frames.shift();
@@ -179,6 +188,16 @@ export class Recorder {
     }
   }
 
+  /** The settings from frame `entry.fromId` on (demo/settings.ts), at Start and at each change. */
+  addSettings(entry: RecordedSettings): void {
+    this.settings.push({ ...entry, at: round(entry.at, 1) });
+  }
+
+  /** The settings the oldest frame in the window ran under (null before Start). */
+  firstSettings(): RecordedSettings | null {
+    return settingsFor({ settings: this.settings }, this.frames[0]?.id ?? 0);
+  }
+
   addClip(clip: RecordedClip): void {
     this.clips.push(clip);
   }
@@ -200,7 +219,17 @@ export class Recorder {
       motion: this.motion.slice(),
       clips: this.clips.slice(),
       exposures: this.exposures.slice(),
+      settings: this.settingsInWindow(),
     };
+  }
+
+  /** The settings entries from the one the oldest frame ran under on. */
+  private settingsInWindow(): RecordedSettings[] {
+    const first = this.frames[0]?.id;
+    if (first === undefined) return this.settings.slice();
+    let i = 0;
+    for (let k = 0; k < this.settings.length; k++) if (this.settings[k]!.fromId <= first) i = k; // `!`: k < length
+    return this.settings.slice(i);
   }
 }
 
