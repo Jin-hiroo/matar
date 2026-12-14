@@ -16,6 +16,10 @@
  *   The same name means the same build.
  * - The picker is bundled to `/versions/picker.js`, and a `<script>` for it is
  *   added to every version's index.html.
+ * - THIRD_PARTY_NOTICES.txt, LICENSE.txt and NOTICE.txt (from `--current`) are
+ *   placed next to every version's index.html that doesn't have them: old refs
+ *   have Vite configs of their own that don't emit them, and their bundles
+ *   still contain three.js and the AprilTag table.
  *
  * Usage (from the repo root):
  *   pnpm exec tsx scripts/demo-versions/build.ts [--current <dir>] [--out <dir>] [--verify]
@@ -73,6 +77,20 @@ function viteBuild(cwd: string, base: string, outDir: string): void {
 /** The entry chunk a built index.html loads. */
 function entryOf(dir: string): string | undefined {
   return /assets\/(index-[^"]+\.js)/.exec(readFileSync(join(dir, 'index.html'), 'utf8'))?.[1];
+}
+
+/** The notice files demo/vite.config.ts emits into the current build, and where they come from. */
+const NOTICE_FILES = [
+  ['THIRD_PARTY_NOTICES.txt', 'THIRD_PARTY_NOTICES'],
+  ['LICENSE.txt', 'LICENSE'],
+  ['NOTICE.txt', 'NOTICE'],
+] as const;
+
+/** Copies the notice files from the `current` checkout into a built demo that lacks them. */
+function addNotices(dir: string): void {
+  for (const [name, source] of NOTICE_FILES) {
+    if (!existsSync(join(dir, name))) cpSync(join(current, source), join(dir, name));
+  }
 }
 
 /** Adds the picker's script tag to a built index.html. */
@@ -146,6 +164,7 @@ for (const v of versions) {
   viteBuild(current, '/', site);
   console.log(`/ <- ${current}: ${entryOf(site)}${check(v, entryOf(site))}`);
   addPicker(site);
+  addNotices(site);
 }
 
 for (const v of versions) {
@@ -163,6 +182,7 @@ for (const v of versions) {
   mkdirSync(dir, { recursive: true });
   cpSync(built, dir, { recursive: true });
   addPicker(dir);
+  addNotices(dir);
 }
 
 await build({
