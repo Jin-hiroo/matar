@@ -21,6 +21,13 @@
  * window after Start (`fromStart`) is replayed from the same state the phone
  * began in; a later one differs until the readout is measured again.
  *
+ * Settings changed in the demo's panel during the session (`rec.settings`):
+ * where the tracker was made again (`restart`), the replay starts a new
+ * pipeline, pose filter, motion ring and display from that frame, as the
+ * demo did (from the frame's own intrinsics, no readout, no previous frame);
+ * a changed hold (`carryMs`) applies from its frame on, unless `carryMs` is
+ * given here. The motion options stay those given here for every frame.
+ *
  * Poses are `boardFromCamera` (GL camera convention, mm, column-major); times ms.
  */
 import { PerspectiveCamera, Scene } from 'three';
@@ -28,6 +35,7 @@ import {
   detectionsOf,
   intrinsicsOf,
   mat4Of,
+  settingsFor,
   type RecordedFrame,
   type Recording,
 } from '../../demo/recording.js';
@@ -116,29 +124,34 @@ export function replay(rec: Recording, o: ReplayOptions = {}): ReplayedFrame[] {
       setIds: () => {},
     }),
   };
-  const processor = new FrameProcessor(
-    stages,
-    rec.board,
-    first.src === 'prior' ? null : intrinsicsOf(first),
-    {
+  /** a new pipeline from frame `f` on (the start, or a restart in the demo) */
+  const pipeline = (f: RecordedFrame) =>
+    new FrameProcessor(stages, rec.board, f.src === 'prior' ? null : intrinsicsOf(f), {
       fovPriorDeg: rec.options.fovDeg ?? DEFAULT_FOV_PRIOR_DEG,
       autoFocal: o.autoFocal ?? true,
       rollingShutter: o.rollingShutter ?? rec.options.rollingShutter,
       debug: false,
       motion: o.motion,
-    },
-  );
-  const filter = o.smoothing === false ? null : new OneEuroPoseFilter(o.smoothing ?? {});
-  const ring = o.motion?.gyro || o.motion?.gravity ? new MotionRing(o.motion) : null;
+    });
+  const makeFilter = () =>
+    o.smoothing === false ? null : new OneEuroPoseFilter(o.smoothing ?? {});
+  const makeRing = () => (o.motion?.gyro || o.motion?.gravity ? new MotionRing(o.motion) : null);
+  // the hold the session drew the first frame with (its settings, else its options)
+  const holdAt = (id: number) =>
+    o.carryMs ?? settingsFor(rec, id)?.carryMs ?? rec.options.carryMs ?? Infinity;
+  const makeDisplay = (id: number) => new Display(o.pose ?? rec.options.pose, holdAt(id));
+  let processor = pipeline(first);
+  let filter = makeFilter();
+  let ring = makeRing();
   let nextSample = 0;
   let carrying = false;
   let lost = false;
-  const display = new Display(
-    o.pose ?? rec.options.pose,
-    o.carryMs ?? rec.options.carryMs ?? Infinity,
-  );
+  let display = makeDisplay(first.id);
   const onScreen = shownFrames(rec);
-  const seen = new Set<string>([`${first.w}x${first.h}`]);
+  let seen = new Set<string>([`${first.w}x${first.h}`]);
+  // the settings entries after the one the first frame ran under, in frame order
+  const changes = (rec.settings ?? []).filter((x) => x.fromId > first.id);
+  let nextChange = 0;
   const empty = new Uint8Array(0);
   const info = { path: 'gray' as const, format: null, codedWidth: 0, codedHeight: 0, rotationDeg: 0 }; // prettier-ignore
 
@@ -147,6 +160,22 @@ export function replay(rec: Recording, o: ReplayOptions = {}): ReplayedFrame[] {
   let size = '';
   for (const f of frames) {
     current = f;
+    let restarted = false;
+    while (nextChange < changes.length && changes[nextChange]!.fromId <= f.id) {
+      const c = changes[nextChange++]!; // `!`: bounded by length
+      if (c.restart) restarted = true;
+      else display.setCarry(o.carryMs ?? c.carryMs);
+    }
+    if (restarted) {
+      // the demo made a new tracker here: everything starts again from this frame
+      processor = pipeline(f);
+      filter = makeFilter();
+      ring = makeRing();
+      carrying = lost = false;
+      display = makeDisplay(f.id);
+      seen = new Set([`${f.w}x${f.h}`]);
+      size = '';
+    }
     const key = `${f.w}x${f.h}`;
     if (!seen.has(key)) {
       // a new frame size (the phone turned): start it from what the recording used there
@@ -263,7 +292,7 @@ export class Display {
   /** `carryMs`: hidden once carried on longer than this (the demo's `?carry=`) */
   constructor(
     private readonly kind: 'raw' | 'smoothed',
-    private readonly carryMs = Infinity,
+    private carryMs = Infinity,
   ) {
     const renderer: MatarThreeRenderer = {
       domElement: {
@@ -281,6 +310,11 @@ export class Display {
       background: 'none',
       pose: kind,
     });
+  }
+
+  /** A new hold from the next frame on, ms (the demo's settings panel). */
+  setCarry(ms: number): void {
+    this.carryMs = ms;
   }
 
   /**
