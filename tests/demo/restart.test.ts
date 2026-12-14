@@ -4,7 +4,14 @@
  * (review findings 1 and 2 of device-test-3-review.md).
  */
 import { describe, expect, it } from 'vitest';
-import { holdEntry, needsRestartFrom, nextIntrinsics, pendingText } from '../../demo/restart.js';
+import {
+  holdEntry,
+  intrinsicsCamera,
+  needsRestartFrom,
+  nextIntrinsics,
+  otherCamera,
+  pendingText,
+} from '../../demo/restart.js';
 import { RECOMMENDED, type DemoSettings } from '../../demo/settings.js';
 import type { CameraIntrinsics } from '../../src/types.js';
 
@@ -52,6 +59,28 @@ describe('nextIntrinsics', () => {
     }
     old = { startIntrinsics: start, focalSource: 'estimated' };
     expect(nextIntrinsics(old, measured, null)).toBe(measured);
+  });
+});
+
+describe('the camera a carried focal length belongs to', () => {
+  const wide = 'camera 0, facing back';
+  const tele = 'camera 2, facing back';
+
+  it('follows the same rule as the intrinsics', () => {
+    // measured on its own camera; no pose yet: the camera its start came from
+    expect(intrinsicsCamera({ startCamera: null, focalSource: 'estimated', camera: wide }, null)).toBe(wide); // prettier-ignore
+    expect(intrinsicsCamera({ startCamera: wide, focalSource: null, camera: null }, null)).toBe(wide); // prettier-ignore
+    // on the prior: the saved calibration's camera
+    expect(intrinsicsCamera({ startCamera: null, focalSource: 'prior', camera: tele }, wide)).toBe(wide); // prettier-ignore
+    // provided but the label is unknown: the start's
+    expect(intrinsicsCamera({ startCamera: wide, focalSource: 'provided', camera: null }, null)).toBe(wide); // prettier-ignore
+  });
+
+  it('flags another lens, not an unknown one', () => {
+    expect(otherCamera(wide, tele)).toBe(true);
+    expect(otherCamera(wide, wide)).toBe(false);
+    expect(otherCamera(null, tele)).toBe(false);
+    expect(otherCamera(wide, '')).toBe(false);
   });
 });
 
