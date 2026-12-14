@@ -72,13 +72,19 @@
         color: #eee;
         display: none;
       }
+      /* the settings sheet: just above the bar, never above the middle (demo/panel.ts sets
+         bottom and max-height); clear of the notch in landscape; it scrolls when short */
       #settings {
         position: fixed;
-        right: 8px;
+        right: max(8px, env(safe-area-inset-right));
         bottom: 72px;
-        width: min(320px, calc(100vw - 16px));
+        width: min(
+          340px,
+          calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right))
+        );
         box-sizing: border-box;
         overflow-y: auto;
+        overscroll-behavior: contain;
         padding: 8px 10px;
         background: rgba(0, 0, 0, 0.72);
         border-radius: 10px;
@@ -102,27 +108,37 @@
         grid-template-columns: 1fr 1fr;
         gap: 2px 8px;
       }
+      /* touch targets about 44 px high (Apple's guideline): the rows, the sliders, the buttons */
       #settings .toggles label {
         display: flex;
         align-items: center;
-        min-height: 32px;
+        min-height: 44px;
       }
       #settings input[type='checkbox'] {
         width: 20px;
         height: 20px;
         margin: 0 6px 0 0;
       }
+      /* a slider on one row: its name and value, then the track (iOS moves it only by the thumb) */
       #settings .slider {
-        display: block;
-        margin-top: 6px;
+        display: grid;
+        grid-template-columns: 7.5em 1fr;
+        align-items: center;
+        column-gap: 8px;
+        min-height: 44px;
       }
       #settings .slider .row {
         display: flex;
-        justify-content: space-between;
+        flex-direction: column;
+        line-height: 1.2;
+      }
+      #settings .slider output {
+        color: #ccc;
       }
       #settings input[type='range'] {
         width: 100%;
-        height: 28px;
+        min-width: 0;
+        height: 44px;
         margin: 0;
       }
       #settings input:disabled,
@@ -138,11 +154,45 @@
         flex: 1;
         font-size: 13px;
         padding: 8px 6px;
+        min-height: 44px;
       }
       #settings .status {
         color: #fc6;
         min-height: 1.35em;
         margin-top: 4px;
+      }
+      /* little height left (a phone in landscape): switches and sliders side by side */
+      @media (orientation: landscape) and (max-height: 540px) {
+        #settings {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          grid-template-areas:
+            'head head'
+            'toggles sliders'
+            'presets sliders'
+            'status status';
+          column-gap: 12px;
+          align-items: start;
+          width: min(
+            640px,
+            calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right))
+          );
+        }
+        #settings .head {
+          grid-area: head;
+        }
+        #settings .toggles {
+          grid-area: toggles;
+        }
+        #settings .sliders {
+          grid-area: sliders;
+        }
+        #settings .presets {
+          grid-area: presets;
+        }
+        #settings .status {
+          grid-area: status;
+        }
       }
       #thumb {
         position: fixed;
