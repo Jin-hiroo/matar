@@ -49,7 +49,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
 import { demoBoard } from '../demo/board.js';
-import { intrinsicsOf, isRecording, type Recording } from '../demo/recording.js';
+import {
+  intrinsicsOf,
+  isRecording,
+  type RecordedSettings,
+  type Recording,
+} from '../demo/recording.js';
 import type { CameraIntrinsics, GrayImage } from '../src/types.js';
 import { FrameProcessor } from '../src/worker/process.js';
 import { defaultStages } from '../src/worker/stages.js';
@@ -101,90 +106,65 @@ const byName = session?.clips.find((c) => c.file === basename(clip));
 const taken = byName ?? (session?.clips.length === 1 ? session.clips[0] : undefined);
 const t0 = taken?.startAt ?? 0;
 // the settings in effect at the clip's start, where the session changed them in the demo's
-// panel (its first frame is a few hundred ms before the recorder's start; checked again
-// below on the aligned clip)
-const atClip =
+// panel (its first frame is a few hundred ms before the recorder's start); checked again
+// once the clip is aligned, and the clip processed again if it started under others
+let atClip =
   session && taken
     ? clipSettings(session, taken.startAt - CLIP_LEAD_MS, taken.stopAt).atStart
     : null;
 const sessionInline = session?.options.inline ?? false;
-const roi = onOff(args.roi, 'roi', atClip ? atClip.roi && !sessionInline : (session?.options.roi ?? false)); // prettier-ignore
-const quickPan = onOff(args.quickpan, 'quickpan', atClip ? atClip.quickPan && !sessionInline : (session?.options.quickPan ?? false)); // prettier-ignore
-const quickPanDeadlineMs = quickPan
-  ? atClip
-    ? (atClip.quickPanDeadlineMs ?? undefined)
-    : session?.options.quickPanDeadlineMs
-  : undefined;
+interface Switches {
+  roi: boolean;
+  quickPan: boolean;
+  quickPanDeadlineMs: number | undefined;
+}
+/** The detector switches for the session's settings `at` (null: its options), the command line on top. */
+const switchesFor = (at: RecordedSettings | null): Switches => {
+  const roi = onOff(args.roi, 'roi', at ? at.roi && !sessionInline : (session?.options.roi ?? false)); // prettier-ignore
+  const quickPan = onOff(args.quickpan, 'quickpan', at ? at.quickPan && !sessionInline : (session?.options.quickPan ?? false)); // prettier-ignore
+  const quickPanDeadlineMs = quickPan
+    ? at
+      ? (at.quickPanDeadlineMs ?? undefined)
+      : session?.options.quickPanDeadlineMs
+    : undefined;
+  return { roi, quickPan, quickPanDeadlineMs };
+};
+let sw = switchesFor(atClip);
 if (args.decimate !== undefined && !['1', '2', 'auto'].includes(args.decimate))
   throw new Error('--decimate 1|2|auto');
 const decimate = args.decimate === undefined || args.decimate === 'auto' ? 'auto' : (Number(args.decimate) as 1 | 2); // prettier-ignore
 
 const pts = framePtsMs(probePts(clip));
 const ptsMs = pts.ms;
-let run: SessionRun | null = null;
-let size = '';
-let frames = 0;
-let withPose = 0;
-await decode(clip, (gray) => {
-  if (!run) {
-    size = `${gray.width}×${gray.height}`;
-    const k = startIntrinsics(gray.width, gray.height);
-    const processor = new FrameProcessor(defaultStages, board, k, {
-      fovPriorDeg: fovDeg ?? 68,
-      autoFocal: true,
-      rollingShutter,
-      debug: false,
-      ...(edgeGamma === null ? {} : { edgeGamma }),
-      roi,
-      quickPan,
-      ...(quickPanDeadlineMs === undefined ? {} : { quickPanDeadlineMs }),
-      decimate,
-    });
-    run = new SessionRun(processor, board, session?.options.pose ?? 'raw');
-  }
-  // the frame's time: its presentation time in the clip, else 30 a second
-  const t = t0 + (ptsMs[frames] ?? (frames * 1000) / 30);
-  const result = run.frame(gray, frames, t, t);
-  if (result.pose) withPose++;
-  frames++;
-  if (frames % 30 === 0) process.stdout.write(`\rframe ${frames}`);
-});
-if (!run) throw new Error(`no frame decoded from ${clip}`);
-if (frames !== ptsMs.length) {
-  throw new Error(
-    `ffprobe listed ${ptsMs.length} frames and ffmpeg decoded ${frames}: the frame times would not line up`,
-  );
-}
-
-const rec = (run as SessionRun).recorder.build(
-  {
-    page: `clip ${basename(clip)}${session ? ` of ${session.page}` : ''}${decimate === 'auto' ? '' : `, decimate ${decimate}`}`,
-    device: session?.device ?? 'from a clip',
-    screen: session?.screen ?? size,
-    options: {
-      bg: 'frame',
-      pose: session?.options.pose ?? 'raw',
-      rollingShutter,
-      fovDeg,
-      exposureMs: atClip ? atClip.exposureMs : (session?.options.exposureMs ?? null),
-      edgeGamma,
-      inline: true,
-      roi,
-      quickPan,
-      ...(quickPanDeadlineMs === undefined ? {} : { quickPanDeadlineMs }),
-      decimate,
-    },
-    camera: session?.camera ?? { label: '', lens: 'unknown', exposure: '-', exposureMs: null },
-    calibration: session ? `started from ${basename(args.recording!)}` : 'from the prior', // `!`: session came from it
-    history: '-',
-  },
-  t0 + (ptsMs[frames - 1] ?? (frames * 1000) / 30),
-);
+let result = await processClip(sw);
+let rec = build(result, sw);
 const notes: string[] = [];
 if (pts.missing) notes.push(`${pts.missing} frames without a presentation time placed between their neighbours`); // prettier-ignore
 if (session && taken) {
   if (!byName) notes.push(`assumed to be ${basename(args.recording!)}'s only clip, ${taken.file}`); // `!`: session came from it
-  const shift = clockShift(rec.frames, session.frames);
+  let shift = clockShift(rec.frames, session.frames);
+  if (shift.ok && rec.frames.length) {
+    // the clip as aligned may have started under another settings entry than the one
+    // CLIP_LEAD_MS before the recorder's start: then process it again with that one
+    const from = rec.frames[0]!.t + shift.shiftMs; // `!`: non-empty
+    const to = rec.frames.at(-1)!.t + shift.shiftMs; // `!`: non-empty
+    const aligned = clipSettings(session, from, to, atClip);
+    if (aligned.startDiffers && aligned.atStart) {
+      atClip = aligned.atStart;
+      const again = switchesFor(atClip);
+      if (
+        again.roi !== sw.roi ||
+        again.quickPan !== sw.quickPan ||
+        again.quickPanDeadlineMs !== sw.quickPanDeadlineMs
+      ) {
+        notes.push(`processed again: the aligned clip starts under the session's settings from frame ${atClip.fromId}, not those ${CLIP_LEAD_MS} ms before the recorder's start`); // prettier-ignore
+        sw = again;
+        result = await processClip(sw);
+        rec = build(result, sw);
+        shift = clockShift(rec.frames, session.frames);
+      }
+    }
+  }
   if (shift.ok) {
     shiftTimes(rec, shift.shiftMs);
     notes.push(
@@ -207,18 +187,90 @@ if (session && taken) {
     shift.ok && rec.frames.length
       ? [rec.frames[0]!.t, rec.frames.at(-1)!.t] // `!`: non-empty
       : [taken.startAt - CLIP_LEAD_MS, taken.stopAt];
-  const { changes } = clipSettings(session, from, to, atClip);
+  const { changes } = clipSettings(session, from, to);
   if (changes.length) {
     notes.push(
       `WARNING: the session's detector switches changed during the clip (frames ${changes.map((c) => c.fromId).join(', ')}); the clip ran with those at its start`,
     );
   }
 }
+const { frames, size, withPose } = result;
+const { roi, quickPan } = sw;
 const out = args.out ?? clip.replace(/\.[^.]+$/, '') + '.json';
 writeFileSync(out, JSON.stringify(rec));
 console.log(
   `\r${frames} frames of ${size}, ${withPose} with a pose (roi ${roi ? 'on' : 'off'}, quickPan ${quickPan ? 'on' : 'off'}, decimate ${decimate}) → ${out}${notes.map((n) => `; ${n}`).join('')}${session && !taken ? ` (${basename(args.recording!)} does not list this clip: times start at 0, no motion sensor)` : ''}`, // `!`: as above
 );
+
+/** Every frame of the clip through the detector and the pose pipeline with the switches `s`. */
+async function processClip(
+  s: Switches,
+): Promise<{ run: SessionRun; size: string; frames: number; withPose: number }> {
+  let run: SessionRun | null = null;
+  let size = '';
+  let frames = 0;
+  let withPose = 0;
+  await decode(clip!, (gray) => {
+    // `!`: checked at the top
+    if (!run) {
+      size = `${gray.width}×${gray.height}`;
+      const k = startIntrinsics(gray.width, gray.height);
+      const processor = new FrameProcessor(defaultStages, board, k, {
+        fovPriorDeg: fovDeg ?? 68,
+        autoFocal: true,
+        rollingShutter,
+        debug: false,
+        ...(edgeGamma === null ? {} : { edgeGamma }),
+        roi: s.roi,
+        quickPan: s.quickPan,
+        ...(s.quickPanDeadlineMs === undefined ? {} : { quickPanDeadlineMs: s.quickPanDeadlineMs }),
+        decimate,
+      });
+      run = new SessionRun(processor, board, session?.options.pose ?? 'raw');
+    }
+    // the frame's time: its presentation time in the clip, else 30 a second
+    const t = t0 + (ptsMs[frames] ?? (frames * 1000) / 30);
+    const r = run.frame(gray, frames, t, t);
+    if (r.pose) withPose++;
+    frames++;
+    if (frames % 30 === 0) process.stdout.write(`\rframe ${frames}`);
+  });
+  if (!run) throw new Error(`no frame decoded from ${clip}`);
+  if (frames !== ptsMs.length) {
+    throw new Error(
+      `ffprobe listed ${ptsMs.length} frames and ffmpeg decoded ${frames}: the frame times would not line up`,
+    );
+  }
+  return { run, size, frames, withPose };
+}
+
+/** The recording of a processed clip, on the recorder's clock (moved by the clock shift after). */
+function build(r: { run: SessionRun; size: string; frames: number }, s: Switches): Recording {
+  return r.run.recorder.build(
+    {
+      page: `clip ${basename(clip!)}${session ? ` of ${session.page}` : ''}${decimate === 'auto' ? '' : `, decimate ${decimate}`}`, // `!`: checked at the top
+      device: session?.device ?? 'from a clip',
+      screen: session?.screen ?? r.size,
+      options: {
+        bg: 'frame',
+        pose: session?.options.pose ?? 'raw',
+        rollingShutter,
+        fovDeg,
+        exposureMs: atClip ? atClip.exposureMs : (session?.options.exposureMs ?? null),
+        edgeGamma,
+        inline: true,
+        roi: s.roi,
+        quickPan: s.quickPan,
+        ...(s.quickPanDeadlineMs === undefined ? {} : { quickPanDeadlineMs: s.quickPanDeadlineMs }),
+        decimate,
+      },
+      camera: session?.camera ?? { label: '', lens: 'unknown', exposure: '-', exposureMs: null },
+      calibration: session ? `started from ${basename(args.recording!)}` : 'from the prior', // `!`: session came from it
+      history: '-',
+    },
+    t0 + (ptsMs[r.frames - 1] ?? (r.frames * 1000) / 30),
+  );
+}
 
 /** Moves every time of a recording made here by `ms`. */
 function shiftTimes(r: Recording, ms: number): void {
