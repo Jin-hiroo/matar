@@ -66,7 +66,18 @@ All notable changes to matar. The format follows
   sends what 0.3.0 sent.
 - Worker: an `init`, `board` or `intrinsics` message that fails is answered with an
   `error` (no `frameId`) and the worker goes on; before, a failure could stop the module
-  worker's message queue.
+  worker's message queue. The worker checks the boards of a `board` message again
+  (`checkBoards`) before it takes them, also before the first frame.
+- **The tracker copies the boards it is given.** `createTracker`, `setBoard` and
+  `setBoards` keep deep-frozen copies of each board's data (`family`; each tag's `id`,
+  `centerMm`, `sizeMm`, `rotationDeg`), made when they are called; `tracker.boards`
+  and `PoseEventBoard.board` return those copies, not the app's objects, and fields
+  other than the data aren't kept. Editing a board object afterwards changes nothing; to
+  track an edited board, pass it again (it is a new board unless its data equals a
+  tracked one's, which keeps its copy and filter).
+- Board checks are stricter: `family` must be a string (an array holding a name used to
+  pass), and every tag needs a finite geometry (`centerMm` two finite numbers, `sizeMm`
+  finite and > 0, `rotationDeg` finite); otherwise `'invalid-boards'`.
 
 ### Migration from 0.3
 
@@ -82,10 +93,15 @@ needs no change. These break at compile time:
 - **Building a `PoseEvent` or `MatarThreeUpdate` by hand**: add `boards` (one
   `{ index: 0, board, pose, smoothed }` entry for one board), and `reference: 0`,
   `boards` and `placements` to an update. `MatarThree` still accepts an event without
-  `boards` at run time (board 0 only).
+  `boards` at run time (board 0 only), and a tracker without `boards`.
+- **Comparing `tracker.boards` or `PoseEventBoard.board` with your own board objects**
+  by identity: they are the tracker's copies now. Compare by content, or keep the copies.
 
 ### Fixed
 
+- A board change made in a `grab` listener no longer drops the result of the frame
+  being grabbed (it is sent after the change, for the new boards). Only a frame already
+  in flight is dropped.
 - Licensing: `THIRD_PARTY_NOTICES` now carries the notices for the `apriltag-imgs`
   test fixtures (BSD-2-Clause), and for three.js and Vite's runtime helpers (MIT),
   whose copies in the hosted demo build lost their notices when bundled;

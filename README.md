@@ -154,7 +154,10 @@ board not tracked; `update().boards` says which boards the indices mean, if you 
 them). Each `'pose'` event carries every board's pose in `e.boards`; `e.pose` and
 `e.smoothed` stay board 0's, so code written for one board keeps working.
 `tracker.setBoards(boards)` changes the boards and keeps what it knows about the ones
-that stay; `setBoard(board)` starts afresh, as in 0.3. Upgrading code that implements
+that stay; `setBoard(board)` starts afresh, as in 0.3. The tracker keeps frozen copies
+of the boards it is given (`tracker.boards` and `e.boards[i].board` are those copies):
+editing your board objects later changes nothing until you pass them again. Upgrading
+code that implements
 `Tracker` or reads `options.board`: see the migration note in the
 [CHANGELOG](CHANGELOG.md).
 
