@@ -70,6 +70,12 @@ describe('checkBoards', () => {
     expect(tooMany.code).toBe('too-many-boards');
     expect(tooMany.boards).toEqual([8]);
     expect(() => checkBoards(many.slice(0, MAX_BOARDS))).not.toThrow();
+    // the count is checked first: a bad board inside a list too long is still too many
+    const tooManyWithNull = [...many];
+    tooManyWithNull[1] = null as unknown as Board;
+    const first = thrown(() => checkBoards(tooManyWithNull));
+    expect(first.code).toBe('too-many-boards');
+    expect(first.boards).toEqual([8]);
     expect(thrown(() => checkBoards([])).code).toBe('invalid-boards');
   });
 
@@ -546,5 +552,20 @@ describe('tracker with several boards', () => {
       tags: [{ id: { toString: null }, centerMm: [0, 0], sizeMm: 32, rotationDeg: 0 }],
     } as unknown as Board;
     expect(thrown(() => createTracker({ board: odd }, env)).code).toBe('invalid-boards');
+    // a large preallocated tag list is rejected without copying every slot
+    const big = { family: 'tag36h11', tags: new Array(1_000_000) } as Board;
+    const e = thrown(() => createTracker({ boards: [board(1), big] }, env));
+    expect(e.code).toBe('invalid-boards');
+    expect(e.boards).toEqual([1]);
+  });
+
+  it("a tag list with its own `map` is copied as data, not through that `map`", () => {
+    const { env } = harness();
+    const b = board(1, 2);
+    Object.defineProperty(b.tags, 'map', { value: null });
+    const t = createTracker({ board: b }, env);
+    const copy = t.boards[0]!;
+    expect(copy.tags).toEqual(board(1, 2).tags);
+    expect(Object.isFrozen(copy.tags)).toBe(true);
   });
 });
