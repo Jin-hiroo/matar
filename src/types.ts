@@ -77,7 +77,9 @@ export interface Board {
  * - `'overlapping-ids'`: a tag ID is on more than one board;
  * - `'mixed-families'`: the boards don't all use one tag family;
  * - `'too-many-boards'`: more than `MAX_BOARDS` (8);
- * - `'invalid-boards'`: no board, or both `board` and `boards` given.
+ * - `'invalid-boards'`: no board, both `board` and `boards` given, an
+ *   unknown family, a board without tags, or a tag ID that isn't an integer
+ *   ID of the family (`ids`: those IDs).
  */
 export type BoardsErrorCode =
   'overlapping-ids' | 'mixed-families' | 'too-many-boards' | 'invalid-boards';
@@ -305,7 +307,11 @@ export type MainToWorker =
       options: WorkerOptions;
     }
   | {
-      /** new boards (`setBoards`); `board` and `boards` as in `init` */
+      /**
+       * new boards. With `boards` (`setBoards`, any number of boards): a
+       * board the same as before keeps its state. Without (`setBoard`, and
+       * matar 0.3.0): `board` only, and everything starts afresh (§6.5)
+       */
       type: 'board';
       board: Board;
       boards?: readonly Board[];
@@ -457,18 +463,33 @@ export interface CameraExposure {
   readonly asking: boolean;
 }
 
-export interface TrackerOptions {
+/** `TrackerOptions` with one board (as in matar 0.3.0) */
+export interface SingleBoardOptions extends TrackerOptionsBase {
+  /** the board to track */
+  board: Board;
+  boards?: never;
+}
+
+/** `TrackerOptions` with several boards (§6.5) */
+export interface MultiBoardOptions extends TrackerOptionsBase {
+  board?: never;
   /**
-   * the board to track; exactly one of `board` and `boards` is given
-   * (otherwise `createTracker` throws a `BoardsError`, `'invalid-boards'`)
+   * the boards to track at once, 1 to `MAX_BOARDS` (8): one tag family, no
+   * tag ID on two boards (`createTracker` throws a `BoardsError` otherwise).
+   * Each gets its own pose (`PoseEvent.boards`, in this order).
    */
-  board?: Board;
-  /**
-   * several boards to track at once (§6.5), 1 to `MAX_BOARDS` (8): one tag
-   * family, no tag ID on two boards (`createTracker` throws a `BoardsError`
-   * otherwise). Each gets its own pose (`PoseEvent.boards`, in this order).
-   */
-  boards?: readonly Board[];
+  boards: readonly Board[];
+}
+
+/**
+ * Exactly one of `board` and `boards`: giving both or neither is a type
+ * error (and `createTracker` throws a `BoardsError`, `'invalid-boards'`, for
+ * untyped callers).
+ */
+export type TrackerOptions = SingleBoardOptions | MultiBoardOptions;
+
+/** Everything in `TrackerOptions` but the boards. */
+export interface TrackerOptionsBase {
   /** created if omitted: playsinline, muted, kept in the DOM (1 × 1 px, opacity 0) */
   video?: HTMLVideoElement;
   camera?: {
@@ -552,6 +573,12 @@ export interface TrackerStats {
 export interface PoseEventBoard {
   /** the board's index in the tracker's boards (`Tracker.boards`) */
   readonly index: number;
+  /**
+   * the board this entry is about: the object in `Tracker.boards` when the
+   * frame was solved. After `setBoards` the indices may name other boards;
+   * this doesn't change (`matar/three` follows boards by it, §7.4)
+   */
+  readonly board: Board;
   /**
    * this frame's raw estimate of the board's pose, from that board's tags
    * only (`usedTagIds` and `rejectedTagIds` are IDs of this board); null if
@@ -643,14 +670,21 @@ export interface Tracker extends EventTarget {
   /** asks for the camera; call from a user gesture */
   start(): Promise<void>;
   stop(): void;
-  /** `setBoards([board])` */
+  /**
+   * Tracks this one board from the next frame on, starting afresh as in
+   * matar 0.3.0: its pose filter, the IPPE choice and the focal keyframes are
+   * reset even if it is the board tracked before (`setBoards([board])` keeps
+   * them for the same board). Throws a `BoardsError` (and changes nothing)
+   * for a board that can't be tracked.
+   */
   setBoard(board: Board): void;
   /**
    * Tracks these boards from the next frame on (§6.5). A board whose family
    * and tag list are the same as one tracked before (at any index) keeps its
    * pose filter; the others start afresh. The focal self-calibration is kept
-   * while at least one board is kept. Throws a `BoardsError` (and changes
-   * nothing) for boards that can't be tracked together.
+   * while at least one board is kept. Throws a `BoardsError` for boards
+   * that can't be tracked together; then, and if posting them to the worker
+   * throws, nothing changes.
    */
   setBoards(boards: readonly Board[]): void;
   addEventListener<K extends keyof TrackerEventMap>(

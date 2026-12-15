@@ -14,7 +14,10 @@
  *   (`createPoseFilter`, with the loss hold, §5.6), detections, intrinsics and
  *   stats. With several boards (§6.5) each has its own filter and its own entry
  *   in `PoseEvent.boards`; `pose` and `smoothed` are board 0's. `setBoards`
- *   keeps the filter of a board that is the same as before (`matchBoards`).
+ *   keeps the filter of a board that is the same as before (`matchBoards`);
+ *   `setBoard` resets it, as in matar 0.3.0. Both post the new boards first
+ *   (data fields only, `boardData`) and change the tracker's state only once
+ *   that succeeded, so a throw leaves the tracker and the worker as they were.
  * - Lifecycle (§6.4): hidden page or muted track → `paused`; visible and
  *   unmuted → `running`, re-acquiring the camera if the track ended meanwhile.
  * - `camera.maxExposureMs` (§6.1): `EXPOSURE_SETTLE_MS` after each camera
@@ -320,26 +323,42 @@ class TrackerImpl extends EventTarget implements Tracker {
   }
 
   setBoard(board: Board): void {
-    this.setBoards([board]);
+    // as in matar 0.3.0: the filter, the IPPE `previous` and the focal keyframes
+    // start afresh even for the same board (a `board` message without `boards`)
+    this.changeBoards([board], false);
   }
 
   setBoards(boards: readonly Board[]): void {
-    checkBoards(boards); // throws before anything changes
-    const next = Object.freeze([...boards]);
-    // a board the same as before (any index) keeps its filter (§6.5)
-    const match = matchBoards(this._boards, next);
-    const before = this.filters;
-    this.filters = match.map((m) => (m >= 0 ? (before[m] ?? null) : this.newFilter()));
-    this._boards = next;
-    this.staleUpTo = this.frameId; // a frame in flight is solved for the old boards
-    this.port?.postMessage({ type: 'board', ...this.boardFields() });
+    this.changeBoards(boards, true);
   }
 
-  /** the boards as the worker takes them (§6.3): board 0, and all of them when there are more */
+  /**
+   * `keep`: a board the same as before (any index) keeps its filter (§6.5).
+   * Everything that can throw (the check, building and posting the message)
+   * comes before the first change.
+   */
+  private changeBoards(boards: readonly Board[], keep: boolean): void {
+    checkBoards(boards);
+    const next = Object.freeze([...boards]);
+    const match = keep ? matchBoards(this._boards, next) : next.map(() => -1);
+    const before = this.filters;
+    const filters = match.map((m) => (m >= 0 ? (before[m] ?? null) : this.newFilter()));
+    const board = boardData(next[0]!); // `!`: checkBoards: at least one
+    this.port?.postMessage(
+      keep ? { type: 'board', board, boards: next.map(boardData) } : { type: 'board', board },
+    );
+    // posted: commit (setBoard: every filter above is a new one)
+    this.filters = filters;
+    this._boards = next;
+    this.staleUpTo = this.frameId; // a frame in flight is solved for the old boards
+  }
+
+  /** the boards as `init` takes them (§6.3): board 0, and all of them when there are more */
   private boardFields(): { board: Board; boards?: readonly Board[] } {
     const b = this._boards;
     // `!`: there is always a board (checkBoards)
-    return b.length > 1 ? { board: b[0]!, boards: b } : { board: b[0]! };
+    const board = boardData(b[0]!);
+    return b.length > 1 ? { board, boards: b.map(boardData) } : { board };
   }
 
   // ---------------------------------------------------------------------------
@@ -592,11 +611,13 @@ class TrackerImpl extends EventTarget implements Tracker {
       for (const f of this.filters) f?.reset(); // new orientation: the old poses aren't comparable
     }
     // one filter per board (§6.5); `poses` is absent with one board
-    const poses = msg.poses ?? [msg.pose];
+    const list = this._boards;
+    const poses = msg.poses;
     const boards: PoseEventBoard[] = this.filters.map((f, index) => {
-      const pose = poses[index] ?? null;
+      const pose = (poses ? poses[index] : index === 0 ? msg.pose : null) ?? null;
       const raw = pose?.boardFromCamera ?? null;
-      return { index, pose, smoothed: f ? f.update(raw, t) : raw };
+      // `!`: one filter per board
+      return { index, board: list[index]!, pose, smoothed: f ? f.update(raw, t) : raw };
     });
     const first = boards[0];
     const cam = this.camera;
@@ -786,4 +807,21 @@ class TrackerImpl extends EventTarget implements Tracker {
     if (cause !== undefined) fields.cause = cause;
     this.dispatchEvent(Object.assign(new Event('error'), fields) as TrackerErrorEvent);
   }
+}
+
+/**
+ * A board's data fields only (family; each tag's ID, centre, size and
+ * rotation), for the worker: an app's board may carry more (methods, DOM
+ * nodes) that a structured clone rejects or copies for nothing.
+ */
+function boardData(b: Board): Board {
+  return {
+    family: b.family,
+    tags: b.tags.map((t) => ({
+      id: t.id,
+      centerMm: [t.centerMm[0], t.centerMm[1]],
+      sizeMm: t.sizeMm,
+      rotationDeg: t.rotationDeg,
+    })),
+  };
 }
