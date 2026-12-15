@@ -206,21 +206,34 @@ function isTagShape(t: unknown): boolean {
  * A deep-frozen copy of a board's data fields: `family`, and per tag `id`,
  * `centerMm`, `sizeMm`, `rotationDeg` (anything else, e.g. an app's own
  * fields, is left out). A malformed board gives a copy `checkBoards`
- * rejects: a missing tag, or a centre that isn't an array of exactly two
- * values (`[x, y, z]`, `{ 0: x, 1: z }`), gets a centre of NaN, never a pair
- * taken from it. It doesn't throw on plain data (fields that read without
- * throwing), and doesn't call the tag list's own `map`.
+ * rejects: a centre that isn't an array of exactly two values (`[x, y, z]`,
+ * `{ 0: x, 1: z }`) gets a centre of NaN, never a pair taken from it, and a
+ * tag list with a missing or non-object tag becomes `INVALID_TAGS` (copying
+ * stops there, so a preallocated `new Array(100000)` costs nothing). It
+ * doesn't throw on plain data (fields that read without throwing), and
+ * doesn't call the tag list's own `map`.
  */
 export function snapshotBoard(b: Board): Board {
   const src = b as Partial<Board> | null | undefined;
   const tags: unknown = src?.tags;
   return Object.freeze({
     family: src?.family as string,
-    tags: Array.isArray(tags)
-      ? Object.freeze(Array.from({ length: tags.length }, (_, j) => snapshotTag(tags[j])))
-      : (tags as readonly BoardTag[]),
+    tags: Array.isArray(tags) ? snapshotTags(tags) : (tags as readonly BoardTag[]),
   });
 }
+
+function snapshotTags(tags: readonly unknown[]): readonly BoardTag[] {
+  const out: BoardTag[] = [];
+  for (let j = 0; j < tags.length; j++) {
+    const t = tags[j];
+    if (typeof t !== 'object' || t === null) return INVALID_TAGS;
+    out.push(snapshotTag(t));
+  }
+  return Object.freeze(out);
+}
+
+/** a tag list `checkBoards` rejects (a tag with no ID or geometry) */
+const INVALID_TAGS: readonly BoardTag[] = Object.freeze([snapshotTag(undefined)]);
 
 function snapshotTag(t: unknown): BoardTag {
   const s = t as Partial<BoardTag> | null | undefined;
