@@ -1,8 +1,9 @@
 /**
  * The tracker with several boards (ARCHITECTURE.md §6.5): the rules a list of
  * boards must meet (`BoardsError`), the worker messages, one pose filter per
- * board in `PoseEvent.boards`, and `setBoards` keeping the filters of boards
- * that didn't change (R5).
+ * board in `PoseEvent.boards`, `setBoards` keeping the filters of boards
+ * that didn't change (R5), `setBoard` resetting as in matar 0.3.0, and a
+ * board change that fails changing nothing.
  */
 import { describe, expect, it } from 'vitest';
 import { FakeMediaDevices } from '../camera/__tests__/fake-media.js';
@@ -15,6 +16,7 @@ import type {
   Mat4,
   MainToWorker,
   PoseEvent,
+  TrackerOptions,
   WorkerToMain,
 } from '../types.js';
 import type { WorkerPort } from '../worker/port.js';
@@ -75,6 +77,23 @@ describe('checkBoards', () => {
     expect(() => checkBoards([board(1, 1), board(2), board()])).not.toThrow();
   });
 
+  it('tag IDs outside the family and unknown families are rejected before the worker sees them', () => {
+    const bad = thrown(() => checkBoards([board(1, 2), board(587, 3), board(-1, 1.5)]));
+    expect(bad.code).toBe('invalid-boards');
+    expect(bad.ids).toEqual([-1, 1.5, 587]);
+    expect(bad.boards).toEqual([1, 2]);
+    expect(bad.message).toMatch(/0…586/);
+    expect(() => checkBoards([board(0, 586)])).not.toThrow();
+    const unknown = thrown(() => checkBoards([{ ...board(1), family: 'tag99h1' }]));
+    expect(unknown.code).toBe('invalid-boards');
+    expect(unknown.message).toMatch(/tag99h1/);
+    const noList = thrown(() =>
+      checkBoards([board(1), { family: 'tag36h11' } as unknown as Board]),
+    );
+    expect(noList.code).toBe('invalid-boards');
+    expect(noList.boards).toEqual([1]);
+  });
+
   it('sameBoard / matchBoards compare family and the whole tag list', () => {
     const a = board(1, 2);
     expect(sameBoard(a, { family: 'tag36h11', tags: a.tags.map((t) => ({ ...t })) })).toBe(true);
@@ -93,7 +112,11 @@ describe('checkBoards', () => {
 class FakePort extends EventTarget implements WorkerPort {
   readonly kind = 'module' as const;
   readonly sent: MainToWorker[] = [];
+  /** `board` messages throw, as a structured clone of a board it can't copy does */
+  failBoards = false;
   postMessage(msg: MainToWorker): void {
+    if (this.failBoards && msg.type === 'board') throw new Error('DataCloneError');
+    structuredClone(msg); // what a worker port does with it
     this.sent.push(msg);
     if (msg.type === 'init') queueMicrotask(() => this.reply({ type: 'ready' }));
   }
@@ -173,10 +196,14 @@ function harness() {
 describe('tracker with several boards', () => {
   it('createTracker takes exactly one of board and boards and checks the boards', () => {
     const { env } = harness();
-    expect(thrown(() => createTracker({}, env)).code).toBe('invalid-boards');
-    expect(thrown(() => createTracker({ board: board(1), boards: [board(2)] }, env)).code).toBe(
+    expect(thrown(() => createTracker({} as unknown as TrackerOptions, env)).code).toBe(
       'invalid-boards',
     );
+    expect(
+      thrown(() =>
+        createTracker({ board: board(1), boards: [board(2)] } as unknown as TrackerOptions, env),
+      ).code,
+    ).toBe('invalid-boards');
     const e = thrown(() => createTracker({ boards: [board(1, 2), board(2, 3)] }, env));
     expect(e.code).toBe('overlapping-ids');
     expect(e.ids).toEqual([2]);
@@ -185,7 +212,7 @@ describe('tracker with several boards', () => {
     expect(t.boards.map((b) => b.tags[0]?.id)).toEqual([1, 2]);
   });
 
-  it('sends the boards to the worker; one board as before', async () => {
+  it('sends the boards to the worker: setBoards with boards, setBoard (a reset) with board only', async () => {
     const h = harness();
     const a = board(1);
     const b = board(2);
@@ -193,8 +220,9 @@ describe('tracker with several boards', () => {
     await t.start();
     expect(h.worker.sent[0]).toMatchObject({ type: 'init', board: a, boards: [a, b] });
     t.setBoards([b]);
-    expect(h.worker.sent.at(-1)).toEqual({ type: 'board', board: b });
+    expect(h.worker.sent.at(-1)).toEqual({ type: 'board', board: b, boards: [b] });
     t.setBoard(a);
+    expect(h.worker.sent.at(-1)).toEqual({ type: 'board', board: a });
     expect(t.boards).toEqual([a]);
     t.stop();
   });
@@ -231,7 +259,8 @@ describe('tracker with several boards', () => {
       h.worker.result(frame, frame * 33, poses);
       return events.at(-1)!;
     };
-    for (let i = 0; i < 10; i++) step([pose(0, [1]), pose(0, [2])]);
+    // distinct histories: a at x = 0, b at x = 100
+    for (let i = 0; i < 10; i++) step([pose(0, [1]), pose(100, [2])]);
     // a frame goes out; then b moves to index 0 (an equal copy), a is replaced by c
     frame++;
     h.video.tick(frame * 33);
@@ -239,11 +268,88 @@ describe('tracker with several boards', () => {
     // the frame in flight was solved for the old boards: dropped
     h.worker.result(frame, frame * 33, [pose(5, [1]), pose(5, [2])]);
     expect(events).toHaveLength(10);
-    const e = step([pose(10, [2]), pose(10, [7])]);
-    // b's filter has history: it lags behind the 10 mm step; c's is new
-    expect(e.boards[0]?.smoothed?.[12]).toBeGreaterThan(0);
-    expect(e.boards[0]?.smoothed?.[12]).toBeLessThan(10);
-    expect(e.boards[1]?.smoothed?.[12]).toBe(10);
+    // b has no pose in this frame: its own filter holds 100 (a's would hold 0, a new one null)
+    let e = step([null, pose(10, [7])]);
+    expect(e.boards[0]?.smoothed?.[12]).toBe(100);
+    expect(e.boards[0]?.board).toBe(t.boards[0]);
+    expect(e.boards[1]?.smoothed?.[12]).toBe(10); // c's is new: no lag
+    e = step([pose(110, [2]), pose(10, [7])]);
+    expect(e.boards[0]?.smoothed?.[12]).toBeGreaterThan(100); // b's history: lags the step
+    expect(e.boards[0]?.smoothed?.[12]).toBeLessThan(110);
+    t.stop();
+  });
+
+  it('setBoard resets as in matar 0.3.0, even for the same board; setBoards([same]) keeps it', async () => {
+    for (const reset of [true, false]) {
+      const h = harness();
+      const a = board(1, 2);
+      const t = createTracker({ board: a }, h.env);
+      const events: PoseEvent[] = [];
+      t.addEventListener('pose', (e) => events.push(e));
+      await t.start();
+      for (let f = 1; f <= 5; f++) {
+        h.video.tick(f * 33);
+        h.worker.result(f, f * 33, [pose(5, [1, 2])]);
+      }
+      expect(events.at(-1)?.smoothed?.[12]).toBe(5);
+      const copy: Board = { family: a.family, tags: a.tags.map((tag) => ({ ...tag })) };
+      if (reset) t.setBoard(copy);
+      else t.setBoards([copy]);
+      expect(h.worker.sent.at(-1)).toEqual(
+        reset ? { type: 'board', board: copy } : { type: 'board', board: copy, boards: [copy] },
+      );
+      h.video.tick(6 * 33);
+      h.worker.result(6, 6 * 33, [null]);
+      // reset: a new filter has nothing to hold; kept: it holds the last pose
+      expect(events.at(-1)?.smoothed?.[12] ?? null).toBe(reset ? null : 5);
+      t.stop();
+    }
+  });
+
+  it('a board change the port rejects changes nothing: boards, filters, the frame in flight', async () => {
+    const h = harness();
+    const a = board(1);
+    const b = board(2);
+    const t = createTracker({ boards: [a, b] }, h.env);
+    const events: PoseEvent[] = [];
+    t.addEventListener('pose', (e) => events.push(e));
+    await t.start();
+    for (let f = 1; f <= 5; f++) {
+      h.video.tick(f * 33);
+      h.worker.result(f, f * 33, [pose(0, [1]), pose(100, [2])]);
+    }
+    h.video.tick(6 * 33); // frame 6 in flight
+    h.worker.failBoards = true;
+    const before = t.boards;
+    const sent = h.worker.sent.length;
+    expect(() => t.setBoards([board(3), a])).toThrow(/DataCloneError/);
+    expect(() => t.setBoard(board(3))).toThrow(/DataCloneError/);
+    expect(t.boards).toBe(before);
+    expect(h.worker.sent).toHaveLength(sent);
+    // the frame in flight is still for these boards: delivered, each to its own filter
+    h.worker.result(6, 6 * 33, [null, null]);
+    const e = events.at(-1)!;
+    expect(e.frameId).toBe(6);
+    expect(e.boards.map((x) => x.board)).toEqual([a, b]);
+    expect(e.boards.map((x) => x.smoothed?.[12])).toEqual([0, 100]);
+    t.stop();
+  });
+
+  it("only the boards' data goes to the worker (an app's extra fields could not be cloned)", async () => {
+    const h = harness();
+    const a = Object.assign(board(1), { label: 'mat', onTap: () => undefined });
+    const t = createTracker({ board: a }, h.env);
+    await t.start();
+    expect(h.worker.sent[0]).toMatchObject({ type: 'init', board: board(1) });
+    expect(Object.keys((h.worker.sent[0] as { board: Board }).board)).toEqual(['family', 'tags']);
+    const b = Object.assign(board(2), { render() {} });
+    t.setBoards([b, board(3)]);
+    expect(h.worker.sent.at(-1)).toEqual({
+      type: 'board',
+      board: board(2),
+      boards: [board(2), board(3)],
+    });
+    expect(t.boards[0]).toBe(b); // the tracker keeps the app's objects
     t.stop();
   });
 

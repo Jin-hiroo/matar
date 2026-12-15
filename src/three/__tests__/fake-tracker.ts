@@ -2,7 +2,10 @@
  * Test double of the `Tracker` interface (src/types.ts) for `matar/three`
  * tests, in Node (vitest) and in the browser fixture (tests/e2e/three). It
  * dispatches `grab` and `pose` events shaped like `GrabEvent` / `PoseEvent`;
- * poses are `boardFromCamera` (GL, mm, column-major). Not part of the build.
+ * poses are `boardFromCamera` (GL, mm, column-major). Its boards start as
+ * FAKE_BOARDS (one tag each, ID = index); `setBoard`/`setBoards` replace
+ * them, and each event's `PoseEventBoard.board` is the board at that index
+ * when it is dispatched (or the one given). Not part of the build.
  */
 import type {
   Board,
@@ -16,6 +19,17 @@ import type {
   TrackerState,
   TrackerStats,
 } from '../../types.js';
+
+/** Board i: one 40 mm tag with ID i (so boards made the same way are the same board). */
+export function fakeBoard(i: number, xMm = 0): Board {
+  return {
+    family: 'tag36h11',
+    tags: [{ id: i, centerMm: [xMm, 0], sizeMm: 40, rotationDeg: 0 }],
+  };
+}
+
+/** The fake tracker's boards until `setBoards` */
+export const FAKE_BOARDS: readonly Board[] = Array.from({ length: 8 }, (_, i) => fakeBoard(i));
 
 const STATS: TrackerStats = {
   fps: 30,
@@ -44,9 +58,13 @@ export class FakeTracker extends EventTarget implements Tracker {
 
   async start(): Promise<void> {}
   stop(): void {}
-  boards: readonly Board[] = [];
-  setBoard(_board: Board): void {}
-  setBoards(_boards: readonly Board[]): void {}
+  boards: readonly Board[] = FAKE_BOARDS;
+  setBoard(board: Board): void {
+    this.boards = [board];
+  }
+  setBoards(boards: readonly Board[]): void {
+    this.boards = [...boards];
+  }
 
   /** Number of listeners per type (to check `dispose`). */
   readonly listeners = new Map<string, number>();
@@ -114,13 +132,18 @@ export class FakeTracker extends EventTarget implements Tracker {
       timestampMs?: number;
       dtMs?: number | null;
       detections?: readonly TagDetection[];
+      /** the entries' boards (default: `this.boards`, then FAKE_BOARDS) */
+      boards?: readonly Board[];
     } = {},
   ): void {
     this.intrinsics = intrinsics;
     const timestampMs = opts.timestampMs ?? frameId * (1000 / 30);
     const dtMs = opts.dtMs ?? null;
+    const list = opts.boards ?? this.boards;
     const boards: PoseEventBoard[] = entries.map((b, index) => ({
       index,
+      // `!`: FAKE_BOARDS has 8, as many as a tracker's boards
+      board: list[index] ?? FAKE_BOARDS[index]!,
       pose: b.raw
         ? {
             boardFromCamera: b.raw,
