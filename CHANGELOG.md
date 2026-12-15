@@ -11,28 +11,34 @@ All notable changes to matar. The format follows
 ### Added
 
 - **Several boards at once** (ARCHITECTURE.md §6.5, §7.4). `createTracker({ boards })`
-  tracks up to `MAX_BOARDS` (8) boards, and `tracker.setBoards(boards)` changes them
-  (`setBoard(b)` is `setBoards([b])`). The boards share one tag family and no tag ID;
-  otherwise `createTracker` and `setBoards` throw a `BoardsError` (`name` `'MatarError'`)
-  whose `code` is `'overlapping-ids'` (with the shared `ids` and the `boards` holding
-  them), `'mixed-families'`, `'too-many-boards'` or `'invalid-boards'`. The worker
-  decodes the union of the boards' IDs and solves one pose per board from that board's
-  tags only, so its `usedTagIds` and `rejectedTagIds` hold only its own IDs; the focal
-  self-calibration and the rolling-shutter estimate take the pose with the most tags.
-  `PoseEvent.boards` has `{ index, pose, smoothed }` per board, each with its own filter;
-  `PoseEvent.pose` and `.smoothed` stay board 0's, so single-board apps see no change.
-  `setBoards` keeps the filter of every board whose tag list is unchanged (at any index),
-  and the focal self-calibration while any board is kept.
+  tracks up to `MAX_BOARDS` (8) boards, and `tracker.setBoards(boards)` changes them.
+  The boards share one tag family and no tag ID, and every ID must be one of the family;
+  otherwise `createTracker`, `setBoards` and `setBoard` throw a `BoardsError` (`name`
+  `'MatarError'`) whose `code` is `'overlapping-ids'` (with the shared `ids` and the
+  `boards` holding them), `'mixed-families'`, `'too-many-boards'` or `'invalid-boards'`.
+  A change that throws (also when posting it to the worker fails) changes nothing. The
+  worker decodes the union of the boards' IDs and solves one pose per board from that
+  board's tags only, so its `usedTagIds` and `rejectedTagIds` hold only its own IDs; the
+  focal self-calibration and the rolling-shutter estimate take the pose with the most
+  inlier tags, and the focal viewing-direction rule compares views of one board only.
+  `PoseEvent.boards` has `{ index, board, pose, smoothed }` per board, each with its own
+  filter; `PoseEvent.pose` and `.smoothed` stay board 0's, so single-board apps see no
+  change. `setBoards` keeps the filter of every board whose tag list is unchanged (at any
+  index), and the focal self-calibration while any board is kept. `setBoard(board)`
+  still starts everything afresh, as in 0.3.0.
 - `pickTagIds(family, count, seed, exclude)`: the first `count` IDs of the seed's
   permutation of the family that aren't in `exclude`, for boards with disjoint IDs. An
   empty `exclude` (the default) gives exactly the IDs of 0.3.0.
 - `matar/three`: `reference: 'first' | 'most-tags'` picks the board whose frame is the
   world: board 0 (the default, as before) or the board seen with the most tags, switched
-  to when another has had more tags for 3 frames in a row or at once when it is lost (a
-  switch ends the motion, so nothing is extrapolated across two boards).
-  `update()` also returns `reference` and `placements`: per board `referenceFromBoard` in
-  metres, to put each board's content under a node, smoothed heavily (a running mean that
-  restarts after a jump of 20 mm or 5° lasting 3 frames).
+  to when one other board has had more tags for 3 frames in a row or at once when it is
+  lost (a switch ends the motion, so nothing is extrapolated across two boards). Boards
+  are followed by identity through `setBoards`, not by index.
+  `update()` also returns `reference`, `boards` and `placements`: per board
+  `referenceFromBoard` in metres, to put each board's content under a node, smoothed
+  heavily (a running mean that restarts after a jump of 20 mm or 5° lasting 3 frames).
+- `matar/three`: a gap of more than 250 ms, and a frame whose result the tracker dropped,
+  end the motion (no extrapolation across them).
 - Demo: `?boards=2` (up to 4) prints and tracks several demo boards at once, a cube on
   each.
 - `CONTRIBUTING.md`: contributions are under Apache-2.0 by default (section 5 of the
@@ -51,15 +57,32 @@ All notable changes to matar. The format follows
 
 ### Changed
 
-- `setBoard(board)` with a board equal to the one tracked (same family and tag list) now
-  keeps its pose filter, its last pose for the IPPE choice and the focal keyframes;
-  before, every `setBoard` reset them. A different board resets them as before.
-- Types (`src/types.ts`): `TrackerOptions.board` is optional (exactly one of `board` and
-  `boards`); `Tracker` gains `boards` and `setBoards` (a custom `Tracker` implementation,
-  such as a test double, needs them); `PoseEvent` gains `boards`; `MatarThreeUpdate` gains
-  `reference` and `placements`. The worker messages `init` and `board` carry `boards`,
-  and `result` carries `poses`, only with several boards: the single-board protocol is
-  unchanged.
+- Types (`src/types.ts`): `TrackerOptions` is a union, `SingleBoardOptions` (`board`)
+  or `MultiBoardOptions` (`boards`), both extending `TrackerOptionsBase`: giving both or
+  neither is a type error. `Tracker` gains `boards` and `setBoards`; `PoseEvent` gains
+  `boards` (`PoseEventBoard`); `MatarThreeUpdate` gains `reference`, `boards` and
+  `placements`. The worker messages `init` and `board` carry `boards`, and `result`
+  carries `poses`, only with several boards (and `board` from `setBoards`): `setBoard`
+  sends what 0.3.0 sent.
+- Worker: an `init`, `board` or `intrinsics` message that fails is answered with an
+  `error` (no `frameId`) and the worker goes on; before, a failure could stop the module
+  worker's message queue.
+
+### Migration from 0.3
+
+Code that only calls `createTracker({ board, ... })`, `setBoard` and reads pose events
+needs no change. These break at compile time:
+
+- **Reading `options.board` from a `TrackerOptions` value**: `board` is optional in the
+  union. Type your own options as `SingleBoardOptions`, or narrow:
+  `const board = 'board' in opts && opts.board ? opts.board : opts.boards[0]`.
+- **Implementing `Tracker`** (a test double, a wrapper): add `boards` and
+  `setBoards(boards)`; for one board, `boards = [board]` and `setBoards` may call your
+  `setBoard`.
+- **Building a `PoseEvent` or `MatarThreeUpdate` by hand**: add `boards` (one
+  `{ index: 0, board, pose, smoothed }` entry for one board), and `reference: 0`,
+  `boards` and `placements` to an update. `MatarThree` still accepts an event without
+  `boards` at run time (board 0 only).
 
 ### Fixed
 

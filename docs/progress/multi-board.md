@@ -40,20 +40,21 @@ merge, no PR (the parent thread opens it after a review).
 - **Worker protocol stays compatible**: `init` and `board` keep `board`
   (board 0) and add `boards` only with several boards; `result` keeps `pose`
   (board 0's) and adds `poses` only with several. So no existing test changed.
+  (Round 1: a `board` message from `setBoards` now always has `boards`;
+  one without is `setBoard`'s reset, as 0.3.0 sent it.)
 - **"Same board" (R5)** means the same family and the same tag list (IDs,
   centres, sizes, rotations, in order), matched at any index: removing a
   board keeps the others' filters even though their indices shift. A board
   with the same IDs but moved tags is a new board.
-- **Behaviour change**: `setBoard(b)` with a board equal to the current one
-  now keeps the filter, `previous` and focal keyframes (R5 applied to one
-  board). It still drops the result of a frame in flight and restarts the
-  rolling-shutter motion (keeps the readout), as before. In the CHANGELOG
-  under Changed.
+- **~~Behaviour change~~ (reverted in round 1, review #5)**: `setBoard(b)`
+  resets the filter, `previous` and the focal keyframes even for an equal
+  board, exactly as 0.3.0; only `setBoards` keeps equal boards (R5).
 - **Focal / shutter feed (item 3)**: the pose fitted to the most tags; the
   first board on a tie.
 - **R1 hysteresis** counts pose events (every event, shown or not) in which
-  any other tracked board has strictly more `usedTagIds` than the reference;
-  the third in a row switches to the one with the most then. "The reference
+  another tracked board has strictly more `usedTagIds` than the reference.
+  (Round 1, review #10: per challenger; the same board must lead 3 in a row,
+  see below.) "The reference
   has no pose" is read as "not tracked" (`smoothed === null`): a frame without
   a raw pose but within the loss hold doesn't switch, or the reference would
   flicker on every frame missing a pose. With every board lost the reference
@@ -104,3 +105,44 @@ merge, no PR (the parent thread opens it after a review).
   time out at 30 s; it passes alone.
 - No Codex review was run from this thread (children start no subagents);
   the parent thread does it before opening the PR.
+
+## Review fixes, round 1 (Codex review of c1b4942, 2026-12-15)
+
+The review is `matar-v04-codex-review-1.md` in the thread-batch folder; the
+parent's decisions were followed. Each finding, and where it was fixed:
+
+| #   | Finding                                          | Fixed in                        | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --- | ------------------------------------------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | another board inherits motion/reference by index | 29d736a                         | Boards followed by identity: `PoseEventBoard.board` (b4bda38) per event, remapped with `matchBoards`; another board at the reference index is a change of reference; a removed reference with nothing tracked gives `reference: null`. `MatarThreeUpdate.boards` added so apps know what the indices mean.                                                                                                                                                                                              |
+| 2   | replacement drawn on the old sheet               | 29d736a                         | Placement histories move with their board; unmatched (replacement) boards start empty. Matched boards that only moved index keep their history (see "Differs" below).                                                                                                                                                                                                                                                                                                                                   |
+| 3   | throwing setBoards splits main and worker        | b4bda38                         | Check, build filters and message (data fields only, `boardData`), post, then commit. Tested with a port that throws, a frame in flight, the getter and filter history.                                                                                                                                                                                                                                                                                                                                  |
+| 4   | dropped stale result shortens the motion clock   | 29d736a                         | Chosen: restart prediction on a sequence gap (frame ID > last + 1 while `dtMs` is given). Why: `stats.shutter.dtMs` keeps its documented meaning (the worker's own step); a gap only happens on a dropped stale result, a worker `error` or a `fallback`, all rare; the restart costs one frame of extrapolation; carrying the interval would need the tracker to rewrite a camera statistic or a new field. Without `dtMs` the timestamp step already spans the gap. Tested with real non-null `dtMs`. |
+| 5   | equal-board setBoard no longer resets            | 0c2e60c, b4bda38                | `setBoard` = 0.3.0 reset in tracker and worker (a `board` message without `boards`); `setBoards` keeps. Both pinned on populated histories (tracker filter hold; worker `previous` and focal reset). Docs no longer call it an alias.                                                                                                                                                                                                                                                                   |
+| 6   | motion gap leaves the old placement mean         | 29d736a                         | A step over 250 ms ends the motion before `place`: samples, hysteresis and placement means cleared. Tested with a 500 ms stall and a moved sheet.                                                                                                                                                                                                                                                                                                                                                       |
+| 7   | demo recordings mix coordinate systems           | 706cd29                         | Cheap fix: board 0's tags only, board 0's own visibility, camera = inverse(placements[0]) times the camera (held while board 0 isn't placed). Unit test for the tag filter.                                                                                                                                                                                                                                                                                                                             |
+| 8   | focal directions compared across board frames    | 8601816                         | Shared estimate; separation rule within one board (object or `sameBoard`); acceptance needs 3 keyframes of one board. The worker keeps a kept board's object. Fixed-camera, turned-boards test (fails without the fix).                                                                                                                                                                                                                                                                                 |
+| 9   | malformed ID can stop the worker                 | 0c2e60c, b4bda38                | `checkBoards` checks the family and ID range synchronously; the worker's detector takes the IDs before anything changes; the host answers failed control messages with `error` and never rejects; `main.ts` also catches. Test: a valid frame after a rejected change, through a promise-chained host.                                                                                                                                                                                                  |
+| 10  | alternating challengers switch after one win     | 29d736a                         | Per-challenger streak, reset on a new leader, on a switch and at every end of motion (restart, pause, gap, loss). Stated in the option's doc comment and §7.4.                                                                                                                                                                                                                                                                                                                                          |
+| 11  | non-finite sample poisons a placement            | 29d736a                         | Non-finite or non-rigid samples ignored (and break a jump run); the first sample is copied. Tests: invalid first samples, recovery, loss and reacquisition, a rotation-only 8° jump.                                                                                                                                                                                                                                                                                                                    |
+| 12  | jump counter spans missing observations          | 29d736a                         | A frame without either raw pose clears the jump run, keeps the mean. Tested with the gap on either side.                                                                                                                                                                                                                                                                                                                                                                                                |
+| 13  | single-board TS consumers                        | b4bda38, docs                   | Accepted break, CHANGELOG "Migration from 0.3". `TrackerOptions` = `SingleBoardOptions` or `MultiBoardOptions`; both/neither is a type error. Fixtures in `src/tracker/options-types.test.ts` (`@ts-expect-error`, run by `pnpm typecheck`).                                                                                                                                                                                                                                                            |
+| 14  | tests that pass with the behaviour removed       | b4bda38, 29d736a, a4dbcdb       | Distinct filter histories with a retained hold; an older ring slot shown after a newer reference-changing event; placement noise as RMS over 120 frames after warm-up; the pan requires placements whenever both raw poses exist, on both sides of the switch.                                                                                                                                                                                                                                          |
+| 15  | worker test can't tell detections from inliers   | 0c2e60c, a4dbcdb                | Fake with rejected IDs, failed solves and corner-moving correction: best by inliers, the exact pose, board and corrected tags, a tie, a null solve. The synthetic test checks each board's used + rejected IDs are exactly its decoded tags (a rejection itself is pinned in the unit test).                                                                                                                                                                                                            |
+| 16  | decoder cost text, singleton arrays              | 0c2e60c, b4bda38, 29d736a, docs | ARCHITECTURE §6.5 now says decoding scans 4 codes per ID per quad (64 for one 16-tag board, 512 for eight). Worker and tracker no longer build singleton arrays for one board; the trust check takes the event for board 0. Published arrays stay new per event. No benchmark added.                                                                                                                                                                                                                    |
+
+**Differs from the decisions given:**
+
+- "Replacement or reordered boards start with empty placement history": a
+  replacement board starts empty, but a board that only moved to another
+  index keeps its own history (it is the same board, matched by tag list).
+  Starting it empty would also be safe, but would throw away a converged
+  mean for no reason, and "track boards by identity" is the stated goal; no
+  board ever inherits another board's history. Easy to change in
+  `MatarThree.follow` if wanted.
+- #4: restart on a gap, not carrying the interval (see the table).
+- `checkBoards` still accepts a board with an empty tag list (0.3.0 did, and
+  tracker tests build one); it rejects a `tags` that isn't an array.
+- `PoseEventBoard.board` and `MatarThreeUpdate.boards` are new public fields,
+  added for #1/#2 (the event-level snapshot the review suggested).
+
+**Checks after round 1**: see the next section.
