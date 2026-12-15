@@ -114,6 +114,24 @@ describe('checkBoards', () => {
     expect(noList.boards).toEqual([1]);
   });
 
+  it('a missing board or tag slot, and a tag ID that is not a number, are invalid-boards', () => {
+    // eslint-disable-next-line no-sparse-arrays
+    const missingBoard = thrown(() => checkBoards([board(1), , board(2)] as Board[]));
+    expect(missingBoard.code).toBe('invalid-boards');
+    expect(missingBoard.boards).toEqual([1]);
+    const missingTag = thrown(() =>
+      checkBoards([board(1), { family: 'tag36h11', tags: new Array(1) } as Board]),
+    );
+    expect(missingTag.code).toBe('invalid-boards');
+    expect(missingTag.boards).toEqual([1]);
+    // an object ID that can't even be turned into a string
+    const odd = { ...board(9).tags[0]!, id: { toString: null } as unknown as number };
+    const notNumber = thrown(() => checkBoards([board(1), { family: 'tag36h11', tags: [odd] }]));
+    expect(notNumber.code).toBe('invalid-boards');
+    expect(notNumber.boards).toEqual([1]);
+    expect(notNumber.ids).toEqual([]);
+  });
+
   it('sameBoard / matchBoards compare family and the whole tag list', () => {
     const a = board(1, 2);
     expect(sameBoard(a, { family: 'tag36h11', tags: a.tags.map((t) => ({ ...t })) })).toBe(true);
@@ -465,5 +483,68 @@ describe('tracker with several boards', () => {
     expect(t.boards).toBe(before);
     expect(h.worker.sent).toHaveLength(sent);
     t.stop();
+  });
+
+  it('a missing board slot ([a, , b]) is rejected when created and while running, changing nothing', async () => {
+    const h = harness();
+    const a = board(1);
+    const b = board(2);
+    // eslint-disable-next-line no-sparse-arrays
+    const sparse = [a, , b] as Board[];
+    const created = thrown(() => createTracker({ boards: sparse }, h.env));
+    expect(created.code).toBe('invalid-boards');
+    expect(created.boards).toEqual([1]);
+    const t = createTracker({ boards: [a, b] }, h.env);
+    const events: PoseEvent[] = [];
+    t.addEventListener('pose', (e) => events.push(e));
+    await t.start();
+    h.video.tick(33);
+    h.worker.result(1, 33, [pose(0, [1]), pose(100, [2])]);
+    h.video.tick(2 * 33); // frame 2 in flight
+    const before = t.boards;
+    const sent = h.worker.sent.length;
+    const e = thrown(() => t.setBoards(sparse));
+    expect(e.code).toBe('invalid-boards');
+    expect(e.boards).toEqual([1]);
+    expect(t.boards).toBe(before);
+    expect(t.boards).toHaveLength(2);
+    expect(h.worker.sent).toHaveLength(sent);
+    // the frame in flight is still for these boards, and is delivered
+    h.worker.result(2, 2 * 33, [pose(1, [1]), pose(101, [2])]);
+    expect(events.at(-1)?.frameId).toBe(2);
+    expect(events.at(-1)?.boards.map((x) => x.pose?.boardFromCamera[12])).toEqual([1, 101]);
+    t.stop();
+  });
+
+  it('a centre that is not exactly [x, z] is rejected, not cut down to two values', () => {
+    const { env } = harness();
+    const withCentre = (centerMm: unknown) =>
+      ({
+        family: 'tag36h11',
+        tags: [{ id: 5, centerMm, sizeMm: 32, rotationDeg: 0 }],
+      }) as unknown as Board;
+    for (const centre of [[10, 20, 30], { 0: 10, 1: 20 }, [10]]) {
+      const created = thrown(() => createTracker({ boards: [board(1), withCentre(centre)] }, env));
+      expect(created.code).toBe('invalid-boards');
+      expect(created.boards).toEqual([1]);
+    }
+    const t = createTracker({ board: board(1) }, env);
+    const set = thrown(() => t.setBoards([board(1), withCentre([10, 20, 30])]));
+    expect(set.code).toBe('invalid-boards');
+    expect(thrown(() => t.setBoard(withCentre({ 0: 10, 1: 20 }))).code).toBe('invalid-boards');
+    expect(t.boards.map((x) => x.tags[0]?.id)).toEqual([1]);
+  });
+
+  it('tags with a missing slot or an ID that is not a number throw invalid-boards, not a TypeError', () => {
+    const { env } = harness();
+    const holey = { family: 'tag36h11', tags: new Array(1) } as Board;
+    expect(thrown(() => createTracker({ boards: [board(1), holey] }, env)).code).toBe(
+      'invalid-boards',
+    );
+    const odd = {
+      family: 'tag36h11',
+      tags: [{ id: { toString: null }, centerMm: [0, 0], sizeMm: 32, rotationDeg: 0 }],
+    } as unknown as Board;
+    expect(thrown(() => createTracker({ board: odd }, env)).code).toBe('invalid-boards');
   });
 });

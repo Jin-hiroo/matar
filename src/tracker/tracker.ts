@@ -51,7 +51,13 @@ import {
   type MediaDevicesLike,
   type OpenedCamera,
 } from '../camera/index.js';
-import { boardsError, checkBoards, matchBoards, snapshotBoard } from '../board/boards.js';
+import {
+  boardsError,
+  checkBoards,
+  matchBoards,
+  MAX_BOARDS,
+  snapshotBoard,
+} from '../board/boards.js';
 import { currentPlatform, type Platform } from '../camera/platform.js';
 import { createPoseFilter } from '../pose/index.js';
 import type {
@@ -825,9 +831,12 @@ class TrackerImpl extends EventTarget implements Tracker {
  * Deep-frozen copies of the boards' data fields (`snapshotBoard`): what the
  * tracker checks, sends and hands out. An app's board may carry more
  * (methods, DOM nodes) that a structured clone rejects, and may be changed by
- * the app later. A list that isn't an array is passed on for `checkBoards`
- * to reject.
+ * the app later. Every index is copied (`map` would keep a missing slot,
+ * `[a, , b]`, as a hole): a missing board's copy is no board, which
+ * `checkBoards` rejects. A list that isn't an array, or is too long, is
+ * passed on as it is for `checkBoards` to reject.
  */
 function snapshots(boards: readonly Board[]): Board[] {
-  return Array.isArray(boards) ? boards.map(snapshotBoard) : (boards as Board[]);
+  if (!Array.isArray(boards) || boards.length > MAX_BOARDS) return boards as Board[];
+  return Array.from({ length: boards.length }, (_, i) => snapshotBoard(boards[i] as Board));
 }

@@ -9,7 +9,8 @@
  *   with the IDs and board indices involved. The tracker runs it before the
  *   worker sees the boards, and the worker again before it takes them.
  * - `snapshotBoard(board)`: a deep-frozen copy of a board's data fields
- *   (family; each tag's ID, centre, size, rotation), never throwing, so that
+ *   (family; each tag's ID, centre, size, rotation), not throwing on plain
+ *   data and keeping malformed data malformed, so that
  *   `checkBoards` judges, and everything after uses, data the caller can no
  *   longer change.
  * - `sameBoard(a, b)`: same family and the same tag list (IDs, centres, sizes,
@@ -73,27 +74,29 @@ export function checkBoards(boards: readonly Board[]): void {
   if (!Array.isArray(boards) || boards.length === 0) {
     throw boardsError('invalid-boards', 'boards: give at least one board');
   }
+  if (boards.length > MAX_BOARDS) {
+    const extra = Array.from({ length: boards.length - MAX_BOARDS }, (_, i) => MAX_BOARDS + i);
+    throw boardsError(
+      'too-many-boards',
+      `boards: at most ${MAX_BOARDS} boards are tracked together (got ${boards.length})`,
+      [],
+      extra,
+    );
+  }
+  // every index, not forEach: a missing slot ([a, , b]) is no board either
   const notBoards: number[] = [];
-  boards.forEach((b: unknown, i) => {
+  for (let i = 0; i < boards.length; i++) {
+    const b: unknown = boards[i];
     if (typeof b !== 'object' || b === null || typeof (b as Board).family !== 'string') {
       notBoards.push(i);
     }
-  });
+  }
   if (notBoards.length) {
     throw boardsError(
       'invalid-boards',
       `boards: boards ${notBoards.join(', ')} aren't boards (an object with a family name and tags)`,
       [],
       notBoards,
-    );
-  }
-  if (boards.length > MAX_BOARDS) {
-    const extra = boards.map((_, i) => i).slice(MAX_BOARDS);
-    throw boardsError(
-      'too-many-boards',
-      `boards: at most ${MAX_BOARDS} boards are tracked together (got ${boards.length})`,
-      [],
-      extra,
     );
   }
   const family = boards[0]?.family;
@@ -117,12 +120,12 @@ export function checkBoards(boards: readonly Board[]): void {
   }
   const noTags: number[] = [];
   boards.forEach((b, i) => {
-    if (!Array.isArray(b.tags) || !b.tags.every(isTagShape)) noTags.push(i);
+    if (!isTagList(b.tags)) noTags.push(i);
   });
   if (noTags.length) {
     throw boardsError(
       'invalid-boards',
-      `boards: the tags of boards ${noTags.join(', ')} aren't a list of tags with a finite centre [x, z], size > 0 and rotation`,
+      `boards: the tags of boards ${noTags.join(', ')} aren't a list of tags with a numeric ID, a finite centre [x, z], size > 0 and rotation`,
       [],
       noTags,
     );
@@ -173,10 +176,22 @@ export function checkBoards(boards: readonly Board[]): void {
   }
 }
 
+/** every index, not `every`: a missing slot (`new Array(1)`) is no tag */
+function isTagList(tags: unknown): boolean {
+  if (!Array.isArray(tags)) return false;
+  for (let j = 0; j < tags.length; j++) if (!isTagShape(tags[j])) return false;
+  return true;
+}
+
+/**
+ * The ID only has to be a number here (so the error lists numbers, never
+ * coerces an object): the range check after this names the bad ones.
+ */
 function isTagShape(t: unknown): boolean {
   if (typeof t !== 'object' || t === null) return false;
-  const { centerMm: c, sizeMm, rotationDeg } = t as BoardTag;
+  const { id, centerMm: c, sizeMm, rotationDeg } = t as BoardTag;
   return (
+    typeof id === 'number' &&
     Array.isArray(c) &&
     c.length === 2 &&
     Number.isFinite(c[0]) &&
@@ -190,27 +205,32 @@ function isTagShape(t: unknown): boolean {
 /**
  * A deep-frozen copy of a board's data fields: `family`, and per tag `id`,
  * `centerMm`, `sizeMm`, `rotationDeg` (anything else, e.g. an app's own
- * fields, is left out). Never throws: a malformed board gives a malformed
- * copy for `checkBoards` to reject.
+ * fields, is left out). A malformed board gives a copy `checkBoards`
+ * rejects: a missing tag, or a centre that isn't an array of exactly two
+ * values (`[x, y, z]`, `{ 0: x, 1: z }`), gets a centre of NaN, never a pair
+ * taken from it. It doesn't throw on plain data (fields that read without
+ * throwing), and doesn't call the tag list's own `map`.
  */
 export function snapshotBoard(b: Board): Board {
   const src = b as Partial<Board> | null | undefined;
-  const tags = src?.tags;
+  const tags: unknown = src?.tags;
   return Object.freeze({
     family: src?.family as string,
     tags: Array.isArray(tags)
-      ? Object.freeze(
-          tags.map((t: Partial<BoardTag> | null | undefined) => {
-            const c = t?.centerMm;
-            return Object.freeze({
-              id: t?.id as number,
-              centerMm: Object.freeze([c?.[0], c?.[1]]) as unknown as BoardTag['centerMm'],
-              sizeMm: t?.sizeMm as number,
-              rotationDeg: t?.rotationDeg as number,
-            });
-          }),
-        )
-      : (tags as unknown as readonly BoardTag[]),
+      ? Object.freeze(Array.from({ length: tags.length }, (_, j) => snapshotTag(tags[j])))
+      : (tags as readonly BoardTag[]),
+  });
+}
+
+function snapshotTag(t: unknown): BoardTag {
+  const s = t as Partial<BoardTag> | null | undefined;
+  const c: unknown = s?.centerMm;
+  const pair: unknown[] = Array.isArray(c) && c.length === 2 ? [c[0], c[1]] : [NaN, NaN];
+  return Object.freeze({
+    id: s?.id as number,
+    centerMm: Object.freeze(pair) as unknown as BoardTag['centerMm'],
+    sizeMm: s?.sizeMm as number,
+    rotationDeg: s?.rotationDeg as number,
   });
 }
 

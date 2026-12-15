@@ -296,6 +296,9 @@ describe('FrameProcessor with several boards', () => {
     expect(() => p.setBoard({ family: ['tag36h11'], tags: [] } as unknown as Board)).toThrow(
       /aren't boards/,
     );
+    // a missing slot, after a frame (the groups were built for two boards)
+    // eslint-disable-next-line no-sparse-arrays
+    expect(() => p.setBoards([board(1), , board(10)] as Board[])).toThrow(/boards 1 aren't boards/);
     // the detector's refusal
     expect(() => p.setBoards([board(1), board(500)])).toThrow(/out of range/);
     expect(f.calls.focalResets).toBe(0);
@@ -353,10 +356,22 @@ describe('FrameProcessor with several boards', () => {
     // straight to the worker, past the tracker's checks: an ID outside the family
     await host({ type: 'board', board: board(587) });
     await host({ type: 'board', board: board(2), boards: [board(2), board(588)] });
+    // a missing slot survives a structured clone: the worker's check rejects it too
+    // eslint-disable-next-line no-sparse-arrays
+    const sparse = structuredClone([board(2), , board(3)]) as Board[];
+    expect(1 in sparse).toBe(false);
+    await host({ type: 'board', board: board(2), boards: sparse });
     f.see([1]);
     await host(frame(1));
     await host(frame(2));
-    expect(posted.map((m) => m.type)).toEqual(['ready', 'error', 'error', 'result', 'result']);
+    expect(posted.map((m) => m.type)).toEqual([
+      'ready',
+      'error',
+      'error',
+      'error',
+      'result',
+      'result',
+    ]);
     // the frames were solved for board(1), the board before the rejected changes
     expect(f.calls.ids[0]).toEqual([1]);
     expect(f.calls.poses.map((c) => c.ids)).toEqual([[1], [1]]);
