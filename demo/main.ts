@@ -31,7 +31,9 @@
  * with `bg=live`),
  * `?boards=2` (2 to 4: track that many demo boards at once, each printed on
  * its own page, a cube on each; `MatarThree` with `reference: 'most-tags'`;
- * the HUD, report and recording follow board 0),
+ * the HUD, report and recording follow board 0: the recording keeps board
+ * 0's tags, its visibility, and the camera in its frame through
+ * `placements[0]`),
  * `?fresh` (forget the saved calibration). The focal length the tracker
  * measures is saved in `localStorage` with the camera's label; the next
  * Start opens that camera and begins from it (`TrackerOptions.intrinsics`),
@@ -53,11 +55,14 @@ import {
   Group,
   LineBasicMaterial,
   LineSegments,
+  Matrix4,
   Mesh,
   MeshBasicMaterial,
   MeshNormalMaterial,
   PerspectiveCamera,
+  Quaternion,
   Scene,
+  Vector3,
   WebGLRenderer,
 } from 'three';
 import { boardSvg, boardTagCornersMm } from '../src/board/index.js';
@@ -346,6 +351,10 @@ async function start(): Promise<void> {
         })
       : [content];
   scene.add(...roots);
+  /** ?boards=: what the recorder gets, the camera in board 0's frame (metres) */
+  const recCamera = { position: new Vector3(), quaternion: new Quaternion() };
+  const recM = new Matrix4();
+  const recScale = new Vector3();
 
   window.addEventListener('resize', () => renderer.setSize(window.innerWidth, window.innerHeight));
 
@@ -551,6 +560,14 @@ async function start(): Promise<void> {
         root.visible = shown && !!m;
         if (m) root.matrix.copy(m);
       });
+      // the recording is board 0's: the camera in its frame, board0FromCamera =
+      // inverse(referenceFromBoard0) · referenceFromCamera (metres); while board 0
+      // isn't placed it is hidden and the camera stays where it was last
+      const m0 = u.placements[0];
+      if (m0) {
+        recM.copy(m0).invert().multiply(camera.matrixWorld);
+        recM.decompose(recCamera.position, recCamera.quaternion, recScale);
+      }
     } else content.visible = shown;
     renderer.render(scene, camera);
     const now = performance.now();
@@ -559,7 +576,8 @@ async function start(): Promise<void> {
     poseAgeMs = poseT === undefined ? null : t0 - poseT;
     bgAgeMs = bg === 'live' ? (cameraT === null ? null : t0 - cameraT) : poseAgeMs;
     report.addRender({ at: now, renderMs: now - t0, bgAgeMs, poseAgeMs });
-    recorder.addRender(now, u.frameId, shown, camera);
+    if (roots.length > 1) recorder.addRender(now, u.frameId, roots[0]!.visible, recCamera);
+    else recorder.addRender(now, u.frameId, content.visible, camera);
     // the HUD is text layout: refresh it 5× a second, not every frame
     if (last && now - hudAt > 200) {
       hudAt = now;
