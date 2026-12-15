@@ -145,4 +145,17 @@ parent's decisions were followed. Each finding, and where it was fixed:
 - `PoseEventBoard.board` and `MatarThreeUpdate.boards` are new public fields,
   added for #1/#2 (the event-level snapshot the review suggested).
 
-**Checks after round 1**: see the next section.
+**Checks after round 1** (2026-12-15, this Windows machine):
+
+- `pnpm lint`, `pnpm typecheck` (with the type fixtures), `pnpm build`,
+  `pnpm demo:build`: ok.
+- `pnpm test`: 467 passed, 2 failed (469 tests, 43 files): the same two
+  timing failures as before (synth render 7.5 s under the parallel run
+  against a 3 s limit; shutter-pipeline "keeps the focal length" 30 s
+  timeout under load, 6/6 passed when run alone in 21 s).
+- `pnpm size`: core + module worker 41.83 kB / 50 kB (was 41.36),
+  `matar/three` 4.80 kB / 8 kB (was 4.15), worker chunk 25.82 kB / 30 kB
+  (was 25.68). No budget changed.
+- `pnpm test:e2e` (copy of the config on free ports 5287/5297, deleted
+  after): 16 passed, 1 failed, the same Windows clipboard `\r\n` case
+  as before ("Copy report copies the timings").
