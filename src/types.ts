@@ -468,7 +468,7 @@ export interface CameraExposure {
 
 /** `TrackerOptions` with one board (as in matar 0.3.0) */
 export interface SingleBoardOptions extends TrackerOptionsBase {
-  /** the board to track */
+  /** the board to track (copied: see `Tracker.boards`) */
   board: Board;
   boards?: never;
 }
@@ -479,7 +479,8 @@ export interface MultiBoardOptions extends TrackerOptionsBase {
   /**
    * the boards to track at once, 1 to `MAX_BOARDS` (8): one tag family, no
    * tag ID on two boards (`createTracker` throws a `BoardsError` otherwise).
-   * Each gets its own pose (`PoseEvent.boards`, in this order).
+   * Each gets its own pose (`PoseEvent.boards`, in this order). They are
+   * copied: see `Tracker.boards`.
    */
   boards: readonly Board[];
 }
@@ -578,8 +579,9 @@ export interface PoseEventBoard {
   readonly index: number;
   /**
    * the board this entry is about: the object in `Tracker.boards` when the
-   * frame was solved. After `setBoards` the indices may name other boards;
-   * this doesn't change (`matar/three` follows boards by it, §7.4)
+   * frame was solved (the tracker's frozen copy, not the app's object).
+   * After `setBoards` the indices may name other boards; this doesn't
+   * change (`matar/three` follows boards by it, §7.4)
    */
   readonly board: Board;
   /**
@@ -668,7 +670,15 @@ export interface Tracker extends EventTarget {
   readonly video: HTMLVideoElement;
   /** null until the first frame's size is known */
   readonly intrinsics: CameraIntrinsics | null;
-  /** the boards tracked, in the order of `PoseEvent.boards` */
+  /**
+   * the boards tracked, in the order of `PoseEvent.boards`: deep-frozen
+   * copies of the data (`family` and the tags) of the boards given to
+   * `createTracker`, `setBoard` or `setBoards`, made when they were given
+   * (other fields aren't kept). Editing the app's objects afterwards changes
+   * nothing; to track an edited board, give it again. A board kept by
+   * `setBoards` (the same family and tag list) keeps its copy, so it is the
+   * same object in events before and after.
+   */
   readonly boards: readonly Board[];
   /** asks for the camera; call from a user gesture */
   start(): Promise<void>;

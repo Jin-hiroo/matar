@@ -369,7 +369,58 @@ describe('tracker with several boards', () => {
       board: board(2),
       boards: [board(2), board(3)],
     });
-    expect(t.boards[0]).toBe(b); // the tracker keeps the app's objects
+    // the tracker keeps copies of the data, not the app's objects
+    expect(t.boards[0]).not.toBe(b);
+    expect(t.boards[0]).toEqual(board(2));
+    t.stop();
+  });
+
+  it('boards are copied when given: editing them afterwards changes nothing', async () => {
+    const h = harness();
+    const a = board(1, 2);
+    const t = createTracker({ board: a }, h.env);
+    const events: PoseEvent[] = [];
+    t.addEventListener('pose', (e) => events.push(e));
+    // deep-frozen copies
+    const copy = t.boards[0]!;
+    expect(copy).not.toBe(a);
+    expect(Object.isFrozen(copy) && Object.isFrozen(copy.tags)).toBe(true);
+    expect(copy.tags.every((tag) => Object.isFrozen(tag) && Object.isFrozen(tag.centerMm))).toBe(
+      true,
+    );
+    // an edit before start reaches neither the tracker nor the worker
+    (a.tags[0] as { id: number }).id = 7;
+    await t.start();
+    expect((h.worker.sent[0] as { board: Board }).board.tags.map((tag) => tag.id)).toEqual([1, 2]);
+    expect(t.boards[0]?.tags.map((tag) => tag.id)).toEqual([1, 2]);
+    for (let f = 1; f <= 5; f++) {
+      h.video.tick(f * 33);
+      h.worker.result(f, f * 33, [pose(5, [1, 2])]);
+    }
+    const first = events[0]!;
+    expect(first.boards[0]?.board).toBe(t.boards[0]);
+    // the app edits its object in place and gives it again: it is another
+    // board now (ID 7), so it starts afresh; old events still name the old one
+    t.setBoards([a]);
+    expect(t.boards[0]?.tags.map((tag) => tag.id)).toEqual([7, 2]);
+    expect(first.boards[0]?.board.tags.map((tag) => tag.id)).toEqual([1, 2]);
+    h.video.tick(6 * 33);
+    h.worker.result(6, 6 * 33, [null]);
+    expect(events.at(-1)?.smoothed ?? null).toBeNull(); // a new filter: nothing to hold
+    // geometry too: a moved tag is another board
+    for (let f = 7; f <= 9; f++) {
+      h.video.tick(f * 33);
+      h.worker.result(f, f * 33, [pose(5, [7, 2])]);
+    }
+    (a.tags[1] as { centerMm: [number, number] }).centerMm = [41, 0];
+    t.setBoards([a]);
+    h.video.tick(10 * 33);
+    h.worker.result(10, 10 * 33, [null]);
+    expect(events.at(-1)?.smoothed ?? null).toBeNull();
+    // an equal copy is the same board, and stays the same object
+    const before = t.boards[0];
+    t.setBoards([{ family: a.family, tags: a.tags.map((tag) => ({ ...tag })) }]);
+    expect(t.boards[0]).toBe(before);
     t.stop();
   });
 
