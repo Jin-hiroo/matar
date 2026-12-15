@@ -65,7 +65,7 @@ import {
   type Scene,
   type WebGLRenderer,
 } from 'three';
-import { matchBoards } from '../board/boards.js';
+import { sameBoard } from '../board/boards.js';
 import type {
   Board,
   BoardPose,
@@ -281,7 +281,8 @@ const RIGID_TOL = 1e-3;
 /**
  * Stand-ins for the boards of a pose event without `PoseEventBoard.board`
  * (hand-built, or from a tracker before 0.4) when the tracker has none at
- * that index: followed by index, as before.
+ * that index: followed by index, as before. Each matches only itself
+ * (`followBoards`), never another stand-in by its (empty) tag list.
  */
 const INDEX_BOARDS: readonly Board[] = Array.from({ length: MAX_BOARDS }, () =>
   Object.freeze({ family: '', tags: Object.freeze([]) }),
@@ -496,7 +497,7 @@ export class MatarThree {
   /**
    * Follows the boards of a new pose event (§7.4): when they aren't the ones
    * of the last event, the reference, the challenger and the placements move
-   * to the index of the same board (`matchBoards`: the same family and tag
+   * to the index of the same board (`followBoards`: the same object, or the same family and tag
    * list); a board that isn't there any more takes its state with it, a new
    * one starts without. Returns false if the reference board is gone.
    */
@@ -508,7 +509,7 @@ export class MatarThree {
     if (same) return true;
     const list: Board[] = [];
     for (let i = 0; i < n; i++) list.push(boardOf(e, i, this.tracker));
-    const match = matchBoards(known, list);
+    const match = followBoards(known, list);
     const placed = this.placed;
     this.placed = match.map((m) => (m >= 0 ? (placed[m] ?? new Placement()) : new Placement()));
     const ref = this.ref;
@@ -950,7 +951,40 @@ function setPose(cam: PerspectiveCamera, boardFromCamera: Mat4): void {
  */
 function boardOf(e: PoseEvent, i: number, tracker: Tracker): Board {
   // `!`: i < MAX_BOARDS (a tracker has at most that many boards)
-  return e.boards?.[i]?.board ?? tracker.boards[i] ?? INDEX_BOARDS[i]!;
+  // a tracker before 0.4 (or a test double) has no `boards`
+  return e.boards?.[i]?.board ?? (tracker as Partial<Tracker>).boards?.[i] ?? INDEX_BOARDS[i]!;
+}
+
+/** the stand-ins, which are only ever the same board as themselves */
+const STAND_INS: ReadonlySet<Board> = new Set(INDEX_BOARDS);
+
+/**
+ * For each board of `after`, its index in `before`, or −1: first the same
+ * object (at any index), then a board with the same family and tag list
+ * (`sameBoard`), each old board at most once. A stand-in (an event row
+ * without a board) matches only itself: they all have the same empty tag
+ * list, and must not trade histories.
+ */
+function followBoards(before: readonly Board[], after: readonly Board[]): number[] {
+  const used = new Uint8Array(before.length);
+  const match = after.map((b) => {
+    const i = before.indexOf(b);
+    if (i < 0 || used[i]) return -1;
+    used[i] = 1;
+    return i;
+  });
+  after.forEach((b, j) => {
+    if (match[j]! >= 0 || STAND_INS.has(b)) return; // `!`: j < length
+    for (let i = 0; i < before.length; i++) {
+      const a = before[i]!; // `!`: i < length
+      if (!used[i] && !STAND_INS.has(a) && sameBoard(a, b)) {
+        used[i] = 1;
+        match[j] = i;
+        return;
+      }
+    }
+  });
+  return match;
 }
 
 function nullIfNeg(i: number): number | null {

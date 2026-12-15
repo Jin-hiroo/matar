@@ -443,6 +443,64 @@ describe('placements', () => {
   });
 });
 
+describe('events without boards (hand-built, or a tracker before 0.4)', () => {
+  it('a tracker without `boards` and an event without `boards`: board 0 is the reference', () => {
+    const { tracker, camera, ar } = setup();
+    // a 0.3 tracker (or a test double) has no `boards`
+    Object.defineProperty(tracker, 'boards', { value: undefined });
+    const ps = posesFor(cameraAt(10));
+    tracker.poseBoards(1, K, [{ raw: ps[0]!, smoothed: ps[0]!, usedTagIds: tags(4) }], {
+      noBoards: true,
+    });
+    const u = ar.update();
+    expect(u.reference).toBe(0);
+    expect(u.tracking).toBe(true);
+    expect(camera.position.x).toBeCloseTo(0.01, 12);
+    // and rows without `board`
+    tracker.poseBoards(
+      2,
+      K,
+      ps.map((p) => ({ raw: p, smoothed: p, usedTagIds: tags(4) })),
+      { anonymous: [0, 1, 2] },
+    );
+    const v = ar.update();
+    expect(v.reference).toBe(0);
+    expectPlacement(v.placements[1], B0_FROM_B1);
+    expectPlacement(v.placements[2], B0_FROM_B2);
+  });
+
+  it('rows without a board are followed by index: they never trade placements', () => {
+    const { tracker, ar } = setup();
+    const a = fakeBoard(0);
+    tracker.setBoards([a]); // the tracker knows board 0 only
+    const ps = posesFor(cameraAt(0));
+    for (let f = 1; f <= 3; f++) {
+      // [A, anonymous, anonymous]
+      tracker.poseBoards(
+        f,
+        K,
+        ps.map((p) => ({ raw: p, smoothed: p, usedTagIds: tags(4) })),
+        { anonymous: [1, 2] },
+      );
+      ar.update();
+    }
+    // [A, B, anonymous], row 2 held without a raw pose
+    tracker.poseBoards(
+      4,
+      K,
+      [
+        { raw: ps[0]!, smoothed: ps[0]!, usedTagIds: tags(4) },
+        { raw: null, smoothed: ps[1]! },
+        { raw: null, smoothed: ps[2]! },
+      ],
+      { boards: [a, fakeBoard(5)], anonymous: [2] },
+    );
+    const u = ar.update();
+    expect(u.placements[1]).toBeNull(); // B is new: no history
+    expectPlacement(u.placements[2], B0_FROM_B2); // row 2 keeps its own
+  });
+});
+
 describe('boards followed by identity through setBoards', () => {
   it("'first': another board at index 0 is a new reference (no spike gate, no motion across)", () => {
     const { tracker, camera, ar } = setup();

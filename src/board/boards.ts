@@ -17,7 +17,8 @@
  *   (pose filter, the IPPE `previous`) carries over (§6.5, "setBoards").
  * - `matchBoards(before, after)`: for each new board, the index of the same
  *   board in the old list, or −1. Tag IDs are disjoint within a valid list,
- *   so a board matches at most one.
+ *   so a board with tags matches at most one; boards with empty tag lists are
+ *   all equal, and are matched in order (each old board at most once).
  *
  * Pure; no browser globals. Board coordinates are mm (§2.1).
  */
