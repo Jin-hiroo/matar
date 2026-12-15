@@ -33,6 +33,13 @@
  *   content can swim slightly during sudden moves). `'none'`: left to the app.
  * - Taps (§7.3): canvas client coordinates → NDC → a `Raycaster` through the
  *   current camera.
+ * - Several boards (§7.4): the world is one board's frame, the reference
+ *   (`reference: 'first'`: board 0; `'most-tags'`: the board with the most
+ *   tags, with a 3-frame hysteresis). Everything above uses the reference's
+ *   poses; a change of reference ends the motion. `update().placements`
+ *   gives each board's `referenceFromBoard` in metres, a running mean of the
+ *   relative pose (boards on a table lie still) that restarts after a jump of
+ *   20 mm or 5° lasting 3 frames.
  *
  * Browser globals are only touched inside methods (SSR-safe import).
  */
