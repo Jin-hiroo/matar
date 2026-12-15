@@ -12,7 +12,9 @@
  *   its callback's `mediaTime`; `videoframe` path only), else dropped.
  * - Each `result` becomes a `pose` event: the raw pose, the smoothed one
  *   (`createPoseFilter`, with the loss hold, §5.6), detections, intrinsics and
- *   stats.
+ *   stats. With several boards (§6.5) each has its own filter and its own entry
+ *   in `PoseEvent.boards`; `pose` and `smoothed` are board 0's. `setBoards`
+ *   keeps the filter of a board that is the same as before (`matchBoards`).
  * - Lifecycle (§6.4): hidden page or muted track → `paused`; visible and
  *   unmuted → `running`, re-acquiring the camera if the track ended meanwhile.
  * - `camera.maxExposureMs` (§6.1): `EXPOSURE_SETTLE_MS` after each camera
@@ -38,6 +40,7 @@ import {
   type MediaDevicesLike,
   type OpenedCamera,
 } from '../camera/index.js';
+import { boardsError, checkBoards, matchBoards } from '../board/boards.js';
 import { currentPlatform, type Platform } from '../camera/platform.js';
 import { createPoseFilter } from '../pose/index.js';
 import type {
@@ -50,6 +53,7 @@ import type {
   IntrinsicsEvent,
   MainToWorker,
   PoseEvent,
+  PoseEventBoard,
   PoseFilter,
   StateEvent,
   Tracker,
@@ -173,17 +177,18 @@ class TrackerImpl extends EventTarget implements Tracker {
   private readonly ownsVideo: boolean;
   private _state: TrackerState = 'idle';
   private _intrinsics: CameraIntrinsics | null = null;
-  private board: Board;
+  private _boards: readonly Board[];
   private camera: OpenedCamera | null = null;
   /** `camera.maxExposureMs` on the open camera; null: not asked for, or no camera */
   private keeper: ExposureKeeper | null = null;
   private port: WorkerPort | null = null;
   private ownsPort = false;
   private source: FrameSource;
-  private readonly filter: PoseFilter | null;
+  /** one pose filter per board (null: `smoothing: false`) */
+  private filters: (PoseFilter | null)[];
   private frameId = 0;
   private inFlight: number | null = null;
-  /** results of frames up to this ID were computed for the board before `setBoard` */
+  /** results of frames up to this ID were computed for the boards before `setBoards` */
   private staleUpTo = 0;
   /** bumped by `start` and `stop`: a `start` whose generation is gone stops at its next await */
   private startGen = 0;
@@ -210,7 +215,14 @@ class TrackerImpl extends EventTarget implements Tracker {
     private readonly env: TrackerEnv,
   ) {
     super();
-    this.board = opts.board;
+    const { board, boards } = opts;
+    if ((board === undefined) === (boards === undefined)) {
+      throw boardsError('invalid-boards', 'createTracker: give exactly one of board and boards');
+    }
+    const list = boards ?? [board as Board]; // `as`: board is defined when boards isn't
+    checkBoards(list);
+    this._boards = Object.freeze([...list]);
+    this.filters = list.map(() => this.newFilter());
     if (opts.video) {
       this.video = opts.video;
       prepareVideo(this.video);
@@ -220,7 +232,15 @@ class TrackerImpl extends EventTarget implements Tracker {
       this.ownsVideo = true;
     }
     this.source = env.frameSource();
-    this.filter = opts.smoothing === false ? null : createPoseFilter(opts.smoothing ?? {});
+  }
+
+  private newFilter(): PoseFilter | null {
+    const s = this.opts.smoothing;
+    return s === false ? null : createPoseFilter(s ?? {});
+  }
+
+  get boards(): readonly Board[] {
+    return this._boards;
   }
 
   get state(): TrackerState {
@@ -294,16 +314,32 @@ class TrackerImpl extends EventTarget implements Tracker {
       this.port = null;
     }
     this.inFlight = null;
-    this.filter?.reset();
+    for (const f of this.filters) f?.reset();
     if (this.ownsVideo) this.env.removeVideo(this.video);
     this.emitState('stopped', previous);
   }
 
   setBoard(board: Board): void {
-    this.board = board;
-    this.filter?.reset();
-    this.staleUpTo = this.frameId; // a frame in flight is solved for the old board
-    this.port?.postMessage({ type: 'board', board });
+    this.setBoards([board]);
+  }
+
+  setBoards(boards: readonly Board[]): void {
+    checkBoards(boards); // throws before anything changes
+    const next = Object.freeze([...boards]);
+    // a board the same as before (any index) keeps its filter (§6.5)
+    const match = matchBoards(this._boards, next);
+    const before = this.filters;
+    this.filters = match.map((m) => (m >= 0 ? (before[m] ?? null) : this.newFilter()));
+    this._boards = next;
+    this.staleUpTo = this.frameId; // a frame in flight is solved for the old boards
+    this.port?.postMessage({ type: 'board', ...this.boardFields() });
+  }
+
+  /** the boards as the worker takes them (§6.3): board 0, and all of them when there are more */
+  private boardFields(): { board: Board; boards?: readonly Board[] } {
+    const b = this._boards;
+    // `!`: there is always a board (checkBoards)
+    return b.length > 1 ? { board: b[0]!, boards: b } : { board: b[0]! };
   }
 
   // ---------------------------------------------------------------------------
@@ -382,7 +418,7 @@ class TrackerImpl extends EventTarget implements Tracker {
         await this.attachStream();
         if (!this.live(gen)) return;
         void this.applyExposure(camera, gen);
-        this.filter?.reset();
+        for (const f of this.filters) f?.reset();
         this.updatePause();
       } catch (e) {
         if (!this.live(gen)) return;
@@ -487,7 +523,7 @@ class TrackerImpl extends EventTarget implements Tracker {
       });
       port.postMessage({
         type: 'init',
-        board: this.board,
+        ...this.boardFields(),
         intrinsics: this.opts.intrinsics ?? null,
         options: this.workerOptions(),
       });
@@ -553,11 +589,16 @@ class TrackerImpl extends EventTarget implements Tracker {
     this._intrinsics = msg.intrinsics;
     if (msg.focalSource !== 'estimated') this.focal = { stdDevPct: null, source: msg.focalSource };
     if (prevK && (prevK.width !== msg.intrinsics.width || prevK.height !== msg.intrinsics.height)) {
-      this.filter?.reset(); // new orientation: the old pose isn't comparable
+      for (const f of this.filters) f?.reset(); // new orientation: the old poses aren't comparable
     }
-    const smoothed = this.filter
-      ? this.filter.update(msg.pose?.boardFromCamera ?? null, t)
-      : (msg.pose?.boardFromCamera ?? null);
+    // one filter per board (§6.5); `poses` is absent with one board
+    const poses = msg.poses ?? [msg.pose];
+    const boards: PoseEventBoard[] = this.filters.map((f, index) => {
+      const pose = poses[index] ?? null;
+      const raw = pose?.boardFromCamera ?? null;
+      return { index, pose, smoothed: f ? f.update(raw, t) : raw };
+    });
+    const first = boards[0];
     const cam = this.camera;
     this.keeper?.frame(msg.brightness ?? null, t);
     const stats: TrackerStats = {
@@ -584,8 +625,9 @@ class TrackerImpl extends EventTarget implements Tracker {
     const event = Object.assign(new Event('pose'), {
       frameId: msg.frameId,
       timestampMs: t,
-      pose: msg.pose,
-      smoothed,
+      pose: first?.pose ?? null,
+      smoothed: first?.smoothed ?? null,
+      boards,
       detections: msg.detections,
       intrinsics: msg.intrinsics,
       stats,

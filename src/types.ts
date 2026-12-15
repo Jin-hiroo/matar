@@ -72,6 +72,28 @@ export interface Board {
   tags: readonly BoardTag[];
 }
 
+/**
+ * Why a list of boards can't be tracked together (ARCHITECTURE.md §6.5):
+ * - `'overlapping-ids'`: a tag ID is on more than one board;
+ * - `'mixed-families'`: the boards don't all use one tag family;
+ * - `'too-many-boards'`: more than `MAX_BOARDS` (8);
+ * - `'invalid-boards'`: no board, or both `board` and `boards` given.
+ */
+export type BoardsErrorCode =
+  'overlapping-ids' | 'mixed-families' | 'too-many-boards' | 'invalid-boards';
+
+/**
+ * What `createTracker` and `Tracker.setBoards` throw for boards that can't be
+ * tracked together. `name` is `'MatarError'`.
+ */
+export interface BoardsError extends Error {
+  readonly code: BoardsErrorCode;
+  /** the tag IDs involved, ascending (`'overlapping-ids'`: every ID on more than one board); else empty */
+  readonly ids: readonly number[];
+  /** indices of the boards involved, ascending (into the list given) */
+  readonly boards: readonly number[];
+}
+
 // ---------------------------------------------------------------------------
 // Detection
 
@@ -274,12 +296,20 @@ export interface WorkerOptions {
 export type MainToWorker =
   | {
       type: 'init';
+      /** board 0 */
       board: Board;
+      /** all the boards (§6.5), when there are more than one; absent: `[board]` */
+      boards?: readonly Board[];
       /** null → the worker builds the prior from the first frame's size */
       intrinsics: CameraIntrinsics | null;
       options: WorkerOptions;
     }
-  | { type: 'board'; board: Board }
+  | {
+      /** new boards (`setBoards`); `board` and `boards` as in `init` */
+      type: 'board';
+      board: Board;
+      boards?: readonly Board[];
+    }
   | { type: 'intrinsics'; intrinsics: CameraIntrinsics; source: 'provided' | 'prior' }
   | {
       type: 'frame';
@@ -325,8 +355,13 @@ export type WorkerToMain =
       width: number;
       height: number;
       detections: TagDetection[];
-      /** raw, unsmoothed */
+      /** raw, unsmoothed: board 0's */
       pose: BoardPose | null;
+      /**
+       * with more than one board: each board's raw pose, in the order given
+       * (§6.5); absent: `[pose]`
+       */
+      poses?: (BoardPose | null)[];
       /** the intrinsics this frame was solved with */
       intrinsics: CameraIntrinsics;
       focalSource: FocalSource;
@@ -423,7 +458,17 @@ export interface CameraExposure {
 }
 
 export interface TrackerOptions {
-  board: Board;
+  /**
+   * the board to track; exactly one of `board` and `boards` is given
+   * (otherwise `createTracker` throws a `BoardsError`, `'invalid-boards'`)
+   */
+  board?: Board;
+  /**
+   * several boards to track at once (§6.5), 1 to `MAX_BOARDS` (8): one tag
+   * family, no tag ID on two boards (`createTracker` throws a `BoardsError`
+   * otherwise). Each gets its own pose (`PoseEvent.boards`, in this order).
+   */
+  boards?: readonly Board[];
   /** created if omitted: playsinline, muted, kept in the DOM (1 × 1 px, opacity 0) */
   video?: HTMLVideoElement;
   camera?: {
@@ -503,17 +548,41 @@ export interface TrackerStats {
   frame: FrameInfo;
 }
 
+/** One board's part of a `PoseEvent` (§6.5). */
+export interface PoseEventBoard {
+  /** the board's index in the tracker's boards (`Tracker.boards`) */
+  readonly index: number;
+  /**
+   * this frame's raw estimate of the board's pose, from that board's tags
+   * only (`usedTagIds` and `rejectedTagIds` are IDs of this board); null if
+   * the frame gave none
+   */
+  readonly pose: BoardPose | null;
+  /**
+   * filtered `boardFromCamera` of this board (GL, mm, column-major), one
+   * filter per board; null once lost. Tracking this board ⇔ `smoothed !== null`
+   */
+  readonly smoothed: Mat4 | null;
+}
+
 /** `'pose'`: one per analysed frame. */
 export interface PoseEvent extends Event {
   readonly frameId: number;
   readonly timestampMs: number;
-  /** this frame's raw estimate; null if the frame gave none */
+  /** this frame's raw estimate of board 0; null if the frame gave none */
   readonly pose: BoardPose | null;
   /**
-   * filtered `boardFromCamera` (GL, mm, column-major); holds the last value
-   * through short gaps, null once lost (§5.6). Tracking ⇔ `smoothed !== null`.
+   * filtered `boardFromCamera` of board 0 (GL, mm, column-major); holds the
+   * last value through short gaps, null once lost (§5.6). Tracking ⇔
+   * `smoothed !== null`.
    */
   readonly smoothed: Mat4 | null;
+  /**
+   * every board's pose, one entry per board in the tracker's order (§6.5);
+   * `boards[0]` holds `pose` and `smoothed`
+   */
+  readonly boards: readonly PoseEventBoard[];
+  /** every tag decoded in the frame, of any board, as detected */
   readonly detections: readonly TagDetection[];
   /** used for this frame */
   readonly intrinsics: CameraIntrinsics;
@@ -569,10 +638,21 @@ export interface Tracker extends EventTarget {
   readonly video: HTMLVideoElement;
   /** null until the first frame's size is known */
   readonly intrinsics: CameraIntrinsics | null;
+  /** the boards tracked, in the order of `PoseEvent.boards` */
+  readonly boards: readonly Board[];
   /** asks for the camera; call from a user gesture */
   start(): Promise<void>;
   stop(): void;
+  /** `setBoards([board])` */
   setBoard(board: Board): void;
+  /**
+   * Tracks these boards from the next frame on (§6.5). A board whose family
+   * and tag list are the same as one tracked before (at any index) keeps its
+   * pose filter; the others start afresh. The focal self-calibration is kept
+   * while at least one board is kept. Throws a `BoardsError` (and changes
+   * nothing) for boards that can't be tracked together.
+   */
+  setBoards(boards: readonly Board[]): void;
   addEventListener<K extends keyof TrackerEventMap>(
     type: K,
     listener: (ev: TrackerEventMap[K]) => void,

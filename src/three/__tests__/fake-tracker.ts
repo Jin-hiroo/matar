@@ -10,6 +10,7 @@ import type {
   GrabEvent,
   Mat4,
   PoseEvent,
+  PoseEventBoard,
   TagDetection,
   Tracker,
   TrackerState,
@@ -43,7 +44,9 @@ export class FakeTracker extends EventTarget implements Tracker {
 
   async start(): Promise<void> {}
   stop(): void {}
+  boards: readonly Board[] = [];
   setBoard(_board: Board): void {}
+  setBoards(_boards: readonly Board[]): void {}
 
   /** Number of listeners per type (to check `dispose`). */
   readonly listeners = new Map<string, number>();
@@ -87,15 +90,54 @@ export class FakeTracker extends EventTarget implements Tracker {
     usedTagIds: readonly number[] = [],
     detections: readonly TagDetection[] = [],
   ): void {
+    this.poseBoards(frameId, intrinsics, [{ raw, smoothed, usedTagIds }], {
+      timestampMs,
+      dtMs,
+      detections,
+    });
+  }
+
+  /**
+   * a pose event with several boards: one entry per board, as in `pose`
+   * (`raw`: the board's raw pose or null, `usedTagIds` its tags); board 0's
+   * become the event's `pose` and `smoothed`
+   */
+  poseBoards(
+    frameId: number,
+    intrinsics: CameraIntrinsics,
+    entries: readonly {
+      raw: Mat4 | null;
+      smoothed: Mat4 | null;
+      usedTagIds?: readonly number[];
+    }[],
+    opts: {
+      timestampMs?: number;
+      dtMs?: number | null;
+      detections?: readonly TagDetection[];
+    } = {},
+  ): void {
     this.intrinsics = intrinsics;
+    const timestampMs = opts.timestampMs ?? frameId * (1000 / 30);
+    const dtMs = opts.dtMs ?? null;
+    const boards: PoseEventBoard[] = entries.map((b, index) => ({
+      index,
+      pose: b.raw
+        ? {
+            boardFromCamera: b.raw,
+            rmsErrPx: 0.1,
+            usedTagIds: [...(b.usedTagIds ?? [])],
+            rejectedTagIds: [],
+          }
+        : null,
+      smoothed: b.smoothed,
+    }));
     const e: PoseEvent = Object.assign(new Event('pose'), {
       frameId,
       timestampMs,
-      pose: raw
-        ? { boardFromCamera: raw, rmsErrPx: 0.1, usedTagIds: [...usedTagIds], rejectedTagIds: [] }
-        : null,
-      smoothed,
-      detections: [...detections],
+      pose: boards[0]?.pose ?? null,
+      smoothed: boards[0]?.smoothed ?? null,
+      boards,
+      detections: [...(opts.detections ?? [])],
       intrinsics,
       stats: dtMs === null ? STATS : { ...STATS, shutter: { ...STATS.shutter, dtMs } },
       debugFrameIndex: null,

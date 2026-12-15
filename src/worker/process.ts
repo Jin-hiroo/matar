@@ -31,6 +31,15 @@
  * that isn't 0.4–2.5 × the display interval (a browser whose frames carry no
  * usable timestamp) is not believed, and the display interval is used.
  *
+ * Several boards (§6.5): the detector decodes the union of their IDs; the
+ * (corrected) detections are grouped by board, and each board with tags in
+ * the frame gets its own pose, from its own tags and with its own `previous`
+ * for the IPPE choice. The rolling-shutter estimate and the focal
+ * self-calibration are fed the pose of the board with the most tags in the
+ * frame (the first such board on a tie). `setBoards` keeps the state of a
+ * board that is the same as before (`sameBoard`) and the focal keyframes
+ * while any board is kept.
+ *
  * The stages are injected (`Stages`) so tests can use fakes; the defaults are
  * in `./stages.ts`.
  */
@@ -50,6 +59,7 @@ import type {
   WorkerOptions,
   WorkerToMain,
 } from '../types.js';
+import { matchBoards } from '../board/boards.js';
 import { readFrameIndex } from './gray.js';
 
 export interface Stages {
@@ -87,7 +97,13 @@ export const STILL_SKEW_SIDES = 0.0018;
 const NO_MOTION_MS = 1e6;
 
 export class FrameProcessor {
-  private board: Board;
+  private boards: readonly Board[] = [];
+  /** board index of each tag ID of the boards */
+  private readonly boardOf = new Map<number, number>();
+  /** per board: this frame's (corrected) detections of its tags; reused */
+  private groups: TagDetection[][] = [];
+  /** per board: its last pose, for the IPPE choice (§5.2) */
+  private previous: (Mat4 | undefined)[] = [];
   private detector: Detector | null = null;
   private readonly sizes = new Map<string, SizeState>();
   /** by frame size and screen angle */
@@ -100,26 +116,52 @@ export class FrameProcessor {
   /** the last frame's step of the motion clock, ms; null: it had none */
   private lastDtMs: number | null = null;
   private provided: CameraIntrinsics | null;
-  private previous: Mat4 | undefined;
   private previousKey = '';
 
+  /** `boards`: one board, or the boards tracked together (§6.5, checked by the tracker) */
   constructor(
     private readonly stages: Stages,
-    board: Board,
+    boards: Board | readonly Board[],
     intrinsics: CameraIntrinsics | null,
     private readonly options: WorkerOptions,
   ) {
-    this.board = board;
     this.provided = intrinsics;
+    this.applyBoards(isBoardList(boards) ? boards : [boards]);
   }
 
+  /** `setBoards([board])` */
   setBoard(board: Board): void {
-    this.board = board;
-    this.detector?.setIds(board.tags.map((t) => t.id));
-    this.previous = undefined;
-    for (const s of this.sizes.values()) s.focal.reset();
+    this.setBoards([board]);
+  }
+
+  /**
+   * New boards. A board the same as one before (`sameBoard`, any index) keeps
+   * its `previous`; the focal keyframes are kept while any board is kept.
+   */
+  setBoards(boards: readonly Board[]): void {
+    const kept = this.applyBoards(boards);
+    if (!kept) for (const s of this.sizes.values()) s.focal.reset();
     // the readout is the camera's, not the board's: keep it, forget the last frame's corners
     this.shutterKey = '';
+  }
+
+  /** Takes the boards; returns whether any board is the same as before. */
+  private applyBoards(boards: readonly Board[]): boolean {
+    const match = matchBoards(this.boards, boards);
+    const before = this.previous;
+    this.previous = match.map((m) => (m >= 0 ? before[m] : undefined));
+    this.boards = boards;
+    this.boardOf.clear();
+    const ids: number[] = [];
+    boards.forEach((b, i) => {
+      for (const t of b.tags) {
+        this.boardOf.set(t.id, i);
+        ids.push(t.id);
+      }
+    });
+    this.groups = boards.map(() => []);
+    this.detector?.setIds(ids);
+    return match.some((m) => m >= 0);
   }
 
   /** New provided (or reset-to-prior) intrinsics; applies to their own frame size. */
@@ -152,7 +194,7 @@ export class FrameProcessor {
     const key = sizeKey(width, height);
     const state = this.stateFor(width, height);
     if (key !== this.previousKey) {
-      this.previous = undefined; // a pose from another orientation is no hint
+      this.previous.fill(undefined); // a pose from another orientation is no hint
       this.previousKey = key;
     }
 
@@ -168,16 +210,38 @@ export class FrameProcessor {
     const moved = shutter.correct(detections, motionMs, width, height);
     const corrects = this.options.rollingShutter !== false;
     const tags = corrects ? moved : detections;
-    const pose = tags.length ? this.stages.estimatePose(tags, this.board, k, this.previous) : null;
-    this.previous = pose?.boardFromCamera ?? this.previous;
-    if (pose && corrects) shutter.add(pose, this.board, k);
+    const { boards, groups, boardOf, previous } = this;
+    for (const g of groups) g.length = 0;
+    for (const d of tags) {
+      const b = boardOf.get(d.id);
+      if (b !== undefined) groups[b]?.push(d);
+    }
+    // one pose per board with tags in view; `best`: the one from the most tags
+    const poses: (BoardPose | null)[] = [];
+    let best = -1;
+    let bestTags = 0;
+    for (let i = 0; i < boards.length; i++) {
+      const g = groups[i]!; // `!`: groups has one entry per board
+      const p = g.length ? this.stages.estimatePose(g, boards[i]!, k, previous[i]) : null;
+      poses.push(p);
+      if (!p) continue;
+      previous[i] = p.boardFromCamera;
+      if (best < 0 || p.usedTagIds.length > bestTags) {
+        best = i;
+        bestTags = p.usedTagIds.length;
+      }
+    }
+    const pose = best >= 0 ? poses[best]! : null; // `!`: best < poses.length
+    const poseBoard = best >= 0 ? boards[best]! : null;
+    if (pose && poseBoard && corrects) shutter.add(pose, poseBoard, k);
     const t2 = now();
 
     let intrinsicsMsg: IntrinsicsMessage | null = null;
     const skew = shutter.skewPx;
     const still = skew !== null && skew <= STILL_SKEW_SIDES * Math.max(width, height);
-    if (pose && still && this.options.autoFocal) {
-      const est = state.focal.add(pose, tags, this.board);
+    if (pose && poseBoard && still && this.options.autoFocal) {
+      // `!`: best is a board index (poseBoard is set)
+      const est = state.focal.add(pose, groups[best]!, poseBoard);
       if (est) {
         intrinsicsMsg = {
           type: 'intrinsics',
@@ -196,7 +260,7 @@ export class FrameProcessor {
       width,
       height,
       detections,
-      pose,
+      pose: poses[0] ?? null,
       intrinsics: k,
       focalSource,
       readoutMs,
@@ -212,6 +276,7 @@ export class FrameProcessor {
       },
       frame,
     };
+    if (boards.length > 1) result.poses = poses;
     if (this.options.debug) {
       result.debugFrameIndex = readFrameIndex(gray.data, width, height);
       result.thumbnail = thumbnail(gray);
@@ -272,8 +337,8 @@ export class FrameProcessor {
       const opts: DetectorOptions = {
         width,
         height,
-        family: this.board.family,
-        ids: this.board.tags.map((t) => t.id),
+        family: this.boards[0]!.family, // `!`: there is always a board (checked by the tracker)
+        ids: [...this.boardOf.keys()],
       };
       if (o.decimate !== undefined) opts.decimate = o.decimate;
       if (o.maxCorrectedBits !== undefined) opts.maxCorrectedBits = o.maxCorrectedBits;
@@ -329,4 +394,8 @@ export function meanGray(gray: GrayImage): number | null {
     }
   }
   return n ? sum / n : null;
+}
+
+function isBoardList(b: Board | readonly Board[]): b is readonly Board[] {
+  return Array.isArray(b);
 }

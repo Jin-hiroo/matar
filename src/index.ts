@@ -10,6 +10,7 @@ export {
   boardTagCornersMm,
   createBoard,
   layoutBorderTags,
+  MAX_BOARDS,
   pickTagIds,
   scaleBoard,
   tagSvg,
