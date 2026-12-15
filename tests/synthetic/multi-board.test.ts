@@ -138,6 +138,11 @@ describe('several boards in one frame', () => {
           expect(own.has(id), `view ${v}, board ${b}: tag ${id}`).toBe(true);
           expect(all.has(id)).toBe(true); // every decoded tag is reported
         }
+        // and every decoded tag of this board is in its pose, used or rejected
+        // (a rejection itself is pinned in src/worker/process-boards.test.ts)
+        const decoded = [...all].filter((id) => own.has(id)).sort((x, y) => x - y);
+        const accounted = [...pose!.usedTagIds, ...pose!.rejectedTagIds].sort((x, y) => x - y);
+        expect(accounted, `view ${v}, board ${b}`).toEqual(decoded);
         expect(pose!.usedTagIds.length).toBeGreaterThanOrEqual(Math.min(inView[b]!, 4));
         const e = poseError(pose!.boardFromCamera, truth[b]!);
         worstMm = Math.max(worstMm, e.mm);
@@ -241,6 +246,8 @@ describe('several boards in one frame', () => {
       const FRAMES = 12;
       const counts: number[][] = [];
       const refs: (number | null)[] = [];
+      /** frames with both boards' raw poses, before and after the switch (each checked placed) */
+      const placedOn = { before: 0, after: 0 };
       for (let f = 0; f < FRAMES; f++) {
         // the camera's target slides from board 0's centre to board 1's
         const s = f / (FRAMES - 1);
@@ -270,9 +277,14 @@ describe('several boards in one frame', () => {
           truth[u.reference]![14]!,
         ).multiplyScalar(0.001);
         expect(camera.position.distanceTo(want), `frame ${f}`).toBeLessThan(0.001);
-        // the other board, when placed, lies where it does on the table
+        // the other board lies where it does on the table: placed in every
+        // frame with both raw poses (and maybe in others, held)
         const other = u.reference === 0 ? 1 : 0;
         const placed = u.placements[other];
+        if (poses[0] && poses[1]) {
+          expect(placed, `frame ${f}: board ${other} placed`).toBeTruthy();
+          placedOn[u.reference === 0 ? 'before' : 'after']++;
+        }
         if (placed) {
           const refFromOther = mul(
             invRigid(tableFromBoard(PLACES[u.reference]!)),
@@ -290,12 +302,16 @@ describe('several boards in one frame', () => {
       console.log(
         `multi-board pan: tags ${JSON.stringify(counts)}, reference ${JSON.stringify(refs)}`,
       );
+      expect(placedOn.before, 'frames placed before the switch').toBeGreaterThan(0);
+      expect(placedOn.after, 'frames placed after the switch').toBeGreaterThan(0);
       // the reference rule (§7.4) replayed on the tag counts: the tracked board
-      // with the most tags at first or when the reference is lost; another board
-      // takes over on the third frame in a row with more tags than it
+      // with the most tags at first or when the reference is lost; one other
+      // board takes over on the third frame in a row in which it leads with
+      // more tags than the reference
       const expected: (number | null)[] = [];
       let ref: number | null = null;
       let run = 0;
+      let leader = -1;
       for (const c of counts) {
         const best = (skip: number | null) => {
           let i = -1;
@@ -305,16 +321,23 @@ describe('several boards in one frame', () => {
         };
         if (ref === null || c[ref] === 0) {
           run = 0;
+          leader = -1;
           const i = best(null);
           if (i >= 0) ref = i;
         } else {
           const i = best(ref);
           if (i >= 0 && c[i]! > c[ref]!) {
-            if (++run >= 3) {
+            run = i === leader ? run + 1 : 1;
+            leader = i;
+            if (run >= 3) {
               ref = i;
               run = 0;
+              leader = -1;
             }
-          } else run = 0;
+          } else {
+            run = 0;
+            leader = -1;
+          }
         }
         expected.push(ref);
       }

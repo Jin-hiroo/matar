@@ -471,7 +471,7 @@ describe('boards followed by identity through setBoards', () => {
 
   it("'most-tags': the reference removed while every other board is lost gives null, and one placement per board", () => {
     const { tracker, ar } = setup('most-tags');
-    const [a, b] = FAKE_BOARDS;
+    const [a] = FAKE_BOARDS;
     const ps = posesFor(cameraAt(0));
     tracker.poseBoards(1, K, [
       { raw: ps[0]!, smoothed: ps[0]!, usedTagIds: tags(2) },
@@ -629,7 +629,7 @@ describe("'most-tags' hysteresis is per challenger", () => {
     }
     feed(tracker, ++f, [4, 6, 3]); // board 1: 2 in a row
     expect(ar.update().reference).toBe(0);
-    feed(tracker, ++f, [4, 6, 3]); // 3 in a row
+    feed(tracker, f + 1, [4, 6, 3]); // 3 in a row
     expect(ar.update().reference).toBe(1);
   });
 
@@ -646,7 +646,7 @@ describe("'most-tags' hysteresis is per challenger", () => {
     expect(ar.update().reference).toBe(0);
     feed(tracker, ++f, [4, 6]);
     expect(ar.update().reference).toBe(0);
-    feed(tracker, ++f, [4, 6]);
+    feed(tracker, f + 1, [4, 6]);
     expect(ar.update().reference).toBe(1);
   });
 });
