@@ -77,7 +77,21 @@ merge, no PR (the parent thread opens it after a review).
 
 ## Checks (2026-12-15, this Windows machine)
 
-See the final section below; filled in at the end of the work.
+- `pnpm lint`: clean.
+- `pnpm typecheck`: clean.
+- `pnpm test`: 440 passed, 2 failed (442 tests, 41 files). Both failures
+  are timing limits on this machine, not caused by this branch (see below).
+- `pnpm build`: ok.
+- `pnpm size`: core entry + module worker 41.36 kB / 50 kB; `matar/three`
+  4.15 kB / 8 kB; worker chunk alone 25.68 kB / 30 kB. No budget changed.
+- `pnpm test:e2e`: 16 passed, 1 failed. Ports 5180/5191 were taken by
+  another worktree's dev server, so it ran with a copy of the config on free
+  ports (not committed), after `pnpm fake-video` (global setup can't spawn
+  `pnpm` here). The failure is "Mode switches the background ...; Copy
+  report copies the timings": the Windows clipboard returns `\r\n`, and the
+  test's pattern ends in `\n`. With `\r?\n` it passes; the test was left
+  unchanged.
+- `pnpm demo:build`: ok (only Vite's chunk-size warning).
 
 ## Open questions / follow-ups
 
@@ -88,3 +102,5 @@ See the final section below; filled in at the end of the work.
   touched by this branch. Under the full parallel run
   `tests/synthetic/shutter-pipeline.test.ts` "keeps the focal length …" can
   time out at 30 s; it passes alone.
+- No Codex review was run from this thread (children start no subagents);
+  the parent thread does it before opening the PR.
