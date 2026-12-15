@@ -424,6 +424,35 @@ describe('tracker with several boards', () => {
     t.stop();
   });
 
+  it('boards changed in a grab listener: the frame grabbed goes out after the change and is kept', async () => {
+    const h = harness();
+    const a = board(1);
+    const b = board(2);
+    const t = createTracker({ boards: [a, b] }, h.env);
+    const events: PoseEvent[] = [];
+    t.addEventListener('pose', (e) => events.push(e));
+    await t.start();
+    let changes = 0;
+    t.addEventListener('grab', () => {
+      changes++;
+      t.setBoards(changes % 2 ? [b, a] : [a, b]); // every grab
+    });
+    for (let f = 1; f <= 3; f++) {
+      h.video.tick(f * 33);
+      const types = h.worker.sent.slice(-2).map((m) => m.type);
+      expect(types).toEqual(['board', 'frame']); // the change, then the frame
+      h.worker.result(f, f * 33, [pose(f, [f % 2 ? 2 : 1]), null]);
+      expect(events).toHaveLength(f); // none dropped
+      expect(events.at(-1)?.frameId).toBe(f);
+    }
+    // a frame in flight when the boards change is still dropped
+    h.video.tick(4 * 33);
+    t.setBoards([a]);
+    h.worker.result(4, 4 * 33, [pose(4, [1]), null]);
+    expect(events).toHaveLength(3);
+    t.stop();
+  });
+
   it("setBoards with boards that can't be tracked together throws and changes nothing", async () => {
     const h = harness();
     const t = createTracker({ boards: [board(1), board(2)] }, h.env);
