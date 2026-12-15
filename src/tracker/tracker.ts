@@ -43,7 +43,7 @@ import {
   type MediaDevicesLike,
   type OpenedCamera,
 } from '../camera/index.js';
-import { boardsError, checkBoards, matchBoards } from '../board/boards.js';
+import { boardsError, checkBoards, matchBoards, snapshotBoard } from '../board/boards.js';
 import { currentPlatform, type Platform } from '../camera/platform.js';
 import { createPoseFilter } from '../pose/index.js';
 import type {
@@ -222,9 +222,9 @@ class TrackerImpl extends EventTarget implements Tracker {
     if ((board === undefined) === (boards === undefined)) {
       throw boardsError('invalid-boards', 'createTracker: give exactly one of board and boards');
     }
-    const list = boards ?? [board as Board]; // `as`: board is defined when boards isn't
+    const list = snapshots(boards ?? [board as Board]); // `as`: board is defined when boards isn't
     checkBoards(list);
-    this._boards = Object.freeze([...list]);
+    this._boards = Object.freeze(list);
     this.filters = list.map(() => this.newFilter());
     if (opts.video) {
       this.video = opts.video;
@@ -338,14 +338,17 @@ class TrackerImpl extends EventTarget implements Tracker {
    * comes before the first change.
    */
   private changeBoards(boards: readonly Board[], keep: boolean): void {
-    checkBoards(boards);
-    const next = Object.freeze([...boards]);
-    const match = keep ? matchBoards(this._boards, next) : next.map(() => -1);
+    const copies = snapshots(boards);
+    checkBoards(copies);
+    const old = this._boards;
+    const match = keep ? matchBoards(old, copies) : copies.map(() => -1);
+    // a board the same as a tracked one stays that board's copy (`!`: m indexes old)
+    const next = Object.freeze(copies.map((b, i) => (match[i]! >= 0 ? old[match[i]!]! : b)));
     const before = this.filters;
     const filters = match.map((m) => (m >= 0 ? (before[m] ?? null) : this.newFilter()));
-    const board = boardData(next[0]!); // `!`: checkBoards: at least one
+    const board = next[0]!; // `!`: checkBoards: at least one
     this.port?.postMessage(
-      keep ? { type: 'board', board, boards: next.map(boardData) } : { type: 'board', board },
+      keep ? { type: 'board', board, boards: next } : { type: 'board', board },
     );
     // posted: commit (setBoard: every filter above is a new one)
     this.filters = filters;
@@ -357,8 +360,7 @@ class TrackerImpl extends EventTarget implements Tracker {
   private boardFields(): { board: Board; boards?: readonly Board[] } {
     const b = this._boards;
     // `!`: there is always a board (checkBoards)
-    const board = boardData(b[0]!);
-    return b.length > 1 ? { board, boards: b.map(boardData) } : { board };
+    return b.length > 1 ? { board: b[0]!, boards: b } : { board: b[0]! };
   }
 
   // ---------------------------------------------------------------------------
@@ -810,18 +812,12 @@ class TrackerImpl extends EventTarget implements Tracker {
 }
 
 /**
- * A board's data fields only (family; each tag's ID, centre, size and
- * rotation), for the worker: an app's board may carry more (methods, DOM
- * nodes) that a structured clone rejects or copies for nothing.
+ * Deep-frozen copies of the boards' data fields (`snapshotBoard`): what the
+ * tracker checks, sends and hands out. An app's board may carry more
+ * (methods, DOM nodes) that a structured clone rejects, and may be changed by
+ * the app later. A list that isn't an array is passed on for `checkBoards`
+ * to reject.
  */
-function boardData(b: Board): Board {
-  return {
-    family: b.family,
-    tags: b.tags.map((t) => ({
-      id: t.id,
-      centerMm: [t.centerMm[0], t.centerMm[1]],
-      sizeMm: t.sizeMm,
-      rotationDeg: t.rotationDeg,
-    })),
-  };
+function snapshots(boards: readonly Board[]): Board[] {
+  return Array.isArray(boards) ? boards.map(snapshotBoard) : (boards as Board[]);
 }
