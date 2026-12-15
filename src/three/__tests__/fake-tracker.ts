@@ -5,7 +5,9 @@
  * poses are `boardFromCamera` (GL, mm, column-major). Its boards start as
  * FAKE_BOARDS (one tag each, ID = index); `setBoard`/`setBoards` replace
  * them, and each event's `PoseEventBoard.board` is the board at that index
- * when it is dispatched (or the one given). Not part of the build.
+ * when it is dispatched (or the one given); options leave `board` out of
+ * some rows, or `boards` out of the event, as hand-built or older events do.
+ * Not part of the build.
  */
 import type {
   Board,
@@ -134,16 +136,24 @@ export class FakeTracker extends EventTarget implements Tracker {
       detections?: readonly TagDetection[];
       /** the entries' boards (default: `this.boards`, then FAKE_BOARDS) */
       boards?: readonly Board[];
+      /** rows without `PoseEventBoard.board` */
+      anonymous?: readonly number[];
+      /** an event without `boards` (a tracker before 0.4): only entry 0 counts */
+      noBoards?: boolean;
     } = {},
   ): void {
     this.intrinsics = intrinsics;
     const timestampMs = opts.timestampMs ?? frameId * (1000 / 30);
     const dtMs = opts.dtMs ?? null;
-    const list = opts.boards ?? this.boards;
+    // a test may take `boards` away (a tracker before 0.4)
+    const list: readonly Board[] = opts.boards ?? (this.boards as Board[] | undefined) ?? [];
     const boards: PoseEventBoard[] = entries.map((b, index) => ({
       index,
-      // `!`: FAKE_BOARDS has 8, as many as a tracker's boards
-      board: list[index] ?? FAKE_BOARDS[index]!,
+      // `!`: FAKE_BOARDS has 8, as many as a tracker's boards; an anonymous
+      // row has none (the type requires one, so the cast)
+      board: (opts.anonymous?.includes(index)
+        ? undefined
+        : (list[index] ?? FAKE_BOARDS[index]!)) as Board,
       pose: b.raw
         ? {
             boardFromCamera: b.raw,
@@ -154,18 +164,21 @@ export class FakeTracker extends EventTarget implements Tracker {
         : null,
       smoothed: b.smoothed,
     }));
+    for (const row of boards) if (row.board === undefined) delete (row as { board?: Board }).board;
     const e: PoseEvent = Object.assign(new Event('pose'), {
       frameId,
       timestampMs,
       pose: boards[0]?.pose ?? null,
       smoothed: boards[0]?.smoothed ?? null,
-      boards,
+      // an older tracker's event has no `boards` (the type requires them, so the cast)
+      boards: opts.noBoards ? (undefined as unknown as PoseEventBoard[]) : boards,
       detections: [...(opts.detections ?? [])],
       intrinsics,
       stats: dtMs === null ? STATS : { ...STATS, shutter: { ...STATS.shutter, dtMs } },
       debugFrameIndex: null,
       thumbnail: null,
     });
+    if (opts.noBoards) delete (e as { boards?: unknown }).boards;
     this.dispatchEvent(e);
   }
 }
