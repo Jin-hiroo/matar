@@ -46,6 +46,8 @@ you control what's printed: a mat, a poster, a game board, a museum label.
   by a consensus step; a One Euro filter smooths with little lag (≈ 11 ms at 100 mm/s).
 - **Printable boards.** A layout helper and SVG output in exact millimetres, with a ruler and
   a bank-card outline so users can check they printed at 100 %.
+- **Several boards at once.** Up to 8 boards on one table, each with its own pose, placed
+  together in one three.js world.
 
 ## Installation
 
@@ -107,7 +109,51 @@ renderer.setAnimationLoop(() => {
 
 To skip focal-length calibration on later visits, save `tracker.intrinsics` from the
 `'intrinsics'` event and pass it back as `createTracker({ board, intrinsics })`. Raw and
-smoothed poses, detections and timings arrive in `'pose'` events. The full API is in
+smoothed poses, detections and timings arrive in `'pose'` events.
+
+### Several boards at once
+
+One tracker can follow up to 8 boards lying on one table and give each its own pose.
+Give the boards disjoint tag IDs (`pickTagIds` takes the IDs to leave out), and let
+`MatarThree` put every board's content in one world:
+
+```ts
+const taken: number[] = [];
+const boards = ['left-mat', 'right-mat'].map((seed) => {
+  const ids = pickTagIds('tag36h11', 16, seed, taken); // none of the IDs already used
+  taken.push(...ids);
+  return createBoard({
+    tags: layoutBorderTags({ areaMm: page, originMm: origin, sizeMm: 32, ids }),
+  });
+});
+const tracker = createTracker({ boards }); // throws if two boards share an ID
+const ar = new MatarThree({ tracker, renderer, scene, camera, reference: 'most-tags' });
+
+// one node per board: its content goes under it, in that board's coordinates
+const roots = boards.map(() => {
+  const root = new THREE.Group();
+  root.matrixAutoUpdate = false;
+  scene.add(root);
+  return root;
+});
+renderer.setAnimationLoop(() => {
+  const { placements } = ar.update();
+  roots.forEach((root, i) => {
+    const m = placements[i];
+    root.visible = !!m;
+    if (m) root.matrix.copy(m);
+  });
+  renderer.render(scene, camera);
+});
+```
+
+The world is the frame of one board, the reference: with `reference: 'most-tags'` the
+board seen with the most tags, so the camera keeps going while any board is in view.
+`placements[i]` puts board `i` in that frame (the identity for the reference, null for a
+board not tracked). Each `'pose'` event carries every board's pose in `e.boards`;
+`e.pose` and `e.smoothed` stay board 0's, so code written for one board keeps working.
+
+The full API is in
 [ARCHITECTURE.md §8](docs/ARCHITECTURE.md#8-public-api-normative), and the known
 limitations are in [SPEC.md §7](docs/SPEC.md#7-known-limitations-documented-to-users).
 
