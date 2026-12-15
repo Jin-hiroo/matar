@@ -21,11 +21,16 @@ export function createHost(post: Post, stages: Stages): (msg: MainToWorker) => P
   return async (msg) => {
     switch (msg.type) {
       case 'init':
-        processor = new FrameProcessor(stages, msg.board, msg.intrinsics, msg.options);
+        processor = new FrameProcessor(
+          stages,
+          msg.boards ?? [msg.board],
+          msg.intrinsics,
+          msg.options,
+        );
         post({ type: 'ready' });
         return;
       case 'board':
-        processor?.setBoard(msg.board);
+        processor?.setBoards(msg.boards ?? [msg.board]);
         return;
       case 'intrinsics':
         processor?.setIntrinsics(msg.intrinsics, msg.source);

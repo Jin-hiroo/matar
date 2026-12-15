@@ -14,3 +14,4 @@ export {
   type RectMm,
 } from './layout.js';
 export { tagSvg, boardSvg, type TagSvgOptions, type BoardSvgOptions } from './svg.js';
+export { MAX_BOARDS, boardsError, checkBoards, matchBoards, sameBoard } from './boards.js';
