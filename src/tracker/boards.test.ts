@@ -552,9 +552,19 @@ describe('tracker with several boards', () => {
       tags: [{ id: { toString: null }, centerMm: [0, 0], sizeMm: 32, rotationDeg: 0 }],
     } as unknown as Board;
     expect(thrown(() => createTracker({ board: odd }, env)).code).toBe('invalid-boards');
-    // a large preallocated tag list is rejected without copying every slot
-    const big = { family: 'tag36h11', tags: new Array(1_000_000) } as Board;
+    // a large preallocated tag list is rejected without copying every slot:
+    // the copy stops at the first hole, so a slot after it is never read
+    const tags = new Array<unknown>(1_000_000);
+    let reads = 0;
+    Object.defineProperty(tags, 1, {
+      get() {
+        reads++;
+        return board(9).tags[0];
+      },
+    });
+    const big = { family: 'tag36h11', tags } as Board;
     const e = thrown(() => createTracker({ boards: [board(1), big] }, env));
+    expect(reads).toBe(0);
     expect(e.code).toBe('invalid-boards');
     expect(e.boards).toEqual([1]);
   });
