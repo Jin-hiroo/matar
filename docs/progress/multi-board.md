@@ -208,3 +208,24 @@ before its fix (checked by running it against the old source files).
   ("Copy report copies the timings").
 - No Codex re-review from this thread (a child starts no subagents): left to
   the parent.
+
+## Review fixes, round 3 (Codex review of d954685..38cfab5, 2026-12-15)
+
+Fixed by the parent thread (all small, in the board check). Round 4 (Codex,
+review of 38cfab5..5db4d79): the four findings fixed, no regression, ready
+for a PR; its one low note is fixed in the commit after.
+
+| Finding | Fix |
+| --- | --- |
+| 1. Bug (blocking): a sparse list `[a, , b]` passed `checkBoards` (forEach skips holes) and broke every later frame in the worker | `checkBoards` visits every index (boards and tags); the tracker copies every index; `too-many-boards` is checked first |
+| 2. Risk: the copy turned a `[x, y, z]` or `{0: x, 1: z}` centre into a valid pair | a centre is copied only when it is an array of exactly two values, else NaN (rejected) |
+| 3. Risk: a tag hole or an object ID threw a TypeError, not `invalid-boards` | tags checked by index; a tag ID must be a number before the range check; the copy no longer calls the list's own `map` |
+| 4. Nit: migration note | CHANGELOG "Migration from 0.3" has a run-time section on board identity |
+| Round 4, low: a large sparse tag list made a copy per slot before rejection | the copy stops at the first missing or non-object tag (`INVALID_TAGS`) |
+
+**Checks after round 3** (2026-12-15, this Windows machine): `pnpm lint`,
+`pnpm typecheck`, `pnpm build` ok. `pnpm test`: 479 passed, 1 failed (480):
+the known synth render time limit (3.95 s against 3 s). size (size-limit
+run directly; the `size` script calls `pnpm`, not on this shell's PATH):
+core 42.15 kB / 50, `matar/three` 4.91 kB / 8, worker chunk 26.68 kB / 30.
+e2e not rerun (no change outside the board check).
