@@ -314,8 +314,8 @@ describe('placements', () => {
     const ps = posesFor(cam);
     const bad = new Float64Array(ps[1]!) as Mat4;
     bad[12] = NaN;
-    const sheared = new Float64Array(ps[1]!) as Mat4;
-    sheared[0] = 1.5;
+    const scaled = new Float64Array(ps[1]!) as Mat4;
+    scaled[0] = 1.5;
     const step = (f: number, b1: Mat4, lost1 = false) => {
       tracker.poseBoards(f, K, [
         { raw: ps[0]!, smoothed: ps[0]!, usedTagIds: tags(8) },
@@ -324,12 +324,34 @@ describe('placements', () => {
       return ar.update().placements[1];
     };
     expect(step(1, bad)).toBeNull(); // the first sample: nothing to show yet
-    expect(step(2, sheared)).toBeNull();
+    expect(step(2, scaled)).toBeNull();
     expectPlacement(step(3, ps[1]!), B0_FROM_B1);
     expectPlacement(step(4, bad), B0_FROM_B1);
     expectPlacement(step(5, ps[1]!), B0_FROM_B1);
     expect(step(6, ps[1]!, true)).toBeNull(); // lost, then seen again
     expectPlacement(step(7, ps[1]!), B0_FROM_B1);
+  });
+
+  it('a small shear is not rigid either: columns of length ~1 that are not at right angles', () => {
+    const { tracker, ar } = setup();
+    const id = new Float64Array(new Matrix4().elements) as Mat4;
+    // the other board's pose with element 4 at 0.04: its inverse has
+    // determinant 1 and column lengths within 0.1 %, but columns 0.04 apart
+    const sheared = new Float64Array(id) as Mat4;
+    sheared[4] = 0.04;
+    const scaled = new Float64Array(id) as Mat4;
+    scaled[0] = 1.5;
+    const step = (f: number, b1: Mat4) => {
+      tracker.poseBoards(f, K, [
+        { raw: id, smoothed: id, usedTagIds: tags(8) },
+        { raw: b1, smoothed: b1, usedTagIds: tags(4) },
+      ]);
+      return ar.update().placements[1];
+    };
+    expect(step(1, sheared)).toBeNull();
+    expect(step(2, scaled)).toBeNull();
+    expectPlacement(step(3, id), new Matrix4());
+    expectPlacement(step(4, sheared), new Matrix4()); // ignored, the mean stays
   });
 
   it('a rotation-only jump over 5° restarts after 3 frames', () => {

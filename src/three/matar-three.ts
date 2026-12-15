@@ -248,6 +248,11 @@ function isRigid(m: Matrix4): boolean {
   for (let c = 0; c < 3; c++) {
     const n = Math.hypot(e[4 * c]!, e[4 * c + 1]!, e[4 * c + 2]!);
     if (!(Math.abs(n - 1) < RIGID_TOL)) return false;
+    // and orthogonal to the next column (a shear keeps lengths and det near 1)
+    const d = (c + 1) % 3;
+    const dot =
+      e[4 * c]! * e[4 * d]! + e[4 * c + 1]! * e[4 * d + 1]! + e[4 * c + 2]! * e[4 * d + 2]!;
+    if (!(Math.abs(dot) < RIGID_TOL)) return false;
   }
   return Math.abs(m.determinant() - 1) < RIGID_TOL;
 }
@@ -276,7 +281,7 @@ const SWITCH_FRAMES = 3;
 const PLACE_FRAMES = 30;
 const NO_PLACEMENTS: readonly (Matrix4 | null)[] = Object.freeze([]);
 const NO_BOARDS: readonly Board[] = Object.freeze([]);
-/** placements: how far from a rigid transform a sample may be (column norms, determinant) */
+/** placements: how far from a rigid transform a sample may be (column norms and dot products, determinant) */
 const RIGID_TOL = 1e-3;
 /**
  * Stand-ins for the boards of a pose event without `PoseEventBoard.board`
