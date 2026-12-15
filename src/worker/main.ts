@@ -21,6 +21,8 @@ if (scope && typeof (globalThis as { document?: unknown }).document === 'undefin
   );
   let queue = Promise.resolve();
   scope.addEventListener('message', (e) => {
-    queue = queue.then(() => handle(e.data));
+    // the handler doesn't reject (failures are posted as `error`); if it ever
+    // did, the next message must still run
+    queue = queue.then(() => handle(e.data)).catch(() => undefined);
   });
 }
