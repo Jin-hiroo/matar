@@ -159,3 +159,52 @@ parent's decisions were followed. Each finding, and where it was fixed:
 - `pnpm test:e2e` (copy of the config on free ports 5287/5297, deleted
   after): 16 passed, 1 failed, the same Windows clipboard `\r\n` case
   as before ("Copy report copies the timings").
+
+## Review fixes, round 2 (Codex review of c1b4942..d954685, 2026-12-15)
+
+The review is `matar-v04-codex-review-2.md` in the thread-batch folder; the
+parent's decisions were followed. Every new test below fails on the code
+before its fix (checked by running it against the old source files).
+
+| Item   | Finding                                         | Fixed in         | Notes                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------ | ----------------------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bug 1  | three.js fallback throws without tracker.boards | 8020a2a          | `boardOf` reads `tracker.boards?.[i]`. Test: a fake tracker with `boards` removed, an event without `boards`, then rows without `board`: no throw, reference 0, camera at the pose, placements right.                                                                                                                                                                                  |
+| Bug 2  | mutable boards relabel events, wrong history    | 8e6d387, 8ef99eb | `snapshotBoard` (8e6d387) makes a deep-frozen copy of the data fields; `createTracker`, `setBoard` and `setBoards` copy first and use only the copies (checks, worker messages, `Tracker.boards`, `PoseEventBoard.board`, so the adapter's identity). Tests: in-place ID and geometry edits after the call, deep freeze, an old event keeps its board, equal data keeps the same copy. |
+| Risk 1 | grab-listener change drops the grabbed frame    | 9ae4883          | The stale cutoff moves only to the frame in flight (`inFlight`, non-null) and never back. Test: setters called from a `grab` listener on 3 frames (message order board, frame; every result kept), plus a frame in flight still dropped.                                                                                                                                               |
+| Risk 2 | malformed family / boards reach the worker      | 8e6d387          | `checkBoards` requires an object with a string `family`, and tags with a finite geometry (`centerMm` 2 finite numbers, `sizeMm` > 0, finite `rotationDeg`). The worker runs `checkBoards` before installing boards, also before the first detector. Host test: two invalid changes between init and frame 1 get `error`s, frames 1 and 2 are solved for the old board.                 |
+| Risk 3 | anonymous stand-ins trade histories             | 8020a2a          | `followBoards`: the same object first (any index), then `sameBoard` for real boards only; a stand-in matches only itself, so strictly by index. `boards.ts` now says empty tag lists are all equal. Test: [A, anon, anon] then [A, B, anon] with row 2 held keeps row 2's placement; B starts empty.                                                                                   |
+| Risk 4 | a small shear passes the rigid check            | 7c6e53a          | `isRigid` also bounds the three pairwise column dot products by the same 1e-3. Test: element 4 = 0.04 with an identity reference, next to the 1.5 scale case; neither is taken, and a later shear leaves the mean alone.                                                                                                                                                               |
+| Docs   | types, ARCHITECTURE, CHANGELOG, README          | dd82965          | `src/types.ts` docs went with the code commits (8e6d387, 8ef99eb). CHANGELOG 0.4.0: boards are copied (Changed), stricter checks, the grab-listener fix (Fixed), and a migration line for identity comparisons.                                                                                                                                                                        |
+
+**Choices made where the decisions left room:**
+
+- A board passed to `setBoards` whose data equals a tracked board's keeps that
+  board's existing copy, so `PoseEventBoard.board` stays the same object
+  across the change (the adapter's identity shortcut then sees no change).
+  `setBoard` always makes a fresh copy (it is the 0.3.0 reset).
+- `snapshotBoard` never throws: a malformed board gives a malformed copy,
+  which `checkBoards` then rejects with a `BoardsError`. A `boards` value
+  that isn't an array is passed on unchanged for the same reason.
+- The worker drops its detector when a change brings another family (it is
+  made again for the next frame). Only reachable past the tracker's checks
+  or through `setBoard`, but cheap to get right.
+- The worker unit test's fake detector now refuses IDs from 500 on (inside
+  tag36h11), so the detector's own refusal is still tested now that the
+  worker's check catches IDs outside the family first.
+
+**Checks after round 2** (2026-12-15, this Windows machine):
+
+- `pnpm lint`, `pnpm typecheck`, `pnpm build`: ok. Each intermediate commit
+  also typechecks, and the touched unit tests pass at 8e6d387, 8ef99eb and
+  8020a2a.
+- `pnpm test`: 474 passed, 2 failed (476 tests, 43 files): the same two
+  timing failures as before (synth render 6.6 s against a 3 s limit;
+  shutter-pipeline "keeps the focal length" 30 s timeout under load).
+- `pnpm size`: core + module worker 42.06 kB / 50 kB (was 41.83),
+  `matar/three` 4.91 kB / 8 kB (was 4.80), worker chunk 26.62 kB / 30 kB
+  (was 25.82). No budget changed.
+- `pnpm test:e2e` (copy of the config on free ports 5287/5297, deleted
+  after): 16 passed, 1 failed, the same Windows clipboard `\r\n` case
+  ("Copy report copies the timings").
+- No Codex re-review from this thread (a child starts no subagents): left to
+  the parent.
