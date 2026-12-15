@@ -15,9 +15,17 @@
  *   stats. With several boards (§6.5) each has its own filter and its own entry
  *   in `PoseEvent.boards`; `pose` and `smoothed` are board 0's. `setBoards`
  *   keeps the filter of a board that is the same as before (`matchBoards`);
- *   `setBoard` resets it, as in matar 0.3.0. Both post the new boards first
- *   (data fields only, `boardData`) and change the tracker's state only once
- *   that succeeded, so a throw leaves the tracker and the worker as they were.
+ *   `setBoard` resets it, as in matar 0.3.0. The tracker keeps deep-frozen
+ *   copies of the boards' data (`snapshotBoard`), taken when they are given:
+ *   the checks, the worker messages, `Tracker.boards` and
+ *   `PoseEventBoard.board` all use them, so editing the caller's objects
+ *   afterwards changes nothing. A copy equal to a tracked board's is replaced
+ *   by that board's own copy (one object per printed board). Both setters
+ *   post the new boards first and change the tracker's state only once that
+ *   succeeded, so a throw leaves the tracker and the worker as they were. The
+ *   frame in flight then (if any) was sent for the old boards: its result is
+ *   dropped. A frame grabbed in a `grab` listener that changes the boards is
+ *   sent after the change and kept.
  * - Lifecycle (§6.4): hidden page or muted track → `paused`; visible and
  *   unmuted → `running`, re-acquiring the camera if the track ended meanwhile.
  * - `camera.maxExposureMs` (§6.1): `EXPOSURE_SETTLE_MS` after each camera
@@ -353,7 +361,9 @@ class TrackerImpl extends EventTarget implements Tracker {
     // posted: commit (setBoard: every filter above is a new one)
     this.filters = filters;
     this._boards = next;
-    this.staleUpTo = this.frameId; // a frame in flight is solved for the old boards
+    // the frame in flight was sent for the old boards; one grabbed in a `grab`
+    // listener that called this isn't in flight yet and goes out after the change
+    if (this.inFlight !== null) this.staleUpTo = Math.max(this.staleUpTo, this.inFlight);
   }
 
   /** the boards as `init` takes them (§6.3): board 0, and all of them when there are more */
