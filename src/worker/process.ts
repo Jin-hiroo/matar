@@ -40,8 +40,10 @@
  * its viewing-direction rule compares keyframes of one board only
  * (src/pose/focal.ts). `setBoards` keeps the state of a board that is the
  * same as before (`sameBoard`), and the focal keyframes while any board is
- * kept; `setBoard` starts everything afresh, as in matar 0.3.0. Either
- * changes nothing if the detector rejects the new IDs.
+ * kept; `setBoard` starts everything afresh, as in matar 0.3.0. The boards
+ * are checked again here (`checkBoards`), also before the first frame has
+ * made a detector: a message that didn't come through the tracker's checks
+ * throws (the host answers it with an `error`) and changes nothing.
  *
  * The stages are injected (`Stages`) so tests can use fakes; the defaults are
  * in `./stages.ts`.
@@ -62,7 +64,7 @@ import type {
   WorkerOptions,
   WorkerToMain,
 } from '../types.js';
-import { matchBoards } from '../board/boards.js';
+import { checkBoards, matchBoards } from '../board/boards.js';
 import { readFrameIndex } from './gray.js';
 
 export interface Stages {
@@ -160,12 +162,15 @@ export class FrameProcessor {
    * the focal estimator, which tells boards apart by object, sees one board.
    */
   private applyBoards(boards: readonly Board[], keep: boolean): boolean {
+    checkBoards(boards); // may throw: nothing changed yet
     const old = this.boards;
     const match = keep ? matchBoards(old, boards) : boards.map(() => -1);
     const boardOf = new Map<number, number>();
     boards.forEach((b, i) => {
       for (const t of b.tags) boardOf.set(t.id, i);
     });
+    // another family needs another detector (made for the next frame)
+    if (this.detector && old[0]?.family !== boards[0]?.family) this.detector = null;
     this.detector?.setIds([...boardOf.keys()]); // may throw: nothing changed yet
     const before = this.previous;
     this.previous = match.map((m) => (m >= 0 ? before[m] : undefined));

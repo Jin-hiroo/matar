@@ -2,11 +2,16 @@
  * Boards tracked together (ARCHITECTURE.md §6.5): the rules a list of boards
  * must meet, and which boards of a new list are the same as before.
  *
- * - `checkBoards(boards)`: 1 to MAX_BOARDS boards, one known tag family, every
- *   tag ID an integer of that family, no tag ID on two boards (so the union of
+ * - `checkBoards(boards)`: 1 to MAX_BOARDS boards, one known tag family (a
+ *   string), every tag ID an integer of that family with a finite geometry
+ *   (centre, size > 0, rotation), no tag ID on two boards (so the union of
  *   their IDs fits in the family too). Throws a `BoardsError` (src/types.ts)
- *   with the IDs and board indices involved, before the worker sees them: a
- *   bad ID would otherwise only fail there, in the detector.
+ *   with the IDs and board indices involved. The tracker runs it before the
+ *   worker sees the boards, and the worker again before it takes them.
+ * - `snapshotBoard(board)`: a deep-frozen copy of a board's data fields
+ *   (family; each tag's ID, centre, size, rotation), never throwing, so that
+ *   `checkBoards` judges, and everything after uses, data the caller can no
+ *   longer change.
  * - `sameBoard(a, b)`: same family and the same tag list (IDs, centres, sizes,
  *   rotations, in order). Such a board is the same printed board, so its state
  *   (pose filter, the IPPE `previous`) carries over (§6.5, "setBoards").
@@ -67,6 +72,20 @@ export function checkBoards(boards: readonly Board[]): void {
   if (!Array.isArray(boards) || boards.length === 0) {
     throw boardsError('invalid-boards', 'boards: give at least one board');
   }
+  const notBoards: number[] = [];
+  boards.forEach((b: unknown, i) => {
+    if (typeof b !== 'object' || b === null || typeof (b as Board).family !== 'string') {
+      notBoards.push(i);
+    }
+  });
+  if (notBoards.length) {
+    throw boardsError(
+      'invalid-boards',
+      `boards: boards ${notBoards.join(', ')} aren't boards (an object with a family name and tags)`,
+      [],
+      notBoards,
+    );
+  }
   if (boards.length > MAX_BOARDS) {
     const extra = boards.map((_, i) => i).slice(MAX_BOARDS);
     throw boardsError(
@@ -91,18 +110,18 @@ export function checkBoards(boards: readonly Board[]): void {
   }
   let count: number;
   try {
-    count = getFamily(String(family)).count;
+    count = getFamily(family as string).count; // `as`: checked to be a string above
   } catch {
     throw boardsError('invalid-boards', `boards: unknown tag family '${family}'`, [], [0]);
   }
   const noTags: number[] = [];
   boards.forEach((b, i) => {
-    if (!Array.isArray(b.tags)) noTags.push(i);
+    if (!Array.isArray(b.tags) || !b.tags.every(isTagShape)) noTags.push(i);
   });
   if (noTags.length) {
     throw boardsError(
       'invalid-boards',
-      `boards: the tags of boards ${noTags.join(', ')} aren't a list`,
+      `boards: the tags of boards ${noTags.join(', ')} aren't a list of tags with a finite centre [x, z], size > 0 and rotation`,
       [],
       noTags,
     );
@@ -151,6 +170,47 @@ export function checkBoards(boards: readonly Board[]): void {
       idx,
     );
   }
+}
+
+function isTagShape(t: unknown): boolean {
+  if (typeof t !== 'object' || t === null) return false;
+  const { centerMm: c, sizeMm, rotationDeg } = t as BoardTag;
+  return (
+    Array.isArray(c) &&
+    c.length === 2 &&
+    Number.isFinite(c[0]) &&
+    Number.isFinite(c[1]) &&
+    Number.isFinite(sizeMm) &&
+    sizeMm > 0 &&
+    Number.isFinite(rotationDeg)
+  );
+}
+
+/**
+ * A deep-frozen copy of a board's data fields: `family`, and per tag `id`,
+ * `centerMm`, `sizeMm`, `rotationDeg` (anything else, e.g. an app's own
+ * fields, is left out). Never throws: a malformed board gives a malformed
+ * copy for `checkBoards` to reject.
+ */
+export function snapshotBoard(b: Board): Board {
+  const src = b as Partial<Board> | null | undefined;
+  const tags = src?.tags;
+  return Object.freeze({
+    family: src?.family as string,
+    tags: Array.isArray(tags)
+      ? Object.freeze(
+          tags.map((t: Partial<BoardTag> | null | undefined) => {
+            const c = t?.centerMm;
+            return Object.freeze({
+              id: t?.id as number,
+              centerMm: Object.freeze([c?.[0], c?.[1]]) as unknown as BoardTag['centerMm'],
+              sizeMm: t?.sizeMm as number,
+              rotationDeg: t?.rotationDeg as number,
+            });
+          }),
+        )
+      : (tags as unknown as readonly BoardTag[]),
+  });
 }
 
 function sameTag(a: BoardTag, b: BoardTag): boolean {
