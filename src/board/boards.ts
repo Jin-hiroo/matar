@@ -2,9 +2,11 @@
  * Boards tracked together (ARCHITECTURE.md §6.5): the rules a list of boards
  * must meet, and which boards of a new list are the same as before.
  *
- * - `checkBoards(boards)`: 1 to MAX_BOARDS boards, one tag family, no tag ID on
- *   two boards (so the union of their IDs fits in the family too). Throws a
- *   `BoardsError` (src/types.ts) with the IDs and board indices involved.
+ * - `checkBoards(boards)`: 1 to MAX_BOARDS boards, one known tag family, every
+ *   tag ID an integer of that family, no tag ID on two boards (so the union of
+ *   their IDs fits in the family too). Throws a `BoardsError` (src/types.ts)
+ *   with the IDs and board indices involved, before the worker sees them: a
+ *   bad ID would otherwise only fail there, in the detector.
  * - `sameBoard(a, b)`: same family and the same tag list (IDs, centres, sizes,
  *   rotations, in order). Such a board is the same printed board, so its state
  *   (pose filter, the IPPE `previous`) carries over (§6.5, "setBoards").
@@ -14,6 +16,7 @@
  *
  * Pure; no browser globals. Board coordinates are mm (§2.1).
  */
+import { getFamily } from '../tags/index.js';
 import type { Board, BoardsError, BoardsErrorCode, BoardTag } from '../types.js';
 
 /** at most this many boards are tracked together (§6.5) */
@@ -57,7 +60,8 @@ function list(values: readonly number[]): string {
 
 /**
  * Throws a `BoardsError` unless `boards` can be tracked together: 1 to
- * MAX_BOARDS boards, all of one family, no tag ID on two of them.
+ * MAX_BOARDS boards with a tag list, all of one known family, every tag ID an
+ * integer in 0 … family size − 1, no tag ID on two of them.
  */
 export function checkBoards(boards: readonly Board[]): void {
   if (!Array.isArray(boards) || boards.length === 0) {
@@ -83,6 +87,44 @@ export function checkBoards(boards: readonly Board[]): void {
       `boards: every board must use the family of board 0 (${family}); boards ${others.join(', ')} don't`,
       [],
       others,
+    );
+  }
+  let count: number;
+  try {
+    count = getFamily(String(family)).count;
+  } catch {
+    throw boardsError('invalid-boards', `boards: unknown tag family '${family}'`, [], [0]);
+  }
+  const noTags: number[] = [];
+  boards.forEach((b, i) => {
+    if (!Array.isArray(b.tags)) noTags.push(i);
+  });
+  if (noTags.length) {
+    throw boardsError(
+      'invalid-boards',
+      `boards: the tags of boards ${noTags.join(', ')} aren't a list`,
+      [],
+      noTags,
+    );
+  }
+  const badIds = new Set<number>();
+  const badBoards = new Set<number>();
+  boards.forEach((b, i) => {
+    for (const t of b.tags) {
+      if (!Number.isInteger(t.id) || t.id < 0 || t.id >= count) {
+        badIds.add(t.id);
+        badBoards.add(i);
+      }
+    }
+  });
+  if (badIds.size) {
+    const ids = [...badIds].sort((a, b) => a - b);
+    const idx = [...badBoards].sort((a, b) => a - b);
+    throw boardsError(
+      'invalid-boards',
+      `boards: tag IDs ${list(ids)} (boards ${idx.join(', ')}) aren't IDs of ${family} (integers 0…${count - 1}); make boards with createBoard`,
+      ids,
+      idx,
     );
   }
   const owner = new Map<number, number>();

@@ -35,10 +35,13 @@
  * (corrected) detections are grouped by board, and each board with tags in
  * the frame gets its own pose, from its own tags and with its own `previous`
  * for the IPPE choice. The rolling-shutter estimate and the focal
- * self-calibration are fed the pose of the board with the most tags in the
- * frame (the first such board on a tie). `setBoards` keeps the state of a
- * board that is the same as before (`sameBoard`) and the focal keyframes
- * while any board is kept.
+ * self-calibration are fed the pose of the board with the most inlier tags in
+ * the frame (the first such board on a tie). The focal estimate is shared;
+ * its viewing-direction rule compares keyframes of one board only
+ * (src/pose/focal.ts). `setBoards` keeps the state of a board that is the
+ * same as before (`sameBoard`), and the focal keyframes while any board is
+ * kept; `setBoard` starts everything afresh, as in matar 0.3.0. Either
+ * changes nothing if the detector rejects the new IDs.
  *
  * The stages are injected (`Stages`) so tests can use fakes; the defaults are
  * in `./stages.ts`.
@@ -99,7 +102,7 @@ const NO_MOTION_MS = 1e6;
 export class FrameProcessor {
   private boards: readonly Board[] = [];
   /** board index of each tag ID of the boards */
-  private readonly boardOf = new Map<number, number>();
+  private boardOf = new Map<number, number>();
   /** per board: this frame's (corrected) detections of its tags; reused */
   private groups: TagDetection[][] = [];
   /** per board: its last pose, for the IPPE choice (§5.2) */
@@ -126,12 +129,17 @@ export class FrameProcessor {
     private readonly options: WorkerOptions,
   ) {
     this.provided = intrinsics;
-    this.applyBoards(isBoardList(boards) ? boards : [boards]);
+    this.applyBoards(isBoardList(boards) ? boards : [boards], false);
   }
 
-  /** `setBoards([board])` */
+  /**
+   * One new board, as in matar 0.3.0: its `previous` and the focal keyframes
+   * start afresh even if it is the same board as before.
+   */
   setBoard(board: Board): void {
-    this.setBoards([board]);
+    this.applyBoards([board], false);
+    for (const s of this.sizes.values()) s.focal.reset();
+    this.shutterKey = '';
   }
 
   /**
@@ -139,28 +147,32 @@ export class FrameProcessor {
    * its `previous`; the focal keyframes are kept while any board is kept.
    */
   setBoards(boards: readonly Board[]): void {
-    const kept = this.applyBoards(boards);
+    const kept = this.applyBoards(boards, true);
     if (!kept) for (const s of this.sizes.values()) s.focal.reset();
     // the readout is the camera's, not the board's: keep it, forget the last frame's corners
     this.shutterKey = '';
   }
 
-  /** Takes the boards; returns whether any board is the same as before. */
-  private applyBoards(boards: readonly Board[]): boolean {
-    const match = matchBoards(this.boards, boards);
+  /**
+   * Takes the boards (`keep`: a board the same as before keeps its state);
+   * returns whether any board was kept. The detector takes the new IDs first:
+   * if it throws, nothing has changed. A kept board stays the same object, so
+   * the focal estimator, which tells boards apart by object, sees one board.
+   */
+  private applyBoards(boards: readonly Board[], keep: boolean): boolean {
+    const old = this.boards;
+    const match = keep ? matchBoards(old, boards) : boards.map(() => -1);
+    const boardOf = new Map<number, number>();
+    boards.forEach((b, i) => {
+      for (const t of b.tags) boardOf.set(t.id, i);
+    });
+    this.detector?.setIds([...boardOf.keys()]); // may throw: nothing changed yet
     const before = this.previous;
     this.previous = match.map((m) => (m >= 0 ? before[m] : undefined));
-    this.boards = boards;
-    this.boardOf.clear();
-    const ids: number[] = [];
-    boards.forEach((b, i) => {
-      for (const t of b.tags) {
-        this.boardOf.set(t.id, i);
-        ids.push(t.id);
-      }
-    });
+    // `!`: m is an index of old
+    this.boards = boards.map((b, i) => (match[i]! >= 0 ? old[match[i]!]! : b));
+    this.boardOf = boardOf;
     this.groups = boards.map(() => []);
-    this.detector?.setIds(ids);
     return match.some((m) => m >= 0);
   }
 
@@ -216,22 +228,25 @@ export class FrameProcessor {
       const b = boardOf.get(d.id);
       if (b !== undefined) groups[b]?.push(d);
     }
-    // one pose per board with tags in view; `best`: the one from the most tags
-    const poses: (BoardPose | null)[] = [];
+    // one pose per board with tags in view; `best`: the one from the most
+    // inlier tags. `poses` (a new array: it goes out with the result) only
+    // with several boards
+    const poses: (BoardPose | null)[] | null = boards.length > 1 ? [] : null;
+    let pose0: BoardPose | null = null;
+    let pose: BoardPose | null = null;
     let best = -1;
-    let bestTags = 0;
     for (let i = 0; i < boards.length; i++) {
       const g = groups[i]!; // `!`: groups has one entry per board
       const p = g.length ? this.stages.estimatePose(g, boards[i]!, k, previous[i]) : null;
-      poses.push(p);
+      poses?.push(p);
+      if (i === 0) pose0 = p;
       if (!p) continue;
       previous[i] = p.boardFromCamera;
-      if (best < 0 || p.usedTagIds.length > bestTags) {
+      if (!pose || p.usedTagIds.length > pose.usedTagIds.length) {
         best = i;
-        bestTags = p.usedTagIds.length;
+        pose = p;
       }
     }
-    const pose = best >= 0 ? poses[best]! : null; // `!`: best < poses.length
     const poseBoard = best >= 0 ? boards[best]! : null;
     if (pose && poseBoard && corrects) shutter.add(pose, poseBoard, k);
     const t2 = now();
@@ -260,7 +275,7 @@ export class FrameProcessor {
       width,
       height,
       detections,
-      pose: poses[0] ?? null,
+      pose: pose0,
       intrinsics: k,
       focalSource,
       readoutMs,
@@ -276,7 +291,7 @@ export class FrameProcessor {
       },
       frame,
     };
-    if (boards.length > 1) result.poses = poses;
+    if (poses) result.poses = poses;
     if (this.options.debug) {
       result.debugFrameIndex = readFrameIndex(gray.data, width, height);
       result.thumbnail = thumbnail(gray);
