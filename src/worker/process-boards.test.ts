@@ -66,7 +66,8 @@ function mark(x: number): Mat4 {
  * `reject` (its `rejectedTagIds`), and returns null for a board whose first
  * tag ID is in `fail`; the shutter's `correct` moves corners by +0.5 px (so
  * corrected detections can be told from detected ones); the detector throws
- * on IDs outside tag36h11, as the real one does.
+ * on IDs from 500 on (inside tag36h11: the worker's own check passes them, so
+ * the detector's refusal is what is tested).
  */
 function fakes() {
   const reject = new Set<number>();
@@ -84,7 +85,7 @@ function fakes() {
   const detector: Detector = {
     detect: () => seen,
     setIds: (ids) => {
-      for (const id of ids as number[]) if (id >= 587) throw new Error(`tag id ${id} out of range`);
+      for (const id of ids as number[]) if (id >= 500) throw new Error(`tag id ${id} out of range`);
       calls.ids.push([...(ids as number[])]);
     },
   };
@@ -284,13 +285,19 @@ describe('FrameProcessor with several boards', () => {
     }
   });
 
-  it('a board change the detector rejects changes nothing', () => {
+  it('a board change the worker or its detector rejects changes nothing', () => {
     const f = fakes();
     const p = new FrameProcessor(f.stages, [board(1), board(10)], K, OPTIONS);
     f.see([1, 10]);
     p.process(GRAY, 1, 0, INFO, 0);
-    expect(() => p.setBoards([board(1), board(587)])).toThrow(/out of range/);
-    expect(() => p.setBoard(board(600))).toThrow(/out of range/);
+    // the worker's own check (checkBoards): not IDs of the family, not a family name
+    expect(() => p.setBoards([board(1), board(587)])).toThrow(/aren't IDs of tag36h11/);
+    expect(() => p.setBoard(board(600))).toThrow(/aren't IDs of tag36h11/);
+    expect(() => p.setBoard({ family: ['tag36h11'], tags: [] } as unknown as Board)).toThrow(
+      /aren't boards/,
+    );
+    // the detector's refusal
+    expect(() => p.setBoards([board(1), board(500)])).toThrow(/out of range/);
     expect(f.calls.focalResets).toBe(0);
     const { result } = p.process(GRAY, 2, 33, INFO, 0);
     expect(result.poses?.map((x) => x?.usedTagIds ?? null)).toEqual([[1], [10]]);
@@ -326,5 +333,32 @@ describe('FrameProcessor with several boards', () => {
     expect(posted.map((m) => m.type)).toEqual(['ready', 'result', 'error', 'result']);
     expect(posted[2]?.frameId).toBeUndefined();
     expect(posted[3]?.frameId).toBe(2);
+  });
+
+  it('a board change before the first frame (no detector yet) is checked too', async () => {
+    const f = fakes();
+    const posted: { type: string; frameId?: number }[] = [];
+    const host = createHost((m) => posted.push(m), f.stages);
+    const frame = (frameId: number) =>
+      ({
+        type: 'frame',
+        frameId,
+        timestampMs: frameId * 33,
+        displayWidth: 64,
+        displayHeight: 48,
+        screenAngleDeg: 0,
+        gray: { width: 64, height: 48, data: new ArrayBuffer(64 * 48) },
+      }) as const;
+    await host({ type: 'init', board: board(1), intrinsics: K, options: OPTIONS });
+    // straight to the worker, past the tracker's checks: an ID outside the family
+    await host({ type: 'board', board: board(587) });
+    await host({ type: 'board', board: board(2), boards: [board(2), board(588)] });
+    f.see([1]);
+    await host(frame(1));
+    await host(frame(2));
+    expect(posted.map((m) => m.type)).toEqual(['ready', 'error', 'error', 'result', 'result']);
+    // the frames were solved for board(1), the board before the rejected changes
+    expect(f.calls.ids[0]).toEqual([1]);
+    expect(f.calls.poses.map((c) => c.ids)).toEqual([[1], [1]]);
   });
 });

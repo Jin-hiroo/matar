@@ -77,6 +77,26 @@ describe('checkBoards', () => {
     expect(() => checkBoards([board(1, 1), board(2), board()])).not.toThrow();
   });
 
+  it('a family that is not a string, or tags without a finite geometry, are rejected', () => {
+    const notString = thrown(() =>
+      checkBoards([{ family: ['tag36h11'], tags: [] } as unknown as Board]),
+    );
+    expect(notString.code).toBe('invalid-boards');
+    expect(notString.boards).toEqual([0]);
+    expect(thrown(() => checkBoards([board(1), null as unknown as Board])).boards).toEqual([1]);
+    const bad = (tag: object) => ({ ...board(9), tags: [{ ...board(9).tags[0]!, ...tag }] });
+    for (const tag of [
+      { sizeMm: 0 },
+      { sizeMm: NaN },
+      { centerMm: [1] },
+      { rotationDeg: Infinity },
+    ]) {
+      const e = thrown(() => checkBoards([board(1), bad(tag) as Board]));
+      expect(e.code).toBe('invalid-boards');
+      expect(e.boards).toEqual([1]);
+    }
+  });
+
   it('tag IDs outside the family and unknown families are rejected before the worker sees them', () => {
     const bad = thrown(() => checkBoards([board(1, 2), board(587, 3), board(-1, 1.5)]));
     expect(bad.code).toBe('invalid-boards');
