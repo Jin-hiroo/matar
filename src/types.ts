@@ -78,11 +78,12 @@ export interface Board {
  * - `'mixed-families'`: the boards don't all use one tag family;
  * - `'too-many-boards'`: more than `MAX_BOARDS` (8);
  * - `'invalid-boards'`: no board, both `board` and `boards` given, a
- *   board that isn't an object, a family that isn't the name (a string) of a
- *   known family, a board without a tag list, a tag without a finite
- *   geometry (`centerMm` two finite numbers, `sizeMm` finite and > 0,
- *   `rotationDeg` finite), or a tag ID that isn't an integer ID of the
- *   family (`ids`: those IDs).
+ *   board that isn't an object (a missing slot in the list included), a
+ *   family that isn't the name (a string) of a known family, a board without
+ *   a tag list, a tag that is missing, has an ID that isn't a number, or has
+ *   no finite geometry (`centerMm` an array of exactly two finite numbers,
+ *   `sizeMm` finite and > 0, `rotationDeg` finite), or a tag ID that isn't
+ *   an integer ID of the family (`ids`: those IDs).
  */
 export type BoardsErrorCode =
   'overlapping-ids' | 'mixed-families' | 'too-many-boards' | 'invalid-boards';

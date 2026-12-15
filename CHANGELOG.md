@@ -73,11 +73,14 @@ All notable changes to matar. The format follows
   `centerMm`, `sizeMm`, `rotationDeg`), made when they are called; `tracker.boards`
   and `PoseEventBoard.board` return those copies, not the app's objects, and fields
   other than the data aren't kept. Editing a board object afterwards changes nothing; to
-  track an edited board, pass it again (it is a new board unless its data equals a
-  tracked one's, which keeps its copy and filter).
+  track an edited board, pass it again. It is a new board, except that `setBoards`
+  keeps the copy and filter of a board whose data equals a tracked one's (`setBoard`
+  always starts afresh).
 - Board checks are stricter: `family` must be a string (an array holding a name used to
-  pass), and every tag needs a finite geometry (`centerMm` two finite numbers, `sizeMm`
-  finite and > 0, `rotationDeg` finite); otherwise `'invalid-boards'`.
+  pass), and every tag needs a numeric ID and a finite geometry (`centerMm` an array of
+  exactly two finite numbers, `sizeMm` finite and > 0, `rotationDeg` finite); a missing
+  slot in the board list or a tag list (`[a, , b]`) is rejected too. All of these throw
+  `'invalid-boards'`, not a `TypeError`.
 
 ### Migration from 0.3
 
@@ -94,8 +97,17 @@ needs no change. These break at compile time:
   `{ index: 0, board, pose, smoothed }` entry for one board), and `reference: 0`,
   `boards` and `placements` to an update. `MatarThree` still accepts an event without
   `boards` at run time (board 0 only), and a tracker without `boards`.
-- **Comparing `tracker.boards` or `PoseEventBoard.board` with your own board objects**
-  by identity: they are the tracker's copies now. Compare by content, or keep the copies.
+
+One change shows only at run time:
+
+- **Board identity.** In 0.3.0 the tracker kept the board object you gave it, in a
+  TypeScript-private `board` field that JavaScript could still read
+  (`tracker.board === myBoard` was true). That field is gone, and `tracker.boards` and
+  `PoseEventBoard.board` hold the tracker's own copies, so comparing them with your
+  objects by identity is false, and compiles without a warning. Use `tracker.boards[0]`
+  in place of the old field, and compare boards by content or keep the copies. Only
+  `setBoards` reuses a copy (and its filter) when the new board's data equals a tracked
+  one's; `setBoard` always makes a fresh copy, as it always starts afresh.
 
 ### Fixed
 

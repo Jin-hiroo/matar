@@ -833,9 +833,14 @@ family). Otherwise `createTracker`, `setBoards` and
 `'overlapping-ids'` (with the shared `ids` and the `boards` holding them,
 so an app can say which boards need new IDs), `'mixed-families'`,
 `'too-many-boards'` or `'invalid-boards'` (none, both `board` and
-`boards`, a board that isn't an object, a family that isn't a known
-family's name, a tag list that isn't a list of tags with a finite geometry,
-or IDs outside the family, with those `ids`). The check runs on the main
+`boards`, a board that isn't an object or a missing slot in the list
+(`[a, , b]`), a family that isn't a known family's name, a tag list that
+isn't a list of tags with a numeric ID and a finite geometry (a missing tag
+slot included), or IDs outside the family, with those `ids`). Every index
+is checked, so a sparse list can't slip past as it would past `forEach`.
+The copies keep malformed data malformed: a `centerMm` that isn't an array
+of exactly two values is copied as NaN and rejected, never cut down to two
+of its values. The check runs on the main
 thread, before the worker sees the boards, and again in the worker before it
 takes a `board` message (also before the first frame has made a detector):
 a message that didn't come through the tracker's check is answered with an
