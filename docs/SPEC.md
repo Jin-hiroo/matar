@@ -116,7 +116,8 @@ See `docs/RESEARCH.md` for the sourced support details.
 - **Several boards** (F13) are placed against each other from frames that see
   both, so boards tracked together should lie still on one surface; a board
   moved by more than 20 mm or 5° is placed anew after 3 frames. Each board in
-  view costs one more pose solve per frame.
+  view costs one more pose solve per frame, and each tag ID tracked a little
+  more decoding per candidate quad (ARCHITECTURE.md §6.5).
 - **Rolling shutter.** While the phone moves, the camera's frame is skewed, and one
   pose per frame can't follow that everywhere. With the correction (the default)
   content near the middle of the tags in view stays put and content on the paper

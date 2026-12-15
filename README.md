@@ -150,8 +150,13 @@ renderer.setAnimationLoop(() => {
 The world is the frame of one board, the reference: with `reference: 'most-tags'` the
 board seen with the most tags, so the camera keeps going while any board is in view.
 `placements[i]` puts board `i` in that frame (the identity for the reference, null for a
-board not tracked). Each `'pose'` event carries every board's pose in `e.boards`;
-`e.pose` and `e.smoothed` stay board 0's, so code written for one board keeps working.
+board not tracked; `update().boards` says which boards the indices mean, if you change
+them). Each `'pose'` event carries every board's pose in `e.boards`; `e.pose` and
+`e.smoothed` stay board 0's, so code written for one board keeps working.
+`tracker.setBoards(boards)` changes the boards and keeps what it knows about the ones
+that stay; `setBoard(board)` starts afresh, as in 0.3. Upgrading code that implements
+`Tracker` or reads `options.board`: see the migration note in the
+[CHANGELOG](CHANGELOG.md).
 
 The full API is in
 [ARCHITECTURE.md §8](docs/ARCHITECTURE.md#8-public-api-normative), and the known

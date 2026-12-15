@@ -755,8 +755,10 @@ normative types are `MainToWorker`, `WorkerToMain` and `WorkerOptions` in
 `src/types.ts`:
 
 - main → worker: `init` (board, and with several boards `boards`, §6.5;
-  intrinsics or null → prior from the first frame, options), `board` (the
-  same two fields, from `setBoards`), `intrinsics` (provided/prior), `frame` (frameId,
+  intrinsics or null → prior from the first frame, options), `board` (from
+  `setBoards`: `board` and `boards`, any number, and the same boards keep
+  their state; from `setBoard`: `board` only, and everything starts afresh
+  as in 0.3.0), `intrinsics` (provided/prior), `frame` (frameId,
   timestampMs, display size and screen angle, and exactly one of a transferred
   `videoFrame` or a transferred `gray` buffer), `dispose`.
 - worker → main: `ready`; `result` (frameId, timestampMs, analysed size,
@@ -770,7 +772,9 @@ normative types are `MainToWorker`, `WorkerToMain` and `WorkerOptions` in
   `.speedPxS`, `brightness` (the frame's mean gray value, §6.1;
   `stats.camera.brightness`), timings, the gray buffer back for reuse, and
   with `debug` the test video's `debugFrameIndex`); `intrinsics` (a new estimate); `error`
-  (code, message); `fallback` (the frame was opaque and can't be copied:
+  (code, message; also the reply, without a frameId, to an `init`, `board`
+  or `intrinsics` message that failed and changed nothing: the worker's
+  message queue goes on); `fallback` (the frame was opaque and can't be copied:
   the tracker switches to the canvas path). Every `frame` gets exactly one
   reply (`result`, `fallback` or `error`), so the in-flight flag always
   clears. Results also carry `frame: FrameInfo` (path, format, coded size,
@@ -814,35 +818,61 @@ rendering must not throw.
 ### 6.5 Several boards (`src/board/boards.ts`, `src/worker/process.ts`, `src/tracker/`)
 
 One tracker can track up to `MAX_BOARDS` (8) boards at once:
-`createTracker({ boards })` instead of `{ board }` (exactly one of the two),
-`tracker.setBoards(boards)`; `setBoard(b)` is `setBoards([b])`.
+`createTracker({ boards })` instead of `{ board }` (exactly one of the two;
+`TrackerOptions` is a union, so both or neither is a type error),
+`tracker.setBoards(boards)`. `setBoard(b)` is not `setBoards([b])`: it
+keeps 0.3.0's behaviour and starts everything afresh (the pose filter, the
+IPPE `previous`, the focal keyframes), even for the board tracked before.
 
-**Rules** (`checkBoards`): 1 to 8 boards, one tag family, and no tag ID on
-two boards (so the union of their IDs fits in the family). Otherwise
-`createTracker` and `setBoards` throw a `BoardsError` (`name`
-`'MatarError'`) whose `code` is `'overlapping-ids'` (with the shared `ids`
-and the `boards` holding them, so an app can say which boards need new IDs),
-`'mixed-families'`, `'too-many-boards'` or `'invalid-boards'` (none, or
-both `board` and `boards`); `setBoards` then changes nothing. Disjoint ID
+**Rules** (`checkBoards`): 1 to 8 boards, one known tag family, every tag
+ID an integer ID of that family, and no tag ID on two boards (so the union of
+their IDs fits in the family). Otherwise `createTracker`, `setBoards` and
+`setBoard` throw a `BoardsError` (`name` `'MatarError'`) whose `code` is
+`'overlapping-ids'` (with the shared `ids` and the `boards` holding them,
+so an app can say which boards need new IDs), `'mixed-families'`,
+`'too-many-boards'` or `'invalid-boards'` (none, both `board` and
+`boards`, an unknown family, a tag list that isn't a list, or IDs outside
+the family, with those `ids`). The check runs on the main thread, before the
+worker sees the boards: a bad ID would otherwise only fail in the detector.
+
+**A change is all or nothing.** `setBoards` and `setBoard` check the boards,
+build the new filters and the worker message (only the boards' data fields:
+family, and each tag's ID, centre, size and rotation; an app's board may
+carry more that a structured clone rejects), post it, and only then commit.
+If anything throws, the tracker, its filters and the frame in flight are as
+before. In the worker, the detector takes the new IDs before anything else
+changes; a failed `board` message is answered with an `error` (§6.3). Disjoint ID
 sets come from `pickTagIds(family, count, seed, exclude)`: the first `count`
 IDs of the seed's permutation of the family (the same Fisher–Yates shuffle as
 §3.1, run until enough IDs are found) that aren't excluded. An empty
 `exclude` gives exactly the IDs of 0.3.0, and a longer list for the same seed
 and `exclude` starts with the shorter one.
 
-**Worker.** The detector decodes the union of the boards' IDs (its cost grows
-with the quads in the image, not the IDs, §4). After the rolling-shutter
+**Worker.** The detector decodes the union of the boards' IDs. Finding quads
+doesn't depend on the IDs, but decoding does: each quad's code is compared
+with the 4 rotations of every ID (`CodeMatcher.match`, a linear scan that
+stops at a match), so a quad that is no tag, the usual case in clutter, costs
+4 comparisons per ID: 64 for one 16-tag board, 512 for eight. Each is two
+popcounts, and the first usually rejects. After the rolling-shutter
 correction the detections are grouped by board (a map from tag ID to board),
 and each board with tags in the frame gets its own `estimatePose` from its own
 tags, with its own `previous` for the IPPE choice (§5.2). So a board's
 `usedTagIds` and `rejectedTagIds` hold only its own IDs; the result's
 `detections` stay every decoded tag. The focal self-calibration (§5.5) and
 the rolling-shutter estimate (§5.7) are camera properties: each frame they get
-the pose of the board fitted to the most tags (the first on a tie). The extra
-cost is one pose solve per board in view.
+the pose of the board fitted to the most inlier tags (the first on a tie), and
+its corrected detections. The focal estimate is shared, but a keyframe's
+viewing direction is in its board's frame and boards lie at any angle to each
+other, so the 10° separation rule only compares keyframes of the same board
+(`sameBoard`), and acceptance needs 3 keyframes of one board (all of them
+enter the fit). One camera pose over three boards turned by 0, 90 and 180°
+is one view, not three. A board kept by `setBoards` stays the same object in
+the worker. The extra cost is one pose solve per board in view.
 
 **Main thread.** One pose filter (§5.6) per board. `PoseEvent.boards` has one
-entry per board, in the order given: `{ index, pose, smoothed }`.
+entry per board, in the order given: `{ index, board, pose, smoothed }`,
+`board` being the object in `Tracker.boards` when the frame was solved (a
+listener can tell which board an index meant after `setBoards`).
 `PoseEvent.pose` and `.smoothed` are board 0's, so a single-board app sees no
 change. `stats` stays one (one camera).
 
@@ -852,8 +882,8 @@ rotations, in order; at any index, `matchBoards`) keeps its pose filter and
 its `previous`; the others start afresh. The focal keyframes are kept as long
 as at least one board is kept (an app adding a board when its data arrives
 mustn't lose the calibration); with none kept they are dropped, as a new board
-always did before 0.4. A frame in flight when `setBoards` is called was solved
-for the old list: its result is dropped.
+always did before 0.4. A frame in flight when `setBoards` or `setBoard` is
+called was solved for the old list: its result is dropped.
 
 ## 7. `matar/three` (`src/three/`)
 
@@ -966,9 +996,13 @@ a first or second pose), and a pose near the one before it drops it from the
 velocity. Poses more than 250 ms apart, a loss, a new
 orientation (other intrinsics size) and a tracker state change (stop, pause,
 restart) start a new motion; pose events queued before then are shown with
-their own pose but add nothing to the velocity. `setBoard()`
-isn't visible to `MatarThree`: if the new board puts the camera elsewhere, its
-first two poses are taken for spikes and the third restarts the motion.
+their own pose but add nothing to the velocity. So does a frame whose result
+the tracker dropped (a gap in the frame IDs while the tracker gives capture
+intervals, e.g. one solved for the boards before `setBoards`): the next
+event's interval then covers only the last frame, not the time since the
+event before, and a velocity over it would run too fast. Another board at the
+reference's index (`setBoard` or `setBoards` with a new board 0) is a change
+of reference (§7.4), which also starts a new motion.
 
 **Timing.** Velocities, the 100 ms and 250 ms limits and the 3-interval reach
 are measured on a motion clock: the sum of the pose events' capture intervals
@@ -1075,18 +1109,32 @@ pose event). `MatarThreeOptions.reference`:
   With board 0 out of view the camera is lost even if another board is
   tracked.
 - `'most-tags'`: the board with the most tags in its raw pose
-  (`usedTagIds`), with hysteresis. The reference stays while it is tracked
-  (`smoothed !== null`) unless another board has had more tags for 3 pose
-  events in a row; when it isn't tracked, the tracked board with the most tags
-  (the first on a tie) takes over at once; while no board is tracked it stays.
-  A tie never switches, so two boards seen equally well don't make the camera
-  flicker between them.
+  (`usedTagIds`), with hysteresis per board. The reference stays while it is
+  tracked (`smoothed !== null`) unless **one and the same** other board has
+  led it (the most tags among the others, the first on a tie, and more than
+  the reference) in 3 pose events in a row; another board taking the lead, or
+  none having more, starts the count again, and so do the end of a motion
+  (a restart, a pause, a gap, a loss). When the reference isn't tracked, the
+  tracked board with the most tags takes over at once; while no board is
+  tracked it stays (null if it was removed). A tie never switches, so two
+  boards seen equally well don't make the camera flicker between them.
+
+**Boards are followed by identity, not index.** Each pose event names its
+boards (`PoseEventBoard.board`). When they differ from the last event's
+(after `setBoards` or `setBoard`), the reference, the board leading the
+count and each placement history move to the index of the same board
+(`matchBoards`: the same family and tag list); a removed board takes its
+state with it, a new one starts empty. Another board at the reference's index
+is a change of reference. `update().boards` is the shown event's list, which
+`reference` and `placements` index; right after `setBoards` it can still
+be the old list for a frame or two.
 
 The camera, `tracking` and `carriedMs` are the reference's: its raw or
 smoothed pose goes through §7.1–7.2 as the one board's did. Each pose event
 keeps the reference it was given, so a frame on screen is drawn in the frame
 its pose was solved in. A change of reference ends the motion (as a loss does,
 §7.2): no velocity, extrapolation or spike gate across poses of two boards.
+So does a step of more than 250 ms, before the placements take the frame.
 
 **Placements.** `update().placements[i]` is `referenceFromBoard` of board `i`
 in metres (column-major, translation × `mmToM`): an app puts board `i`'s
@@ -1096,12 +1144,16 @@ with the reference. Boards lying on a table don't move against each other, so
 unlike the camera the placement can be smoothed heavily: from each pose event
 where both have a raw pose, `referenceFromCamera · boardFromCamera⁻¹` is
 averaged (a running mean over up to 30 frames, then exponential with weight
-1/30; position linearly, rotation by slerp). A placement more than 20 mm or 5°
-off the mean is ignored, unless 3 come in a row: then the mean restarts there
-(the board was moved). A board tracked without a raw pose (the filter's hold)
-keeps its placement; a board lost, or all of them while the reference is
-lost, and every board on a change of reference or the end of a motion, start
-afresh. The array and its matrices are reused by the next `update()`.
+1/30; position linearly, rotation by slerp; the first sample is copied). A
+placement more than 20 mm or 5° off the mean is ignored, unless 3 come in a
+row, each with both raw poses: then the mean restarts there (the board was
+moved). A frame without either raw pose breaks the row. A sample that isn't a
+finite rigid transform is ignored. A board tracked without a raw pose (the
+filter's hold) keeps its placement; a board lost, or all of them while the
+reference is lost, and every board on a change of reference or the end of a
+motion (a gap of more than 250 ms included: the sheets may have moved
+meanwhile), start afresh. The array and its matrices are reused by the next
+`update()`.
 
 ## 8. Public API (normative)
 
@@ -1138,7 +1190,10 @@ export type {
   CameraExposure,
   BoardsErrorCode,
   BoardsError, // §6.5: what createTracker / setBoards throw
-  TrackerOptions, // board or boards (§6.5)
+  TrackerOptions, // SingleBoardOptions | MultiBoardOptions: board or boards (§6.5)
+  SingleBoardOptions,
+  MultiBoardOptions,
+  TrackerOptionsBase,
   TrackerStats,
   Tracker, // boards, setBoard, setBoards (§6.5)
   TrackerEventMap,
