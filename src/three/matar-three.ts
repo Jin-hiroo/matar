@@ -33,6 +33,21 @@
  *   content can swim slightly during sudden moves). `'none'`: left to the app.
  * - Taps (§7.3): canvas client coordinates → NDC → a `Raycaster` through the
  *   current camera.
+ * - Several boards (§7.4): the world is one board's frame, the reference
+ *   (`reference: 'first'`: board 0; `'most-tags'`: the board with the most
+ *   tags, switched to when one other board has had more for 3 frames in a
+ *   row). Everything above uses the reference's poses. Boards are followed by
+ *   identity (`PoseEventBoard.board`, matched by tag list after
+ *   `setBoards`), not by index: another board at the reference's index is a
+ *   change of reference, and a board's placement history goes with it to its
+ *   new index. A change of reference, a gap of more than 250 ms between
+ *   frames and a frame whose result the tracker dropped (a gap in the frame
+ *   IDs) end the motion: no extrapolation, hysteresis or placement mean
+ *   across them. `update().placements` gives each board's
+ *   `referenceFromBoard` in metres, a running mean of the relative pose
+ *   (boards on a table lie still) that restarts after a jump of 20 mm or 5°
+ *   lasting 3 frames in a row with both raw poses; a non-finite or non-rigid
+ *   sample is ignored.
  *
  * Browser globals are only touched inside methods (SSR-safe import).
  */
@@ -50,7 +65,16 @@ import {
   type Scene,
   type WebGLRenderer,
 } from 'three';
-import type { CameraIntrinsics, GrabEvent, Mat4, PoseEvent, Tracker } from '../types.js';
+import { sameBoard } from '../board/boards.js';
+import type {
+  Board,
+  BoardPose,
+  CameraIntrinsics,
+  GrabEvent,
+  Mat4,
+  PoseEvent,
+  Tracker,
+} from '../types.js';
 import { coverFit, frustum } from './fit.js';
 import { trustedPose } from './trust.js';
 import { mmToM } from './units.js';
@@ -79,6 +103,20 @@ export interface MatarThreeOptions {
   pose?: 'raw' | 'smoothed';
   /** upload the grab event's `VideoFrame` (default; the `<video>` if it has none) or always the `<video>` */
   textureSource?: 'frame' | 'video';
+  /**
+   * Which board's frame is the three.js world (§7.4). `'first'` (default):
+   * board 0, always (one board: as before); if `setBoards` puts another
+   * board first, that is a change of reference. `'most-tags'`: the board with
+   * the most tags in its pose (`usedTagIds`). The hysteresis is per board:
+   * the reference changes when **one and the same** other board has had more
+   * tags than it in 3 pose events in a row (the first such board on a tie);
+   * another board taking the lead, or none having more, starts the count
+   * again, and so do a restart, a pause and a gap. It changes at once when
+   * the reference isn't tracked (to the tracked board with the most tags) or
+   * is no longer among the tracker's boards (null while none is tracked). A
+   * change starts a new motion (no extrapolation across it).
+   */
+  reference?: 'first' | 'most-tags';
 }
 
 export interface MatarThreeUpdate {
@@ -101,6 +139,42 @@ export interface MatarThreeUpdate {
    * it: beyond that the filter held its output (§5.6).
    */
   carriedMs: number;
+  /**
+   * the board whose frame is the world in this update (§7.4): the camera is
+   * placed in it, and `tracking` is about it. With `reference: 'first'` it is
+   * 0; null before the first pose event (and with `'most-tags'` until a
+   * board has had a pose)
+   */
+  reference: number | null;
+  /**
+   * the boards `reference` and `placements` index: those of the pose event
+   * on screen (`PoseEventBoard.board`), in its order. Right after
+   * `setBoards` the frame on screen can still be one solved for the boards
+   * before; empty before the first pose event
+   */
+  boards: readonly Board[];
+  /**
+   * per board of `boards`, `referenceFromBoard` in metres
+   * (column-major, translation × `mmToM`): put a board's content under a node
+   * with this matrix. The identity for the reference while it is tracked;
+   * null for a board that isn't tracked (its `smoothed` is null) or not yet
+   * seen together with the reference. Smoothed heavily (boards lying on a
+   * table don't move against each other): a running mean that restarts after
+   * a jump of 20 mm or 5° that lasts 3 frames. The array and its matrices
+   * are reused: valid until the next `update()`.
+   */
+  placements: readonly (Matrix4 | null)[];
+}
+
+/** What a pose event puts in the world (§7.4): its reference and the boards' placements (metres). */
+interface View {
+  ref: number | null;
+  /** the event's boards (not changed in place) */
+  boards: readonly Board[];
+  /** number of boards */
+  n: number;
+  has: Uint8Array;
+  m: Matrix4[];
 }
 
 /** One texture of the ring and the frame it holds. */
@@ -111,6 +185,82 @@ interface Slot {
   seq: number;
   /** this frame's pose event, once it arrived */
   pose: PoseEvent | null;
+  /** the reference and placements of that event */
+  view: View;
+}
+
+/**
+ * One board's `referenceFromBoard` (mm), smoothed (§7.4): a running mean over
+ * up to PLACE_FRAMES frames; a pose more than JUMP_M or JUMP_RAD from it is
+ * ignored unless JUMP_FRAMES come in a row, which restart the mean there. A
+ * sample that isn't a finite rigid transform is ignored and breaks the row,
+ * like a frame without one of the two raw poses (`skip`). The first sample
+ * of a mean is copied (no blend with what a reset left behind).
+ */
+class Placement {
+  readonly p = new Vector3();
+  readonly q = new Quaternion();
+  /** frames in the mean (0: none yet) */
+  n = 0;
+  jumps = 0;
+
+  add(m: Matrix4): void {
+    if (!isRigid(m)) {
+      this.skip();
+      return;
+    }
+    RAW_P.setFromMatrixPosition(m);
+    RAW_Q.setFromRotationMatrix(m);
+    if (this.n > 0 && !(RAW_P.distanceTo(this.p) <= JUMP_MM && RAW_Q.angleTo(this.q) <= JUMP_RAD)) {
+      if (++this.jumps < JUMP_FRAMES) return;
+      this.n = 0;
+    }
+    this.jumps = 0;
+    if (this.n === 0) {
+      this.p.copy(RAW_P);
+      this.q.copy(RAW_Q);
+      this.n = 1;
+      return;
+    }
+    this.n = Math.min(this.n + 1, PLACE_FRAMES);
+    const a = 1 / this.n;
+    this.p.lerp(RAW_P, a);
+    this.q.slerp(RAW_Q, a);
+  }
+
+  /** a frame without a sample: the mean stays, the jumps in a row end */
+  skip(): void {
+    this.jumps = 0;
+  }
+
+  reset(): void {
+    this.n = this.jumps = 0;
+  }
+}
+
+/** A finite rigid transform (rotation and translation, det 1)? Within float error of the solver's. */
+function isRigid(m: Matrix4): boolean {
+  const e = m.elements;
+  for (let i = 0; i < 16; i++) if (!Number.isFinite(e[i])) return false;
+  // `!`: 16 elements, column-major
+  const bottom = Math.abs(e[3]!) + Math.abs(e[7]!) + Math.abs(e[11]!) + Math.abs(e[15]! - 1);
+  if (!(bottom < RIGID_TOL)) return false;
+  for (let c = 0; c < 3; c++) {
+    const n = Math.hypot(e[4 * c]!, e[4 * c + 1]!, e[4 * c + 2]!);
+    if (!(Math.abs(n - 1) < RIGID_TOL)) return false;
+    // and orthogonal to the next column (a shear keeps lengths and det near 1)
+    const d = (c + 1) % 3;
+    const dot =
+      e[4 * c]! * e[4 * d]! + e[4 * c + 1]! * e[4 * d + 1]! + e[4 * c + 2]! * e[4 * d + 2]!;
+    if (!(Math.abs(dot) < RIGID_TOL)) return false;
+  }
+  return Math.abs(m.determinant() - 1) < RIGID_TOL;
+}
+
+function newView(): View {
+  const m: Matrix4[] = [];
+  for (let i = 0; i < MAX_BOARDS; i++) m.push(new Matrix4());
+  return { ref: null, boards: NO_BOARDS, n: 0, has: new Uint8Array(MAX_BOARDS), m };
 }
 
 const IDENTITY = new Matrix4();
@@ -119,9 +269,29 @@ const MAX_EXTRAPOLATE_MS = 100;
 /** poses further apart than this are not one motion (no velocity across), ms */
 const MAX_GAP_MS = 250;
 /** raw mode: a pose this far from the extrapolated ones is a spike, unless JUMP_FRAMES in a row (the filter's defaults, §5.6) */
-const JUMP_M = 20 * mmToM;
+const JUMP_MM = 20;
+const JUMP_M = JUMP_MM * mmToM;
 const JUMP_RAD = (5 * Math.PI) / 180;
 const JUMP_FRAMES = 3;
+/** most boards a tracker has (`MAX_BOARDS`, src/board/boards.ts; not imported: core code) */
+const MAX_BOARDS = 8;
+/** `reference: 'most-tags'`: another board has more tags this many frames in a row → it becomes the reference */
+const SWITCH_FRAMES = 3;
+/** placements: a running mean over at most this many frames (1 s at 30 fps), then exponential */
+const PLACE_FRAMES = 30;
+const NO_PLACEMENTS: readonly (Matrix4 | null)[] = Object.freeze([]);
+const NO_BOARDS: readonly Board[] = Object.freeze([]);
+/** placements: how far from a rigid transform a sample may be (column norms and dot products, determinant) */
+const RIGID_TOL = 1e-3;
+/**
+ * Stand-ins for the boards of a pose event without `PoseEventBoard.board`
+ * (hand-built, or from a tracker before 0.4) when the tracker has none at
+ * that index: followed by index, as before. Each matches only itself
+ * (`followBoards`), never another stand-in by its (empty) tag list.
+ */
+const INDEX_BOARDS: readonly Board[] = Array.from({ length: MAX_BOARDS }, () =>
+  Object.freeze({ family: '', tags: Object.freeze([]) }),
+);
 
 /** A pose in metres at its time on the motion clock, with its frame timestamp (live mode extrapolates to a timestamp). */
 interface Sample {
@@ -173,6 +343,25 @@ export class MatarThree {
   private pending: PoseEvent | null = null;
   /** the pose event on screen */
   private current: PoseEvent | null = null;
+  private readonly refMode: 'first' | 'most-tags';
+  /** the boards of the newest pose event (§7.4); a new array when they change */
+  private known: readonly Board[] = NO_BOARDS;
+  /** the reference board of the newest pose event, an index of `known` */
+  private ref: number | null = null;
+  /** `'most-tags'`: the board (index of `known`) that had more tags than the reference in the last `streak` events; −1: none */
+  private challenger = -1;
+  private streak = 0;
+  /** each pose event's reference */
+  private readonly refOf = new WeakMap<PoseEvent, number | null>();
+  /** per board of `known`: its smoothed `referenceFromBoard`, mm */
+  private placed: Placement[] = [];
+  /** `background: 'none'`/`'live'`: the view of `pending` */
+  private readonly pendingView = newView();
+  /** what `update()` returns for the event on screen */
+  private outRef: number | null = null;
+  private outBoards: readonly Board[] = NO_BOARDS;
+  private readonly outPlacements: (Matrix4 | null)[] = [];
+  private readonly outM: Matrix4[] = [];
 
   constructor(opts: MatarThreeOptions) {
     this.tracker = opts.tracker;
@@ -182,6 +371,8 @@ export class MatarThree {
     this.useVideo = opts.textureSource === 'video';
     this.mode = opts.background ?? 'synced';
     this.poseKind = opts.pose ?? 'raw';
+    this.refMode = opts.reference ?? 'first';
+    for (let i = 0; i < MAX_BOARDS; i++) this.outM.push(new Matrix4());
     this.checkParent();
     if (this.mode === 'synced') {
       for (let i = 0; i < 3; i++) {
@@ -189,7 +380,7 @@ export class MatarThree {
         tex.colorSpace = SRGBColorSpace;
         tex.generateMipmaps = false;
         tex.minFilter = tex.magFilter = LinearFilter;
-        this.ring.push({ tex, frameId: -1, seq: 0, pose: null });
+        this.ring.push({ tex, frameId: -1, seq: 0, pose: null, view: newView() });
       }
       this.tracker.addEventListener('grab', this.onGrab);
     } else if (this.mode === 'live') {
@@ -213,6 +404,7 @@ export class MatarThree {
   update(): MatarThreeUpdate {
     this.checkParent();
     let next = this.pending;
+    let view: View | null = next ? this.pendingView : null;
     this.pending = null;
     let slot: Slot | null = null;
     const shownSeq = this.shown ? this.shown.seq : 0;
@@ -222,12 +414,14 @@ export class MatarThree {
     if (slot) {
       this.shown = slot;
       next = slot.pose;
+      view = slot.view;
       this.scene.background = slot.tex;
     }
     const cam = this.camera;
     if (next) {
       this.current = next;
       this.applyPose(next);
+      if (view) this.showView(view);
     }
     let carriedMs = this.carriedMs;
     if (this.liveTex) {
@@ -249,7 +443,14 @@ export class MatarThree {
         this.tracker.video.videoWidth,
         this.tracker.video.videoHeight,
       );
-      return { tracking: false, frameId: -1, carriedMs: Infinity };
+      return {
+        tracking: false,
+        frameId: -1,
+        carriedMs: Infinity,
+        reference: null,
+        boards: NO_BOARDS,
+        placements: NO_PLACEMENTS,
+      };
     }
 
     const el = this.renderer.domElement;
@@ -276,7 +477,142 @@ export class MatarThree {
         tex.offset.set((1 - fit.rx) / 2, (1 - fit.ry) / 2);
       }
     }
-    return { tracking: e.smoothed !== null, frameId: e.frameId, carriedMs };
+    return {
+      tracking: smoothedOf(e, this.refOf.get(e) ?? null) !== null,
+      frameId: e.frameId,
+      carriedMs,
+      reference: this.outRef,
+      boards: this.outBoards,
+      placements: this.outPlacements,
+    };
+  }
+
+  /** Copies a pose event's view (§7.4) into what `update()` returns. */
+  private showView(v: View): void {
+    this.outRef = v.ref;
+    this.outBoards = v.boards;
+    const out = this.outPlacements;
+    out.length = v.n;
+    for (let i = 0; i < v.n; i++) {
+      // `!`: i < n ≤ MAX_BOARDS, the length of both matrix lists
+      out[i] = v.has[i] ? this.outM[i]!.copy(v.m[i]!) : null;
+    }
+  }
+
+  /**
+   * Follows the boards of a new pose event (§7.4): when they aren't the ones
+   * of the last event, the reference, the challenger and the placements move
+   * to the index of the same board (`followBoards`: the same object, or the same family and tag
+   * list); a board that isn't there any more takes its state with it, a new
+   * one starts without. Returns false if the reference board is gone.
+   */
+  private follow(e: PoseEvent): boolean {
+    const known = this.known;
+    const n = boardCount(e);
+    let same = known.length === n;
+    for (let i = 0; same && i < n; i++) same = boardOf(e, i, this.tracker) === known[i];
+    if (same) return true;
+    const list: Board[] = [];
+    for (let i = 0; i < n; i++) list.push(boardOf(e, i, this.tracker));
+    const match = followBoards(known, list);
+    const placed = this.placed;
+    this.placed = match.map((m) => (m >= 0 ? (placed[m] ?? new Placement()) : new Placement()));
+    const ref = this.ref;
+    const challenger = this.challenger;
+    this.ref = ref === null ? null : nullIfNeg(match.indexOf(ref));
+    this.challenger = challenger < 0 ? -1 : match.indexOf(challenger);
+    if (this.challenger < 0) this.streak = 0;
+    this.known = list;
+    return ref === null || this.ref !== null;
+  }
+
+  /**
+   * The reference board of a new pose event (§7.4), after `follow`.
+   * `'first'`: 0. `'most-tags'`: the reference so far while it is tracked,
+   * unless one other board has had more tags (`pose.usedTagIds`) in
+   * SWITCH_FRAMES events in a row (`challenger`, `streak`); when it isn't
+   * tracked, the tracked board with the most tags (the first on a tie); while
+   * none is, the old one (null if it is gone).
+   */
+  private chooseRef(e: PoseEvent): number | null {
+    if (this.refMode === 'first') return boardCount(e) > 0 ? 0 : null;
+    const n = boardCount(e);
+    let ref = this.ref !== null && this.ref < n ? this.ref : null;
+    if (ref !== null && smoothedOf(e, ref) === null) ref = null;
+    let best = -1;
+    let bestTags = -1;
+    for (let i = 0; i < n; i++) {
+      if (i === ref || smoothedOf(e, i) === null) continue;
+      const tags = tagsOf(e, i);
+      if (tags > bestTags) {
+        best = i;
+        bestTags = tags;
+      }
+    }
+    if (ref === null) {
+      this.challenger = -1;
+      this.streak = 0;
+      return best >= 0 ? best : this.ref !== null && this.ref < n ? this.ref : null;
+    }
+    if (best < 0 || bestTags <= tagsOf(e, ref)) {
+      this.challenger = -1;
+      this.streak = 0;
+      return ref;
+    }
+    // one board must lead SWITCH_FRAMES times in a row: another leader starts again
+    this.streak = best === this.challenger ? this.streak + 1 : 1;
+    this.challenger = best;
+    if (this.streak < SWITCH_FRAMES) return ref;
+    this.challenger = -1;
+    this.streak = 0;
+    return best;
+  }
+
+  /**
+   * Feeds the event's raw poses to the placements (§7.4): each tracked board
+   * seen in the same frame as the tracked reference gives
+   * `referenceFromBoard = referenceFromCamera · boardFromCamera⁻¹` (mm). A
+   * board that isn't tracked, or all of them while the reference isn't,
+   * starts afresh.
+   */
+  private place(e: PoseEvent, ref: number | null): void {
+    const n = boardCount(e);
+    while (this.placed.length < n) this.placed.push(new Placement());
+    const refRaw = ref !== null && smoothedOf(e, ref) ? rawOf(e, ref) : null;
+    for (let i = 0; i < this.placed.length; i++) {
+      const p = this.placed[i]!; // `!`: i < length
+      if (i === ref) continue;
+      if (ref === null || i >= n || !smoothedOf(e, ref) || !smoothedOf(e, i)) {
+        p.reset();
+        continue;
+      }
+      const raw = rawOf(e, i);
+      if (!refRaw || !raw) {
+        p.skip(); // a jump must last JUMP_FRAMES frames with both poses in a row
+        continue;
+      }
+      TMP_M.fromArray(raw.boardFromCamera).invert();
+      p.add(TMP_M.premultiply(TMP_M2.fromArray(refRaw.boardFromCamera)));
+    }
+  }
+
+  /** Writes the event's reference and placements (metres) into a view. */
+  private writeView(v: View, e: PoseEvent, ref: number | null): void {
+    const n = Math.min(boardCount(e), MAX_BOARDS);
+    v.ref = ref;
+    v.boards = this.known;
+    v.n = n;
+    const refTracked = ref !== null && smoothedOf(e, ref) !== null;
+    for (let i = 0; i < n; i++) {
+      const m = v.m[i]!; // `!`: i < MAX_BOARDS
+      const p = this.placed[i];
+      let has = refTracked && smoothedOf(e, i) !== null;
+      if (i === ref) m.identity();
+      else if (has && p && p.n > 0) {
+        m.compose(TMP_V.copy(p.p).multiplyScalar(mmToM), p.q, ONE);
+      } else has = false;
+      v.has[i] = has ? 1 : 0;
+    }
   }
 
   /**
@@ -288,27 +624,33 @@ export class MatarThree {
    * the motion ended (`resetMotion`) gets its own pose and nothing else.
    */
   private applyPose(e: PoseEvent): void {
-    const m = this.poseKind === 'smoothed' ? e.smoothed : (e.pose?.boardFromCamera ?? null);
+    // the reference board's poses (§7.4): its frame is the world
+    const ref = this.refOf.get(e) ?? null;
+    const pose = rawOf(e, ref);
+    const smoothed = smoothedOf(e, ref);
+    const m = this.poseKind === 'smoothed' ? smoothed : (pose?.boardFromCamera ?? null);
     if (this.stale.has(e)) {
-      const own = m ?? e.smoothed;
+      const own = m ?? smoothed;
       if (own) setPose(this.camera, own);
-      this.carriedMs = e.pose ? 0 : Infinity;
+      this.carriedMs = pose ? 0 : Infinity;
       return;
     }
     const t = this.motionOf.get(e) ?? e.timestampMs; // every event went through onPose
     let own = false;
     // a quick turn changes speed by more than the gate allows from one frame to the
     // next: a pose from enough tags is taken as it is (DEVICE-TESTS.md 2026-11-13)
-    const trusted = this.poseKind === 'raw' && trustedPose(e);
+    const trusted =
+      this.poseKind === 'raw' &&
+      trustedPose(pose === e.pose ? e : { pose, detections: e.detections });
     if (m && (this.poseKind === 'smoothed' || !this.isJump(t, m, trusted))) {
       this.addSample(t, e.timestampMs, m);
       if (this.mode !== 'live') setPose(this.camera, m);
       // smoothed mode: the filter holds its output for a frame without a pose and for
       // one whose pose jumped; a held output is further from the pose than the gate
-      own = e.pose !== null && (this.poseKind === 'raw' || isNear(m, e.pose.boardFromCamera));
-    } else if (e.smoothed) {
+      own = pose !== null && (this.poseKind === 'raw' || isNear(m, pose.boardFromCamera));
+    } else if (smoothed) {
       // nothing to extrapolate from (e.g. built during a loss hold): the hold pose
-      if (!this.samples.length) setPose(this.camera, e.smoothed);
+      if (!this.samples.length) setPose(this.camera, smoothed);
       else if (this.mode !== 'live') this.applyExtrapolated(t);
     }
     if (own) this.lastOwnMs = t;
@@ -492,48 +834,66 @@ export class MatarThree {
 
   /** `pose`: remember it with its frame's texture; frames no longer in the ring are skipped. */
   private readonly onPose = (e: PoseEvent): void => {
-    // a loss, a tracker restart or a new orientation (the tracker resets its
-    // filter) ends the motion the samples describe, even if `update()` never
-    // applies this event
+    // the motion clock: the capture interval the tracker timed the frame's motion
+    // over; without one, the timestamps'. A tracker restart, a new orientation
+    // (the tracker resets its filter), a step that isn't forward (a clock
+    // running backwards) or longer than MAX_GAP_MS, and a frame whose result
+    // the tracker dropped (a gap in the frame IDs: `dtMs` is then only the
+    // last interval, not the time since the last event) end the motion the
+    // samples, the hysteresis and the placements describe, even if `update()`
+    // never applies this event
+    const given = e.stats.shutter.dtMs;
+    const step = given ?? e.timestampMs - this.lastStampMs;
+    this.lastStampMs = e.timestampMs;
     const k = this.lastK;
     if (
-      (!e.smoothed && !e.pose) ||
+      !(step > 0 && step <= MAX_GAP_MS) ||
       e.frameId < this.lastFrameId ||
+      (given !== null && this.lastFrameId >= 0 && e.frameId > this.lastFrameId + 1) ||
       (k && (k.width !== e.intrinsics.width || k.height !== e.intrinsics.height))
     ) {
       this.resetMotion();
     }
+    this.motionMs += step > 0 ? step : 2 * MAX_GAP_MS;
     this.lastFrameId = e.frameId;
     this.lastK = e.intrinsics;
-    // the motion clock: the capture interval the tracker timed the frame's motion
-    // over; without one, the timestamps'. A step that isn't forward (a clock
-    // running backwards) ends the motion: nothing is carried on across it
-    const given = e.stats.shutter.dtMs;
-    const step = given ?? e.timestampMs - this.lastStampMs;
-    this.lastStampMs = e.timestampMs;
-    if (step > 0) {
-      this.motionMs += step;
-    } else {
-      this.resetMotion();
-      this.motionMs += 2 * MAX_GAP_MS;
-    }
+    // so do a change of the reference board (§7.4; the samples are poses in the
+    // old one's frame), also when another board takes its index, and its loss
+    const kept = this.follow(e);
+    const before = this.ref;
+    const ref = this.chooseRef(e);
+    this.ref = ref;
+    this.refOf.set(e, ref);
+    if (!kept || ref !== before || (!smoothedOf(e, ref) && !rawOf(e, ref))) this.resetMotion();
     this.motionOf.set(e, this.motionMs);
+    this.place(e, ref);
     if (!this.ring.length) {
       this.pending = e;
+      this.writeView(this.pendingView, e, ref);
       return;
     }
     let slot: Slot | null = null;
     for (const s of this.ring) {
       if (s.frameId === e.frameId && s.seq > 0 && (!slot || s.seq > slot.seq)) slot = s;
     }
-    if (slot) slot.pose = e;
+    if (slot) {
+      slot.pose = e;
+      this.writeView(slot.view, e, ref);
+    }
   };
 
   /** `state`: a stop, pause or restart ends the motion too (frame IDs keep counting across them). */
   private readonly onState = (): void => this.resetMotion();
 
-  /** Ends the motion: no velocity, and pose events queued before don't start one again. */
+  /**
+   * Ends the motion: no velocity, and pose events queued before don't start
+   * one again. The placements start afresh too (after a change of reference
+   * they are relative to another board), and so does the hysteresis.
+   */
   private resetMotion(): void {
+    for (const p of this.placed) p.reset();
+    this.challenger = -1;
+    this.streak = 0;
     this.samples.length = 0;
     this.jumps = 0;
     this.checked = false;
@@ -553,6 +913,8 @@ export class MatarThree {
 }
 
 const TMP_M = new Matrix4();
+const TMP_M2 = new Matrix4();
+const ONE = new Vector3(1, 1, 1);
 const TMP_V = new Vector3();
 const TMP_Q = new Quaternion();
 const RAW_P = new Vector3();
@@ -585,4 +947,73 @@ function setPose(cam: PerspectiveCamera, boardFromCamera: Mat4): void {
   el[14] *= mmToM;
   m.decompose(cam.position, cam.quaternion, cam.scale);
   cam.updateMatrixWorld();
+}
+
+/**
+ * Board `i` of a pose event, as an identity (§7.4): `PoseEventBoard.board`;
+ * for an event without it (hand-built, or older), the tracker's board at that
+ * index, else a stand-in per index.
+ */
+function boardOf(e: PoseEvent, i: number, tracker: Tracker): Board {
+  // `!`: i < MAX_BOARDS (a tracker has at most that many boards)
+  // a tracker before 0.4 (or a test double) has no `boards`
+  return e.boards?.[i]?.board ?? (tracker as Partial<Tracker>).boards?.[i] ?? INDEX_BOARDS[i]!;
+}
+
+/** the stand-ins, which are only ever the same board as themselves */
+const STAND_INS: ReadonlySet<Board> = new Set(INDEX_BOARDS);
+
+/**
+ * For each board of `after`, its index in `before`, or −1: first the same
+ * object (at any index), then a board with the same family and tag list
+ * (`sameBoard`), each old board at most once. A stand-in (an event row
+ * without a board) matches only itself: they all have the same empty tag
+ * list, and must not trade histories.
+ */
+function followBoards(before: readonly Board[], after: readonly Board[]): number[] {
+  const used = new Uint8Array(before.length);
+  const match = after.map((b) => {
+    const i = before.indexOf(b);
+    if (i < 0 || used[i]) return -1;
+    used[i] = 1;
+    return i;
+  });
+  after.forEach((b, j) => {
+    if (match[j]! >= 0 || STAND_INS.has(b)) return; // `!`: j < length
+    for (let i = 0; i < before.length; i++) {
+      const a = before[i]!; // `!`: i < length
+      if (!used[i] && !STAND_INS.has(a) && sameBoard(a, b)) {
+        used[i] = 1;
+        match[j] = i;
+        return;
+      }
+    }
+  });
+  return match;
+}
+
+function nullIfNeg(i: number): number | null {
+  return i < 0 ? null : i;
+}
+
+/** Number of boards in a pose event (an event without `boards`, from an older tracker: 1). */
+function boardCount(e: PoseEvent): number {
+  return e.boards ? e.boards.length : 1;
+}
+
+/** Board `i`'s raw pose in a pose event; null for no board. */
+function rawOf(e: PoseEvent, i: number | null): BoardPose | null {
+  if (i === null) return null;
+  return e.boards ? (e.boards[i]?.pose ?? null) : i === 0 ? e.pose : null;
+}
+
+/** Board `i`'s smoothed `boardFromCamera` in a pose event; null for no board. */
+function smoothedOf(e: PoseEvent, i: number | null): Mat4 | null {
+  if (i === null) return null;
+  return e.boards ? (e.boards[i]?.smoothed ?? null) : i === 0 ? e.smoothed : null;
+}
+
+/** How many tags board `i`'s raw pose was fitted to (0 without one). */
+function tagsOf(e: PoseEvent, i: number): number {
+  return rawOf(e, i)?.usedTagIds.length ?? 0;
 }

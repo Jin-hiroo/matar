@@ -23,8 +23,9 @@
  *
  * Rules (§5.5 steps 2, 5, 6): keyframes need ≥ 6 inlier tags, RMS < 1 px or
  * < 1 mm on the paper, tilt ≥ 20° (optical axis vs board normal) and a
- * viewing direction (optical axis) ≥ 10° from every kept keyframe; at most 20
- * (the least tilted is dropped). Accept at ≥ 3 keyframes, deviation < 1 %,
+ * viewing direction (optical axis) ≥ 10° from every kept keyframe of the same
+ * board; at most 20 (the least tilted is dropped). Accept at ≥ 3 keyframes of
+ * one board (and all keyframes in the fit), deviation < 1 %,
  * f ∈ [0.7, 1.4] × the reference (prior) f. Once accepted, refine while the
  * deviation ≥ 0.3 %, at most 2 % per update. Jumps: 5 consecutive
  * keyframe-quality frames each > 10 % from the f in use restart the
@@ -51,11 +52,18 @@
  *    (DEVICE-TESTS.md, 2026-10-23). Five frames from one direction fix most of
  *    that, and the keyframes refine it as usual. After a jump, before it is
  *    accepted, a lens switch back jumps again too.
+ * 5. Several boards (§6.5): a viewing direction is in its board's frame, and
+ *    boards lie at any angle to each other, so directions are only compared
+ *    within one board (`sameBoard`): one camera pose over three boards turned
+ *    by 0, 90 and 180° gives three directions that look 90° apart but are one
+ *    view. For the same reason acceptance counts the keyframes of the board
+ *    with the most; with one board this is the rule above.
  * `source: 'provided'` starts accepted, so it is only refined (2 % steps).
  *
  * Non-null assertions (`!`) are on scratch typed-array reads with indices below
  * the sizes ensured before use, in range by construction.
  */
+import { sameBoard } from '../board/boards.js';
 import { homographyDlt } from '../math/homography.js';
 import type {
   Board,
@@ -178,6 +186,29 @@ interface Keyframe {
   dx: number;
   dy: number;
   dz: number;
+  /** the board whose frame the direction is in */
+  board: Board;
+}
+
+/** Keyframes of the same board (the same object, or `sameBoard`): their directions compare. */
+function oneBoard(a: Keyframe, b: Keyframe): boolean {
+  return a.board === b.board || sameBoard(a.board, b.board);
+}
+
+/** The most keyframes of one board in `kfs`. */
+function mostOfOneBoard(kfs: readonly Keyframe[]): number {
+  let most = 0;
+  for (let i = 0; i < kfs.length; i++) {
+    // `!`: i, j < length
+    const a = kfs[i]!;
+    let first = true;
+    for (let j = 0; j < i && first; j++) if (oneBoard(kfs[j]!, a)) first = false;
+    if (!first) continue; // counted with an earlier keyframe of its board
+    let n = 1;
+    for (let j = i + 1; j < kfs.length; j++) if (oneBoard(kfs[j]!, a)) n++;
+    most = Math.max(most, n);
+  }
+  return most;
 }
 
 /** Optical axis (GL −Z) of `boardFromCamera` in board coordinates. */
@@ -344,14 +375,14 @@ class ClosedFormFocalEstimator implements FocalEstimator {
     const c = Float64Array.from(consBuf);
     const w = wFrom(c[0]! ** 2 + c[2]! ** 2, c[0]! * c[1]! + c[2]! * c[3]!);
     if (!(w > 0)) return null;
-    return { c, f: L / Math.sqrt(w), tiltRad, dx, dy, dz };
+    return { c, f: L / Math.sqrt(w), tiltRad, dx, dy, dz, board };
   }
 
-  /** Keeps `kf` if its viewing direction is new enough; true if the set changed. */
+  /** Keeps `kf` if its viewing direction is new enough for its board; true if the set changed. */
   private addKeyframe(kf: Keyframe): boolean {
     const cosSep = Math.cos(this.o.minSeparationDeg * DEG);
     for (const k of this.keyframes) {
-      if (k.dx * kf.dx + k.dy * kf.dy + k.dz * kf.dz > cosSep) return false;
+      if (k.dx * kf.dx + k.dy * kf.dy + k.dz * kf.dz > cosSep && oneBoard(k, kf)) return false;
     }
     this.keyframes.push(kf);
     if (this.keyframes.length > this.o.maxKeyframes) {
@@ -370,7 +401,7 @@ class ClosedFormFocalEstimator implements FocalEstimator {
     const o = this.o;
     const kfs = this.keyframes;
     const n = kfs.length;
-    if (n < o.minKeyframes) return null;
+    if (n < o.minKeyframes || mostOfOneBoard(kfs) < o.minKeyframes) return null;
     let saa = 0;
     let sab = 0;
     for (const k of kfs) {

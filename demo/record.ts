@@ -59,7 +59,12 @@ export class Recorder {
   private lastMotionAt = -Infinity;
   private lastRenderKey = '';
 
-  constructor(private readonly board: Board) {}
+  /** the board's tag IDs: with several boards, the event's other tags aren't recorded */
+  private readonly ids: ReadonlySet<number>;
+
+  constructor(private readonly board: Board) {
+    this.ids = new Set(board.tags.map((t) => t.id));
+  }
 
   /**
    * Starts listening to the motion sensor. Call it synchronously in a tap
@@ -116,7 +121,7 @@ export class Recorder {
 
   /** A pose event that arrived at `at` with the screen at `angleDeg`. */
   addPose(e: PoseEvent, at: number, angleDeg: number): void {
-    this.frames.push(frameRow(e, at, angleDeg));
+    this.frames.push(frameRow(e, at, angleDeg, this.ids));
     // `!`: length > 0
     while (this.frames.length && at - this.frames[0]!.at > RECORD_WINDOW_MS) {
       this.frames.shift();

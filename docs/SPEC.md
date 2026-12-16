@@ -1,4 +1,4 @@
-# matar — Spec (the "what")
+# matar: Spec (the "what")
 
 ## 1. Purpose
 
@@ -42,6 +42,7 @@ anything natural: no SLAM, no feature matching, no models to download.
 | F10 | **Debug data**                        | Every `pose` event carries detections, reprojection error, fps, per-stage timings, focal length and its source, the rolling-shutter readout in use with the interval and image speed the frame's motion was timed over, and the camera label. Drawing them is up to the app; the demo HUD shows how.                                                                                                                                                              |
 | F11 | **`matar/testing`**                   | Synthetic renderer: an image of a board seen from a known camera pose, with blur/noise. Used by our tests, exported for integrators' tests.                                                                                                                                                                                                                                                                                                                       |
 | F12 | **Demo app** (`demo/`, not published) | Print a test board, track it, show axes + a cube + the debug HUD. Used for device tests. **Save recording** writes the last 60 s as a JSON file on the device (tag corners, poses, the phone's turn rate; no image) for the replay tests, and with `?clip` a **Clip** button saves 10 s of the camera picture as a video file. Both are downloads made when tapped; nothing is sent, and the library itself records nothing (§8).                                 |
+| F13 | **Several boards** (v0.4)             | Up to 8 boards tracked by one tracker, each with its own pose and filter (`PoseEvent.boards`). The boards share one tag family and no tag ID (`pickTagIds(…, exclude)` picks disjoint sets; overlaps throw a `BoardsError`). `matar/three` takes one board's frame as the world (`reference`: board 0, or the one seen with the most tags) and places the others in it (`placements`, smoothed: boards on a table don't move against each other).                 |
 
 ## 4. Public API (shape; ARCHITECTURE.md §8 is normative)
 
@@ -55,6 +56,7 @@ const tags = layoutBorderTags({
   sizeMm: 32,
   ids: pickTagIds('tag36h11', 40, 'my-board'),
 });
+const ids = tags.map((t) => t.id);
 const board = createBoard({ tags });
 const tracker = createTracker({ board, intrinsics: saved ?? undefined });
 tracker.addEventListener('pose', (e) => {
@@ -64,6 +66,14 @@ tracker.addEventListener('intrinsics', (e) => save(e.intrinsics)); // persist pe
 await tracker.start(); // asks for the camera; call from a user gesture
 
 const ar = new MatarThree({ tracker, renderer, scene, camera }); // per-frame sync
+
+// several boards (F13): disjoint IDs, one pose each, one three.js world
+const ids2 = pickTagIds('tag36h11', 40, 'my-other-board', ids); // none of board's IDs
+const board2 = createBoard({ tags: layoutBorderTags({ /* … */ ids: ids2 }) });
+const multi = createTracker({ boards: [board, board2] }); // throws on shared IDs
+multi.addEventListener('pose', (e) => e.boards /* [{ index, pose, smoothed }, …] */);
+const ar2 = new MatarThree({ tracker: multi, renderer, scene, camera, reference: 'most-tags' });
+const { reference, placements } = ar2.update(); // placements[i]: referenceFromBoard, metres
 ```
 
 The core never imports three.js. Everything returned is plain data (typed
@@ -103,6 +113,11 @@ See `docs/RESEARCH.md` for the sourced support details.
   Integrators must tell users to print at 100 % and should put a scale check (a
   ruler of known length) on the mat.
 - Glare on glossy paper, very low light and strong motion blur stop detection.
+- **Several boards** (F13) are placed against each other from frames that see
+  both, so boards tracked together should lie still on one surface; a board
+  moved by more than 20 mm or 5° is placed anew after 3 frames. Each board in
+  view costs one more pose solve per frame, and each tag ID tracked a little
+  more decoding per candidate quad (ARCHITECTURE.md §6.5).
 - **Rolling shutter.** While the phone moves, the camera's frame is skewed, and one
   pose per frame can't follow that everywhere. With the correction (the default)
   content near the middle of the tags in view stays put and content on the paper
@@ -124,5 +139,6 @@ See `docs/RESEARCH.md` for the sourced support details.
 ## 8. Non-goals (v0.1)
 
 SLAM / world tracking · natural-image or object recognition · WebXR · more than
-one board at a time · ultra-wide/fisheye lenses · recording or uploading video ·
+8 boards at a time, or boards that move against each other while tracked together
+(F13 assumes they lie still) · ultra-wide/fisheye lenses · recording or uploading video ·
 React components (integrators wrap the API themselves).

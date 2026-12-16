@@ -156,8 +156,16 @@ export function round(v: number, digits: number): number {
   return Math.round(v * s) / s;
 }
 
-/** The row of a pose event that arrived at `at` (ms) with the screen at `angleDeg`. */
-export function frameRow(e: PoseEvent, at: number, angleDeg: number): RecordedFrame {
+/**
+ * The row of a pose event that arrived at `at` (ms) with the screen at
+ * `angleDeg`: board 0's pose, and its tags (`ids`; all of them without).
+ */
+export function frameRow(
+  e: PoseEvent,
+  at: number,
+  angleDeg: number,
+  ids?: ReadonlySet<number>,
+): RecordedFrame {
   const k = e.intrinsics;
   const sh = e.stats.shutter;
   const m = e.pose?.boardFromCamera;
@@ -175,7 +183,7 @@ export function frameRow(e: PoseEvent, at: number, angleDeg: number): RecordedFr
     sp: sh.speedPxS === null ? null : round(sh.speedPxS, 1),
     ms: round(e.stats.workerMs, 1),
     lu: e.stats.camera.brightness === null ? null : round(e.stats.camera.brightness, 1),
-    tags: e.detections.map((d) => [
+    tags: (ids ? e.detections.filter((d) => ids.has(d.id)) : e.detections).map((d) => [
       d.id,
       ...d.corners.flatMap((c) => [round(c[0], 3), round(c[1], 3)]),
       d.hammingBits,
