@@ -6,8 +6,41 @@ All notable changes to matar. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
 ### Added
 
+- **Several boards at once** (ARCHITECTURE.md §6.5, §7.4). `createTracker({ boards })`
+  tracks up to `MAX_BOARDS` (8) boards, and `tracker.setBoards(boards)` changes them.
+  The boards share one tag family and no tag ID, and every ID must be one of the family;
+  otherwise `createTracker`, `setBoards` and `setBoard` throw a `BoardsError` (`name`
+  `'MatarError'`) whose `code` is `'overlapping-ids'` (with the shared `ids` and the
+  `boards` holding them), `'mixed-families'`, `'too-many-boards'` or `'invalid-boards'`.
+  A change that throws (also when posting it to the worker fails) changes nothing. The
+  worker decodes the union of the boards' IDs and solves one pose per board from that
+  board's tags only, so its `usedTagIds` and `rejectedTagIds` hold only its own IDs; the
+  focal self-calibration and the rolling-shutter estimate take the pose with the most
+  inlier tags, and the focal viewing-direction rule compares views of one board only.
+  `PoseEvent.boards` has `{ index, board, pose, smoothed }` per board, each with its own
+  filter; `PoseEvent.pose` and `.smoothed` stay board 0's, so single-board apps see no
+  change. `setBoards` keeps the filter of every board whose tag list is unchanged (at any
+  index), and the focal self-calibration while any board is kept. `setBoard(board)`
+  still starts everything afresh, as in 0.3.0.
+- `pickTagIds(family, count, seed, exclude)`: the first `count` IDs of the seed's
+  permutation of the family that aren't in `exclude`, for boards with disjoint IDs. An
+  empty `exclude` (the default) gives exactly the IDs of 0.3.0.
+- `matar/three`: `reference: 'first' | 'most-tags'` picks the board whose frame is the
+  world: board 0 (the default, as before) or the board seen with the most tags, switched
+  to when one other board has had more tags for 3 frames in a row or at once when it is
+  lost (a switch ends the motion, so nothing is extrapolated across two boards). Boards
+  are followed by identity through `setBoards`, not by index.
+  `update()` also returns `reference`, `boards` and `placements`: per board
+  `referenceFromBoard` in metres, to put each board's content under a node, smoothed
+  heavily (a running mean that restarts after a jump of 20 mm or 5° lasting 3 frames).
+- `matar/three`: a gap of more than 250 ms, and a frame whose result the tracker dropped,
+  end the motion (no extrapolation across them).
+- Demo: `?boards=2` (up to 4) prints and tracks several demo boards at once, a cube on
+  each.
 - `CONTRIBUTING.md`: contributions are under Apache-2.0 by default (section 5 of the
   licence).
 - README: a short privacy statement for the demo, and the copyright line.
@@ -22,8 +55,65 @@ All notable changes to matar. The format follows
   (21.3 ms on a 3 Hz shake, where the frame-to-frame motion undercounts the peak
   speed).
 
+### Changed
+
+- Types (`src/types.ts`): `TrackerOptions` is a union, `SingleBoardOptions` (`board`)
+  or `MultiBoardOptions` (`boards`), both extending `TrackerOptionsBase`: giving both or
+  neither is a type error. `Tracker` gains `boards` and `setBoards`; `PoseEvent` gains
+  `boards` (`PoseEventBoard`); `MatarThreeUpdate` gains `reference`, `boards` and
+  `placements`. The worker messages `init` and `board` carry `boards`, and `result`
+  carries `poses`, only with several boards (and `board` from `setBoards`): `setBoard`
+  sends what 0.3.0 sent.
+- Worker: an `init`, `board` or `intrinsics` message that fails is answered with an
+  `error` (no `frameId`) and the worker goes on; before, a failure could stop the module
+  worker's message queue. The worker checks the boards of a `board` message again
+  (`checkBoards`) before it takes them, also before the first frame.
+- **The tracker copies the boards it is given.** `createTracker`, `setBoard` and
+  `setBoards` keep deep-frozen copies of each board's data (`family`; each tag's `id`,
+  `centerMm`, `sizeMm`, `rotationDeg`), made when they are called; `tracker.boards`
+  and `PoseEventBoard.board` return those copies, not the app's objects, and fields
+  other than the data aren't kept. Editing a board object afterwards changes nothing; to
+  track an edited board, pass it again. It is a new board, except that `setBoards`
+  keeps the copy and filter of a board whose data equals a tracked one's (`setBoard`
+  always starts afresh).
+- Board checks are stricter: `family` must be a string (an array holding a name used to
+  pass), and every tag needs a numeric ID and a finite geometry (`centerMm` an array of
+  exactly two finite numbers, `sizeMm` finite and > 0, `rotationDeg` finite); a missing
+  slot in the board list or a tag list (`[a, , b]`) is rejected too. All of these throw
+  `'invalid-boards'`, not a `TypeError`.
+
+### Migration from 0.3
+
+Code that only calls `createTracker({ board, ... })`, `setBoard` and reads pose events
+needs no change. These break at compile time:
+
+- **Reading `options.board` from a `TrackerOptions` value**: `board` is optional in the
+  union. Type your own options as `SingleBoardOptions`, or narrow:
+  `const board = 'board' in opts && opts.board ? opts.board : opts.boards[0]`.
+- **Implementing `Tracker`** (a test double, a wrapper): add `boards` and
+  `setBoards(boards)`; for one board, `boards = [board]` and `setBoards` may call your
+  `setBoard`.
+- **Building a `PoseEvent` or `MatarThreeUpdate` by hand**: add `boards` (one
+  `{ index: 0, board, pose, smoothed }` entry for one board), and `reference: 0`,
+  `boards` and `placements` to an update. `MatarThree` still accepts an event without
+  `boards` at run time (board 0 only), and a tracker without `boards`.
+
+One change shows only at run time:
+
+- **Board identity.** In 0.3.0 the tracker kept the board object you gave it, in a
+  TypeScript-private `board` field that JavaScript could still read
+  (`tracker.board === myBoard` was true). That field is gone, and `tracker.boards` and
+  `PoseEventBoard.board` hold the tracker's own copies, so comparing them with your
+  objects by identity is false, and compiles without a warning. Use `tracker.boards[0]`
+  in place of the old field, and compare boards by content or keep the copies. Only
+  `setBoards` reuses a copy (and its filter) when the new board's data equals a tracked
+  one's; `setBoard` always makes a fresh copy, as it always starts afresh.
+
 ### Fixed
 
+- A board change made in a `grab` listener no longer drops the result of the frame
+  being grabbed (it is sent after the change, for the new boards). Only a frame already
+  in flight is dropped.
 - Licensing: `THIRD_PARTY_NOTICES` now carries the notices for the `apriltag-imgs`
   test fixtures (BSD-2-Clause), and for three.js and Vite's runtime helpers (MIT),
   whose copies in the hosted demo build lost their notices when bundled;

@@ -192,6 +192,53 @@ describe('P6 rules', () => {
     expect([e.intrinsics.cx, e.intrinsics.cy, e.intrinsics.width]).toEqual([639.5, 359.5, 1280]);
   });
 
+  it('several boards: directions compare within one board only (one camera pose over turned boards is one view)', () => {
+    // three boards on one table, turned by 0, 90 and 180° in the plane, under a
+    // camera that doesn't move: in each board's own frame the camera is at
+    // another azimuth, so the directions look 90° apart though it is one view
+    const taken = [...BOARD.tags.map((t) => t.id)];
+    const boards = [BOARD];
+    for (let k = 1; k < 3; k++) {
+      const ids = pickTagIds('tag36h11', 16, `pose-focal-${k}`, taken);
+      taken.push(...ids);
+      boards.push(
+        createBoard({
+          tags: layoutBorderTags({
+            areaMm: { x: 0, y: 0, width: 297, height: 210 },
+            originMm: [148.5, 105],
+            sizeMm: 32,
+            ids,
+          }),
+        }),
+      );
+    }
+    const est = createFocalEstimator({ intrinsics: PRIOR, source: 'prior' });
+    // the winner changes every frame (as the most-tags board does in the worker)
+    for (let round = 0; round < 4; round++) {
+      for (let k = 0; k < 3; k++) {
+        const e = offer(est, REAL, view(400, 40, 90 * k), noise, 0.1, boards[k]);
+        expect(e, `round ${round}, board ${k}`).toBeNull();
+      }
+    }
+    expect(est.source).toBe('prior');
+    // moving round board 0 gives it 3 directions: then it is accepted
+    expect(offer(est, REAL, view(400, 40, 120), noise, 0.1, boards[0])).toBeNull();
+    const e = offer(est, REAL, view(400, 40, 240), noise, 0.1, boards[0]);
+    expect(e).not.toBeNull();
+    expect(e!.keyframes).toBe(5); // 3 of board 0 and one of each other board, all in the fit
+    expect(Math.abs(pctErr(e!.intrinsics.fx))).toBeLessThan(1);
+  });
+
+  it('a board equal to a keyframe\'s (sameBoard, another object) is the same board', () => {
+    const est = createFocalEstimator({ intrinsics: PRIOR, source: 'prior' });
+    const copy = (): Board => ({ family: BOARD.family, tags: BOARD.tags.map((t) => ({ ...t })) });
+    const [a, b, c] = ring(3);
+    expect(offer(est, REAL, a!, noise, 0.1, copy())).toBeNull();
+    expect(offer(est, REAL, a!, noise, 0.1, copy())).toBeNull(); // same direction, same board
+    expect(offer(est, REAL, b!, noise, 0.1, copy())).toBeNull();
+    expect(offer(est, REAL, c!, noise, 0.1, copy())?.keyframes).toBe(3);
+  });
+
   it('ignores frames with < 6 inlier tags, a poor homography fit or tilt < 20°', () => {
     const est = createFocalEstimator({ intrinsics: PRIOR, source: 'prior' });
     const five: Board = { family: BOARD.family, tags: BOARD.tags.slice(0, 5) };

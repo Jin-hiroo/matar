@@ -81,3 +81,58 @@ describe('pickTagIds', () => {
     expect(Math.min(...counts)).toBeGreaterThan(expected / 2);
   });
 });
+
+describe('pickTagIds with exclude', () => {
+  it('without exclude gives exactly what matar 0.3.0 gave (pinned)', () => {
+    // printed by 0.3.0's pickTagIds before `exclude` existed
+    expect(pickTagIds('tag36h11', 12, 'my-board')).toEqual([
+      516, 64, 518, 542, 377, 177, 431, 351, 124, 100, 237, 365,
+    ]);
+    expect(pickTagIds('tag36h11', 12, 'pin-a', [])).toEqual([
+      151, 238, 220, 449, 73, 36, 482, 181, 340, 43, 569, 402,
+    ]);
+    expect(pickTagIds('tag36h11', 8, '')).toEqual([250, 528, 2, 388, 98, 154, 518, 358]);
+    expect(pickTagIds('tag36h11', 20, 'mat-3')).toEqual([
+      64, 143, 575, 387, 368, 72, 339, 369, 511, 307, 475, 73, 93, 228, 123, 60, 205, 577, 78,
+      235,
+    ]);
+    const all = pickTagIds('tag36h11', 587, 'full');
+    let h = 0;
+    for (const id of all) h = (Math.imul(h, 31) + id) >>> 0;
+    expect(h).toBe(658298125);
+    expect(all.slice(-5)).toEqual([537, 120, 200, 102, 233]);
+  });
+
+  it('is the seed’s permutation of the family with the excluded IDs left out', () => {
+    const full = pickTagIds('tag36h11', 587, 'perm');
+    const exclude = pickTagIds('tag36h11', 40, 'other-board');
+    const ex = new Set(exclude);
+    const picked = pickTagIds('tag36h11', 40, 'perm', exclude);
+    expect(picked).toEqual(full.filter((id) => !ex.has(id)).slice(0, 40));
+    for (const id of picked) expect(ex.has(id)).toBe(false);
+  });
+
+  it('extends a shorter pick for the same seed and exclude', () => {
+    const exclude = [1, 2, 3, 516, 64];
+    expect(pickTagIds('tag36h11', 50, 's', exclude).slice(0, 20)).toEqual(
+      pickTagIds('tag36h11', 20, 's', exclude),
+    );
+    // an excluded ID is skipped; the rest keep their order
+    expect(pickTagIds('tag36h11', 11, 'my-board', [64])).toEqual([
+      516, 518, 542, 377, 177, 431, 351, 124, 100, 237, 365,
+    ]);
+  });
+
+  it('throws when fewer than count IDs are left, and ignores IDs not in the family', () => {
+    const most = Array.from({ length: 580 }, (_, i) => i);
+    expect(pickTagIds('tag36h11', 7, 'x', most).sort((a, b) => a - b)).toEqual([
+      580, 581, 582, 583, 584, 585, 586,
+    ]);
+    expect(() => pickTagIds('tag36h11', 8, 'x', most)).toThrow(/only 7 IDs/);
+    expect(pickTagIds('tag36h11', 3, 'x', [-1, 587, 2.5, 9999])).toEqual(
+      pickTagIds('tag36h11', 3, 'x'),
+    );
+    // duplicates in exclude count once
+    expect(() => pickTagIds('tag36h11', 586, 'x', [5, 5, 5])).not.toThrow();
+  });
+});

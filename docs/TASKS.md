@@ -1,4 +1,4 @@
-# matar — Tasks (the "who/when")
+# matar: Tasks (the "who/when")
 
 Each task is completable and testable on its own. Tick the box in the same
 commit that finishes it. A task is **done** when its code and tests are in,
@@ -13,7 +13,7 @@ reported, not CI-gated (machines vary).
 
 | Workstream                             | Owns                                                                                                                     | Depends on                    |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
-| **WS-0 Lead / integration**            | `src/types.ts`, `src/index.ts`, `src/tags/`, `package.json`, lockfile, configs, `docs/`, `NOTICE`, `THIRD_PARTY_NOTICES` | —                             |
+| **WS-0 Lead / integration**            | `src/types.ts`, `src/index.ts`, `src/tags/`, `package.json`, lockfile, configs, `docs/`, `NOTICE`, `THIRD_PARTY_NOTICES` | none                          |
 | **WS-B Boards & print**                | `src/board/`                                                                                                             | tags                          |
 | **WS-S Synthetic renderer**            | `src/synth/`, `scripts/make-fake-video.ts`                                                                               | tags                          |
 | **WS-D Detector**                      | `src/detect/`, `tests/synthetic/detect*`, `tests/bench/detect*`                                                          | tags, synth (tests)           |
@@ -321,6 +321,66 @@ workstream that hasn't landed: code against `src/types.ts` and stub it.
       integrators; tag `v0.1.0`.
 - [ ] **I5 Release v0.2.0 on npm**: package metadata, README install from npm,
       CHANGELOG; `pnpm publish` from `main` and tag `v0.2.0`.
+
+## Several boards (v0.4; ARCHITECTURE.md §6.5, §7.4)
+
+Owned by WS-0 (types, docs), WS-B (`src/board/ids.ts`, `src/board/boards.ts`),
+WS-C (`src/worker/process.ts`, `src/tracker/`, `demo/`) and WS-3
+(`src/three/`); done in one branch.
+
+- [x] **M1 Disjoint ID sets**: `pickTagIds(family, count, seed, exclude = [])`.
+      _Accept_: an empty `exclude` gives exactly 0.3.0's IDs (pinned for 4
+      seeds and the whole family's permutation for one); the result is the
+      seed's permutation with the excluded IDs left out; a longer list for the
+      same seed and `exclude` starts with the shorter one; fewer than
+      `count` IDs left throws.
+- [x] **M2 Board rules and `setBoards`** (`src/board/boards.ts`,
+      `src/tracker/`): `createTracker({ boards })` (exactly one of `board`
+      and `boards`), `setBoards`, `MAX_BOARDS` 8, `BoardsError`.
+      _Accept_: overlapping IDs throw `'overlapping-ids'` with the shared IDs
+      and the board indices; mixed families, more than 8 boards, none, both
+      options (also a type error), an unknown family or IDs outside it
+      throw; a throwing `setBoards` (also a port that throws on posting)
+      changes nothing, the frame in flight included; one filter per board in
+      `PoseEvent.boards`, board 0's in `pose`/`smoothed`; `setBoards`
+      keeps the filter of a board whose tag list is unchanged (at any index)
+      and starts the others afresh; `setBoard` resets even for the same
+      board (0.3.0), with the worker messages 0.3.0 sent; a failed worker
+      control message is answered and the next frame still gets a result.
+- [x] **M3 Worker grouping** (`src/worker/process.ts`): the detector decodes
+      the union; one pose per board from its own tags with its own
+      `previous`; focal and shutter fed the pose with the most inlier tags;
+      focal keyframes kept while any board is kept, their viewing directions
+      compared within one board. _Accept_ (fake stages): the calls and their
+      inputs (the most inliers, not detections; a tie; a failed solve); a
+      fixed camera over three turned boards gives no focal estimate;
+      (synthetic, `tests/synthetic/multi-board.test.ts`,
+      three A5 boards with 14 tags of 24 mm on one table, rendered in one
+      frame): every board with ≥ 4 tags in view within 1 mm / 0.2° at
+      46–53 cm and 2 mm / 0.5° at 75–85 cm, from its own tags only; a board
+      out of view has no pose. Measured: 0.46 mm / 0.05° and 1.49 mm / 0.09°.
+- [x] **M4 Reference and placements** (`src/three/`):
+      `reference: 'first' | 'most-tags'`, `MatarThreeUpdate.reference`,
+      `boards` and `placements`.
+      _Accept_: `'first'` keeps one board as before (identity placement);
+      `'most-tags'` switches on the third frame in a row in which one board
+      has more tags, at once when the reference is lost, never on a tie or
+      on alternating challengers; a switch, a gap over 250 ms and a dropped
+      result end the motion; boards followed by identity through
+      `setBoards` (removed, replaced, reordered); frames on screen keep their
+      own reference; placements average noise, ignore a 40 mm jump for 2
+      frames and restart on the third (with both raw poses in a row), ignore
+      non-finite samples, null for a board not tracked; in a synthetic pan
+      from one board to the other the switch comes 2 frames after the other first has more tags,
+      the camera stays within 1 mm of the truth in the reference's frame and
+      the other board is placed within 3 mm / 0.5°.
+- [x] **M5 Docs, demo, release prep**: SPEC (F13), ARCHITECTURE §6.5, §7.4,
+      §8, README, CHANGELOG 0.4.0, `package.json` 0.4.0; demo `?boards=2`.
+- [ ] **M6 Device**: two printed demo boards (`?boards=2`) on a table, on
+      one iPhone and one Android phone: the cubes stay on both sheets while
+      panning from one to the other, the reference switch doesn't make the
+      content jump, and the second cube stays on its sheet when the first
+      leaves the view (DEVICE-TESTS.md).
 
 ## Device (maintainer)
 

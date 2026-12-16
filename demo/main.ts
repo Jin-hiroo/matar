@@ -29,6 +29,11 @@
  * (with `?exposure=`: show the flash of the first short exposure instead of
  * drawing those frames as bright as the automatic ones, demo/flash.ts; not
  * with `bg=live`),
+ * `?boards=2` (2 to 4: track that many demo boards at once, each printed on
+ * its own page, a cube on each; `MatarThree` with `reference: 'most-tags'`;
+ * the HUD, report and recording follow board 0: the recording keeps board
+ * 0's tags, its visibility, and the camera in its frame through
+ * `placements[0]`),
  * `?fresh` (forget the saved calibration). The focal length the tracker
  * measures is saved in `localStorage` with the camera's label; the next
  * Start opens that camera and begins from it (`TrackerOptions.intrinsics`),
@@ -50,11 +55,14 @@ import {
   Group,
   LineBasicMaterial,
   LineSegments,
+  Matrix4,
   Mesh,
   MeshBasicMaterial,
   MeshNormalMaterial,
   PerspectiveCamera,
+  Quaternion,
   Scene,
+  Vector3,
   WebGLRenderer,
 } from 'three';
 import { boardSvg, boardTagCornersMm } from '../src/board/index.js';
@@ -68,7 +76,7 @@ import type {
   PoseEvent,
   TrackerErrorEvent,
 } from '../src/types.js';
-import { DEMO_ORIGIN_MM, DEMO_PAGE_MM, demoBoard } from './board.js';
+import { DEMO_ORIGIN_MM, DEMO_PAGE_MM, demoBoards } from './board.js';
 import {
   clipType,
   fileStamp,
@@ -132,6 +140,8 @@ const DEFAULT_BRIGHT = 1.5;
 const backgroundIntensity = brightParam > 0 && brightParam <= 4 ? brightParam : DEFAULT_BRIGHT;
 /** `?flash=0`: don't keep the first short exposure's flash off the screen (demo/flash.ts) */
 const flashGuardOn = params.get('flash') !== '0';
+/** `?boards=`: how many demo boards to track at once (1 to 4) */
+const boardCount = Math.min(4, Math.max(1, Math.floor(Number(params.get('boards')) || 1)));
 /** `?clip`: offer the Clip button (a camera clip saved to a file) */
 const clipFlag = params.has('clip');
 /** how long a clip is, ms */
@@ -167,7 +177,8 @@ let firstEstimateNote = '';
 const timeline: { at: number; text: string }[] = [];
 let historyT0: number | null = null;
 
-const board = demoBoard();
+const boards = demoBoards(boardCount);
+const board = boards[0]!; // `!`: at least one
 const hud = document.getElementById('hud') as HTMLPreElement;
 const thumb = document.getElementById('thumb') as HTMLCanvasElement;
 const modeButton = document.getElementById('mode') as HTMLButtonElement;
@@ -202,15 +213,19 @@ document.getElementById('print')!.addEventListener('click', printBoard); // `!`:
 document.getElementById('start')!.addEventListener('click', () => void start(), { once: true });
 
 function printBoard(): void {
-  const svg = boardSvg(board, {
-    pageMm: DEMO_PAGE_MM,
-    originMm: DEMO_ORIGIN_MM,
-    title: 'matar demo board',
-  });
+  const svg = boards
+    .map((b, i) =>
+      boardSvg(b, {
+        pageMm: DEMO_PAGE_MM,
+        originMm: DEMO_ORIGIN_MM,
+        title: boards.length > 1 ? `matar demo board ${i + 1}` : 'matar demo board',
+      }),
+    )
+    .join('');
   const w = window.open('', '_blank');
   if (!w) return;
   w.document.write(
-    `<!doctype html><title>matar demo board</title><style>@page{size:A4;margin:0}html,body{margin:0}svg{display:block}</style>${svg}`,
+    `<!doctype html><title>matar demo board</title><style>@page{size:A4;margin:0}html,body{margin:0}svg{display:block}svg+svg{break-before:page}</style>${svg}`,
   );
   w.document.close();
   w.focus();
@@ -251,7 +266,7 @@ async function start(): Promise<void> {
     centreNote;
   calibrationNote = startNote;
   const tracker = createTracker({
-    board,
+    ...(boards.length > 1 ? { boards } : { board }),
     worker: inline ? false : undefined,
     debug,
     ...(fovDeg > 10 && fovDeg < 170 ? { fovPriorDeg: fovDeg } : {}),
@@ -300,6 +315,7 @@ async function start(): Promise<void> {
       background: bg === 'live' ? 'live' : 'synced',
       textureSource: bg === 'video' ? 'video' : 'frame',
       pose: poseKind,
+      ...(boards.length > 1 ? { reference: 'most-tags' as const } : {}),
     });
     tracker.addEventListener('grab', onGrabDone);
     return made;
@@ -319,7 +335,26 @@ async function start(): Promise<void> {
   edges.position.y = 25 * mmToM;
   content.add(box, edges);
   if (outline) content.add(tagOutlines());
-  scene.add(content);
+  // ?boards=: one root per board, placed by MatarThree (board 0's holds `content`)
+  const roots =
+    boards.length > 1
+      ? boards.map((_, i) => {
+          const root = new Group();
+          root.matrixAutoUpdate = false;
+          if (i === 0) root.add(content);
+          else {
+            const copy = new Group();
+            copy.add(new AxesHelper(60 * mmToM), box.clone(), edges.clone());
+            root.add(copy);
+          }
+          return root;
+        })
+      : [content];
+  scene.add(...roots);
+  /** ?boards=: what the recorder gets, the camera in board 0's frame (metres) */
+  const recCamera = { position: new Vector3(), quaternion: new Quaternion() };
+  const recM = new Matrix4();
+  const recScale = new Vector3();
 
   window.addEventListener('resize', () => renderer.setSize(window.innerWidth, window.innerHeight));
 
@@ -518,7 +553,22 @@ async function start(): Promise<void> {
     // the factor of an older frame would get wrong
     const flash = bg === 'live' ? 1 : (flashFactor.get(u.frameId) ?? 1);
     scene.backgroundIntensity = backgroundIntensity * flash;
-    content.visible = u.tracking && u.carriedMs <= carryMs + (bg === 'live' ? LIVE_LEAD_MS : 0);
+    const shown = u.tracking && u.carriedMs <= carryMs + (bg === 'live' ? LIVE_LEAD_MS : 0);
+    if (roots.length > 1) {
+      roots.forEach((root, i) => {
+        const m = u.placements[i];
+        root.visible = shown && !!m;
+        if (m) root.matrix.copy(m);
+      });
+      // the recording is board 0's: the camera in its frame, board0FromCamera =
+      // inverse(referenceFromBoard0) · referenceFromCamera (metres); while board 0
+      // isn't placed it is hidden and the camera stays where it was last
+      const m0 = u.placements[0];
+      if (m0) {
+        recM.copy(m0).invert().multiply(camera.matrixWorld);
+        recM.decompose(recCamera.position, recCamera.quaternion, recScale);
+      }
+    } else content.visible = shown;
     renderer.render(scene, camera);
     const now = performance.now();
     renderMs += 0.1 * (now - t0 - renderMs);
@@ -526,7 +576,8 @@ async function start(): Promise<void> {
     poseAgeMs = poseT === undefined ? null : t0 - poseT;
     bgAgeMs = bg === 'live' ? (cameraT === null ? null : t0 - cameraT) : poseAgeMs;
     report.addRender({ at: now, renderMs: now - t0, bgAgeMs, poseAgeMs });
-    recorder.addRender(now, u.frameId, content.visible, camera);
+    if (roots.length > 1) recorder.addRender(now, u.frameId, roots[0]!.visible, recCamera);
+    else recorder.addRender(now, u.frameId, content.visible, camera);
     // the HUD is text layout: refresh it 5× a second, not every frame
     if (last && now - hudAt > 200) {
       hudAt = now;
